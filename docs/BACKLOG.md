@@ -182,19 +182,46 @@ what follows.
   With pay-per-use pricing the expected cost is under one euro a month in the first year and a
   few euros a month for 30 associations (about 90 GB); check the current prices when choosing.
   A machine at home is at best a third copy.
-- **A break-in must not destroy the backups:** the bucket keeps versions (or uses object lock);
-  the key on the VPS can write but cannot remove versions; `restic forget --prune` runs from a
-  trusted machine only. A lifecycle rule may remove only non-current versions after some days,
-  never live objects: restic's pack files are shared by all snapshots, so expiring objects by
-  age would destroy the repository. For an SFTP target the provider's own snapshots play this
-  role.
+- **A break-in must not destroy the backups:** the bucket keeps versions; the key on the VPS can
+  write but cannot remove versions; `restic forget --prune` runs from a trusted machine only. A
+  lifecycle rule may remove only non-current versions after some days, never live objects:
+  restic's pack files are shared by all snapshots, so expiring objects by age would destroy the
+  repository. The days of that rule are the window in which a break-in can still be undone, so
+  the alerts (a missed run, a failed check) must fire well inside it. For an SFTP target the
+  provider's own snapshots play this role. Settled 2026-11-20 (owner), final after the test
+  below:
+  - **No object lock:** objects under a retention period cannot be deleted, while
+    `restic prune` repacks and deletes recent pack files too, so pruning would fail.
+  - **The key on the VPS:** preferably a provider whose access policy separates "delete an
+    object" (only a delete marker, the old version stays) from "delete a version". The VPS key
+    then gets the first right and not the second, and restic removes its own lock files as
+    usual. With a coarser policy (no delete right at all) stale locks accumulate and the trusted
+    machine runs `restic unlock` before pruning.
+  - **Pruning is not manual:** a timer on the trusted machine (the one that holds the key that
+    can delete) runs `restic forget --prune` and the lifecycle rule runs at the provider. A
+    pruning run that is days late only costs some storage.
+  - **Test before choosing the provider** (an hour or two on a scratch bucket): a backup; with
+    the VPS key, try to delete and overwrite objects; check that the old versions are still
+    there; prune with the trusted key; restore from the state after the simulated break-in.
+  - **Later alternative:** `rest-server --append-only` on a separate machine at another
+    provider (the VPS can only add; pruning runs on that machine). With one repository per
+    association the switch is made one repository at a time: new snapshots go to the new
+    target, the old repository stays until its retention runs out (or `restic copy` moves the
+    history).
 - **Verified:** monthly and automatically, the newest dump is restored into a scratch database
   and checked with sanity queries, every `core_files` row of that dump is looked up in the
   files snapshot of the same run, and a sample of the repository is read back
   (`restic check --read-data-subset`). An alert fires when the last successful run is older
   than 8 hours.
-- **One repository per association:** a restore touches one instance; when an association
-  leaves, its project, its directory and its repository are deleted.
+- **One repository per association,** each with its own password: a restore touches one
+  instance and opens no other association's data; when an association leaves, its project, its
+  directory and its repository are deleted.
+- **Commands with a stable interface:** backup, restore and the check run without questions,
+  report the result by exit code and optionally as JSON without personal data, so that an
+  operator's own scheduler or tooling can call them across versions. Restore also works into a
+  **fresh installation** on another server and adopts the installation marker of the backup
+  (moving an association to a new server, or handing it over to run on its own), instead of
+  being refused by the marker check.
 
 | What happens | What saves the data |
 | :--- | :--- |
