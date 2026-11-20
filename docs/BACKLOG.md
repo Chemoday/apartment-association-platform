@@ -160,9 +160,26 @@ what follows.
   a cut-off dump is recorded as a success. Blobs never change after they are written (E11), so
   they are stored once however many snapshots refer to them. Plain nightly archives would
   multiply the files by the days kept.
-- **How:** one script on the host (a systemd timer), not in the app, so it works when a
-  container is broken. Instances are handled one after another at low priority (`nice`,
-  `ionice`), so no two dumps run together.
+- **How (settled 2026-11-20, owner):** split by who knows what.
+  - **In the image, as one-off commands** (`docker compose run --rm`, never inside the running
+    backend): everything that depends on the schema and the code of that version: which table
+    data the dump leaves out, the check of every `core_files` row against the files snapshot,
+    the sanity queries, the restore into a fresh installation that adopts the installation
+    marker, the exit codes and the JSON report. They are tested in CI like the rest of the code;
+    a host script would silently fall behind a schema change.
+  - **On the host, a thin script on a systemd timer:** the schedule, a lock, low priority
+    (`nice`, `ionice`), one instance after another so no two dumps run together, `restic` and the
+    keys of the storage, the ping of a dead-man's switch. The keys and the repository password
+    never enter the environment of the running web application. This part is the operator's
+    choice: the installer sets up the project's own script; other tooling may replace it and
+    call the same image commands.
+  - **Still works when the backend is broken:** a one-off container does not depend on the
+    running backend being healthy, only on `db` (which any dump needs). A broken new image is
+    rolled back by the deploy, and the previous image's commands make the backup.
+  - **The dump itself** is taken with the `postgres:16-alpine` image already on the host: its
+    `pg_dump` matches the server version (a `pg_dump` older than the server refuses), the
+    application image needs no PostgreSQL client, and the dump does not count against the
+    memory limit of the `db` container.
 - **How often:** every 6 hours, the dump first and the files right after it, in that order. So
   every dump has a files snapshot taken after it, and at most 6 hours of either are lost; this
   matters on the days of an official vote, because the signed ballots are files. Only new blobs
