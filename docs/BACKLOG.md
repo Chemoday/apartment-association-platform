@@ -239,6 +239,13 @@ what follows.
   **fresh installation** on another server and adopts the installation marker of the backup
   (moving an association to a new server, or handing it over to run on its own), instead of
   being refused by the marker check.
+- **The marker is checked before the migrations** (settled 2026-11-20, owner): today
+  `entrypoint.sh` runs the migrations first and the marker check after them, so a database of
+  another installation attached by mistake (the wrong backup restored, a mixed-up move) is
+  already migrated by the new version before the backend refuses it. The data survives, but the
+  schema of that database has changed. Part of R6: when `core_instance` already exists, the
+  marker is checked before any migration; only an empty database is migrated first and claimed
+  after it.
 
 | What happens | What saves the data |
 | :--- | :--- |
