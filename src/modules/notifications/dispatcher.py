@@ -9,7 +9,7 @@ Protocol (docs/ARCHITECTURE.md 3.3):
    its lease cannot overwrite the row another worker took over.
 Delivery is at least once: a crash after a send but before step 3 sends that message again.
 
-No names, addresses or texts are logged or put on spans (docs/ARCHITECTURE.md 3.6).
+No names, addresses or texts are logged or put on spans (docs/ARCHITECTURE.md 3.7).
 """
 
 import asyncio
@@ -41,6 +41,7 @@ from src.modules.notifications.models import ChannelBinding, Delivery
 from src.modules.notifications.policies import (
     APARTMENT_MESSAGE_EVENTS,
     CHANNEL_PLUGINS,
+    DAYTIME_EVENTS,
     DISPATCH_BATCH_SIZE,
     EMERGENCY_MAX_AGE,
     ISSUE_REPORT_EVENTS,
@@ -176,18 +177,6 @@ def _collapse_key(row: Claimed) -> str:
     if row.subject_type == SubjectType.POST:
         return f"post:{row.subject_id}"
     return f"{row.event_type.value}:{row.subject_id}"
-
-
-# Not urgent, no deadline: external messages of these wait for 09:00 when it is night.
-_DAYTIME_EVENTS = frozenset(
-    {
-        NotificationEventType.MAINTENANCE_DUE,
-        NotificationEventType.NOTICE_PUBLISHED,
-        NotificationEventType.STORAGE_ALMOST_FULL,
-        NotificationEventType.ENERGY_CERTIFICATE_EXPIRING,
-        NotificationEventType.JOIN_REQUEST_SUBMITTED,
-    }
-)
 
 
 class Dispatcher:
@@ -326,7 +315,7 @@ class Dispatcher:
                 if resume >= deadline:
                     return skip("DEADLINE_PASSED")
                 return _Prepared(row=row, outcome=Outcome("DEFER", defer_until=resume))
-        if row.event_type in _DAYTIME_EVENTS and not in_reminder_hours(now, self._timezone):
+        if row.event_type in DAYTIME_EVENTS and not in_reminder_hours(now, self._timezone):
             # A board reminder or a notice is not urgent: at night it waits for the morning.
             return _Prepared(
                 row=row,
