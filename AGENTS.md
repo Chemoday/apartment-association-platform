@@ -45,7 +45,9 @@ All AI coding, testing, and on-call agents operating in this repository MUST fol
   a published version tag.
 - **CTO review before merge:** when a task is done and `pytest` is green, a fresh reviewer agent
   without the development context reviews only the branch commits (`git fetch` first, then `git diff origin/main...HEAD`) and
-  the current code for quality, security, bugs and the guardrails above. The implementing agent
+  the current code for bugs, security, the guardrails above, and the cleanliness and
+  extensibility of the code (leftovers, duplication, the project's own documented rules); the
+  reviewer is `.claude/agents/cto-reviewer.md`, with its checklist. The implementing agent
   verifies every finding, fixes the confirmed ones in the same branch, and lists all findings
   (fixed / rejected and why) in the pull request. The owner approves the merge.
 - **Clean history: review before the first push.** Commit the task locally (split by concern) and
