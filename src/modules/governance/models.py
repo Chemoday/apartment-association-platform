@@ -36,28 +36,11 @@ from src.modules.governance.schemas import (
     PollUnit,
     ValueType,
 )
-from src.modules.property.schemas import TargetScope
+from src.modules.property.schemas import TargetScope, target_check_sql
 
-# Keep these texts identical to alembic/versions/038_targets_by_kind.py: tests compare catalogs.
-POLL_TARGET_CHECK = (
-    "(target_scope IN ('ALL_BUILDING', 'ALL_OBJECTS') AND target_entrance IS NULL"
-    " AND target_apartment_ids IS NULL AND target_kinds IS NULL)"
-    " OR (target_scope = 'ENTRANCE' AND target_entrance IS NOT NULL"
-    " AND target_apartment_ids IS NULL AND target_kinds IS NULL)"
-    " OR (target_scope = 'KINDS' AND target_entrance IS NULL"
-    " AND target_apartment_ids IS NULL AND target_kinds IS NOT NULL"
-    " AND jsonb_typeof(target_kinds) = 'array' AND target_kinds <> '[]'::jsonb"
-    " AND NOT jsonb_path_exists(target_kinds,"
-    """ '$[*] ? (!(@.type() == "string" && (@ == "APARTMENT" || @ == "PARKING" """
-    """|| @ == "GARAGE")))'))"""
-    " OR (target_scope = 'APARTMENT_LIST' AND target_entrance IS NULL AND target_kinds IS NULL"
-    " AND target_apartment_ids IS NOT NULL"
-    " AND jsonb_typeof(target_apartment_ids) = 'array'"
-    " AND target_apartment_ids <> '[]'::jsonb"
-    " AND NOT jsonb_path_exists(target_apartment_ids,"
-    ' \'$[*] ? (!(@.type() == "string"'
-    ' && @ like_regex "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))\'))'
-)
+# The text of every target (property/schemas.py); migration 038 writes it out, tests compare the
+# catalogs.
+POLL_TARGET_CHECK = target_check_sql()
 POLL_STATUS_TIMES_CHECK = (
     "(status = 'DRAFT' AND opened_at IS NULL AND closed_at IS NULL AND cancelled_at IS NULL)"
     " OR (status = 'OPEN' AND opened_at IS NOT NULL AND closed_at IS NULL"

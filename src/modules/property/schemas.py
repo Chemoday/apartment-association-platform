@@ -287,6 +287,40 @@ def target_consistency_problem(target: TargetDTO) -> str | None:
     return None
 
 
+_CANONICAL_UUID = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+def target_check_sql(prefix: str = "target_", *, nullable: bool = False) -> str:
+    """The CHECK that keeps a target's columns (`<prefix>scope`, `_entrance`, `_apartment_ids`,
+    `_kinds`) consistent, as `target_consistency_problem` does for a `TargetDTO`; with `nullable`,
+    a row without a target (every column NULL) passes too. One text for posts, polls and the
+    notices of maintenance tasks (docs/SCHEMA.md); a migration writes its own copy out."""
+    scope, entrance = f"{prefix}scope", f"{prefix}entrance"
+    ids, kinds = f"{prefix}apartment_ids", f"{prefix}kinds"
+    known = " || ".join(f'@ == "{kind.value}"' for kind in ObjectKind)
+    check = (
+        f"({scope} IN ('ALL_BUILDING', 'ALL_OBJECTS') AND {entrance} IS NULL"
+        f" AND {ids} IS NULL AND {kinds} IS NULL)"
+        f" OR ({scope} = 'ENTRANCE' AND {entrance} IS NOT NULL"
+        f" AND {ids} IS NULL AND {kinds} IS NULL)"
+        # A non-empty array of known kinds: one unknown string would break every read of the row.
+        f" OR ({scope} = 'KINDS' AND {entrance} IS NULL"
+        f" AND {ids} IS NULL AND {kinds} IS NOT NULL"
+        f" AND jsonb_typeof({kinds}) = 'array' AND {kinds} <> '[]'::jsonb"
+        f" AND NOT jsonb_path_exists({kinds},"
+        f" '$[*] ? (!(@.type() == \"string\" && ({known})))'))"
+        # IS NOT NULL first: jsonb_typeof(NULL) is NULL, and a NULL CHECK result counts as passed.
+        f" OR ({scope} = 'APARTMENT_LIST' AND {entrance} IS NULL AND {kinds} IS NULL"
+        f" AND {ids} IS NOT NULL"
+        f" AND jsonb_typeof({ids}) = 'array'"
+        f" AND {ids} <> '[]'::jsonb"
+        # Every element is a canonical (lowercase) UUID string, as the services write them.
+        f" AND NOT jsonb_path_exists({ids},"
+        f' \'$[*] ? (!(@.type() == "string" && @ like_regex "{_CANONICAL_UUID}"))\'))'
+    )
+    return f"{scope} IS NULL OR {check}" if nullable else check
+
+
 def apartment_in_target(
     target: TargetDTO, *, apartment_id: uuid.UUID, kind: ObjectKind, entrance: int | None
 ) -> bool:

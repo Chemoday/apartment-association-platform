@@ -27,30 +27,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from src.core.database import Base, uuid_pk, varchar_enum
 from src.modules.communication.schemas import PostCategory, PostOrigin, PostType, TargetScope
+from src.modules.property.schemas import target_check_sql
 
-# Keep these texts identical to alembic/versions/038_targets_by_kind.py: tests compare the catalogs.
-TARGET_CONSISTENT_CHECK = (
-    "(target_scope IN ('ALL_BUILDING', 'ALL_OBJECTS') AND target_entrance IS NULL"
-    " AND target_apartment_ids IS NULL AND target_kinds IS NULL)"
-    " OR (target_scope = 'ENTRANCE' AND target_entrance IS NOT NULL"
-    " AND target_apartment_ids IS NULL AND target_kinds IS NULL)"
-    # A non-empty array of known kinds: one unknown string would break every read of the row.
-    " OR (target_scope = 'KINDS' AND target_entrance IS NULL"
-    " AND target_apartment_ids IS NULL AND target_kinds IS NOT NULL"
-    " AND jsonb_typeof(target_kinds) = 'array' AND target_kinds <> '[]'::jsonb"
-    " AND NOT jsonb_path_exists(target_kinds,"
-    """ '$[*] ? (!(@.type() == "string" && (@ == "APARTMENT" || @ == "PARKING" """
-    """|| @ == "GARAGE")))'))"""
-    # IS NOT NULL first: jsonb_typeof(NULL) is NULL, and a NULL CHECK result counts as passed.
-    " OR (target_scope = 'APARTMENT_LIST' AND target_entrance IS NULL AND target_kinds IS NULL"
-    " AND target_apartment_ids IS NOT NULL"
-    " AND jsonb_typeof(target_apartment_ids) = 'array'"
-    " AND target_apartment_ids <> '[]'::jsonb"
-    # Every element is a canonical (lowercase) UUID string, as the service writes them.
-    " AND NOT jsonb_path_exists(target_apartment_ids,"
-    ' \'$[*] ? (!(@.type() == "string"'
-    ' && @ like_regex "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))\'))'
-)
+# The text of every target (property/schemas.py); migration 038 writes it out, tests compare the
+# catalogs.
+TARGET_CONSISTENT_CHECK = target_check_sql()
 
 
 # An APARTMENT_THREAD targets exactly one apartment: TARGET_CONSISTENT_CHECK already makes the

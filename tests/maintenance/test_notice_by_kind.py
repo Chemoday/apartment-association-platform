@@ -4,8 +4,10 @@ of that kind only, and failed when the building no longer has an object of the k
 import uuid
 from datetime import timedelta
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.maintenance.models import Task
@@ -89,3 +91,26 @@ async def test_a_notice_to_a_kind_the_building_lacks_is_refused(
 
     assert (response.status_code, response.json()["error_code"]) == (422, "INVALID_TARGET")
     assert response.json()["unknown_kinds"] == ["GARAGE"]
+
+
+async def test_the_database_refuses_a_notice_to_an_apartment_that_is_not_a_uuid(
+    api_client: AsyncClient, db_session: AsyncSession, world: MaintWorld
+) -> None:
+    # As for posts and polls (migration 039): the service reads the list with uuid.UUID, so one
+    # bad element would break every read of the task.
+    due = local_today() + timedelta(days=10)
+    notice = {**GATE, "target_scope": "APARTMENT_LIST", "target_kinds": None}
+    task = await created(
+        api_client,
+        world.chairman,
+        **calendar_task(due, notice={**notice, "target_apartment_ids": [str(world.apt_14.id)]}),
+    )
+    task_id = uuid.UUID(task["id"])
+
+    for bad in (["not-a-uuid"], [str(world.apt_14.id).upper()], [14]):
+        with pytest.raises(IntegrityError) as caught:
+            async with db_session.begin_nested():
+                await db_session.execute(
+                    update(Task).where(Task.id == task_id).values(notice_target_apartment_ids=bad)
+                )
+        assert "ck_maint_tasks_notice_target" in str(caught.value)
