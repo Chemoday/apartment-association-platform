@@ -11,92 +11,67 @@ import re
 import secrets
 import uuid
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from src.modules.notifications.schemas import Channel, NotificationEventType, UnavailableReason
 
-# Only this event cannot be switched off.
-MANDATORY_EVENTS = frozenset(
-    {NotificationEventType.EMERGENCY_PUBLISHED, NotificationEventType.ISSUE_URGENT}
-)
+
+@dataclass(frozen=True)
+class EventSpec:
+    """What a notification event is by default (docs/ARCHITECTURE.md 3.6, docs/API.md section 6).
+
+    `on`: the channels switched on by default (any other channel is off). `mandatory`: cannot be
+    switched off, and goes first. `daytime`: not urgent, so external messages wait for 09:00 at
+    night."""
+
+    on: frozenset[Channel]
+    mandatory: bool = False
+    daytime: bool = False
+
+
+# Every channel: a new one is on by default for these events too, unless decided otherwise; the
+# frozen defaults in tests/notifications/test_policies.py fail until someone decides.
+_ALL = frozenset(Channel)
+_APP = frozenset({Channel.IN_APP})
+_APP_MAIL = frozenset({Channel.IN_APP, Channel.EMAIL})
 
 _E = NotificationEventType
-_C = Channel
-DEFAULT_PREFERENCES: Mapping[tuple[NotificationEventType, Channel], bool] = {
-    (_E.EMERGENCY_PUBLISHED, _C.IN_APP): True,
-    (_E.EMERGENCY_PUBLISHED, _C.EMAIL): True,
-    (_E.EMERGENCY_PUBLISHED, _C.TELEGRAM): True,
-    (_E.EMERGENCY_PUBLISHED, _C.WEBPUSH): True,
-    (_E.EMERGENCY_RESOLVED, _C.IN_APP): True,
-    (_E.EMERGENCY_RESOLVED, _C.EMAIL): False,
-    (_E.EMERGENCY_RESOLVED, _C.TELEGRAM): True,
-    (_E.EMERGENCY_RESOLVED, _C.WEBPUSH): True,
-    (_E.READING_DEADLINE, _C.IN_APP): True,
-    (_E.READING_DEADLINE, _C.EMAIL): True,
-    (_E.READING_DEADLINE, _C.TELEGRAM): True,
-    (_E.READING_DEADLINE, _C.WEBPUSH): True,
-    (_E.PERIOD_REVIEW, _C.IN_APP): True,
-    (_E.PERIOD_REVIEW, _C.EMAIL): True,
-    (_E.PERIOD_REVIEW, _C.TELEGRAM): False,
-    (_E.PERIOD_REVIEW, _C.WEBPUSH): False,
-    (_E.APARTMENT_MESSAGE, _C.IN_APP): True,
-    (_E.APARTMENT_MESSAGE, _C.EMAIL): True,
-    (_E.APARTMENT_MESSAGE, _C.TELEGRAM): True,
-    (_E.APARTMENT_MESSAGE, _C.WEBPUSH): True,
+EVENT_SPECS: Mapping[NotificationEventType, EventSpec] = {
+    _E.EMERGENCY_PUBLISHED: EventSpec(on=_ALL, mandatory=True),
+    _E.EMERGENCY_RESOLVED: EventSpec(on=_ALL - {Channel.EMAIL}),
+    _E.READING_DEADLINE: EventSpec(on=_ALL),
+    _E.PERIOD_REVIEW: EventSpec(on=_APP_MAIL),
+    _E.APARTMENT_MESSAGE: EventSpec(on=_ALL),
     # The board is notified quietly: in the app only, unless a member opts in (owner, E8).
-    (_E.APARTMENT_MESSAGE_TO_BOARD, _C.IN_APP): True,
-    (_E.APARTMENT_MESSAGE_TO_BOARD, _C.EMAIL): False,
-    (_E.APARTMENT_MESSAGE_TO_BOARD, _C.TELEGRAM): False,
-    (_E.APARTMENT_MESSAGE_TO_BOARD, _C.WEBPUSH): False,
-    (_E.POLL_OPENED, _C.IN_APP): True,
-    (_E.POLL_OPENED, _C.EMAIL): True,
-    (_E.POLL_OPENED, _C.TELEGRAM): True,
-    (_E.POLL_OPENED, _C.WEBPUSH): True,
+    _E.APARTMENT_MESSAGE_TO_BOARD: EventSpec(on=_APP),
+    _E.POLL_OPENED: EventSpec(on=_ALL),
     # A new issue report reaches the board quietly, like apartment messages (E9).
-    (_E.ISSUE_REPORTED, _C.IN_APP): True,
-    (_E.ISSUE_REPORTED, _C.EMAIL): False,
-    (_E.ISSUE_REPORTED, _C.TELEGRAM): False,
-    (_E.ISSUE_REPORTED, _C.WEBPUSH): False,
-    (_E.ISSUE_URGENT, _C.IN_APP): True,
-    (_E.ISSUE_URGENT, _C.EMAIL): True,
-    (_E.ISSUE_URGENT, _C.TELEGRAM): True,
-    (_E.ISSUE_URGENT, _C.WEBPUSH): True,
-    (_E.ISSUE_STATUS_CHANGED, _C.IN_APP): True,
-    (_E.ISSUE_STATUS_CHANGED, _C.EMAIL): True,
-    (_E.ISSUE_STATUS_CHANGED, _C.TELEGRAM): True,
-    (_E.ISSUE_STATUS_CHANGED, _C.WEBPUSH): True,
+    _E.ISSUE_REPORTED: EventSpec(on=_APP),
+    _E.ISSUE_URGENT: EventSpec(on=_ALL, mandatory=True),
+    _E.ISSUE_STATUS_CHANGED: EventSpec(on=_ALL),
     # The board's maintenance reminders are quiet, like new issue reports (E10).
-    (_E.MAINTENANCE_DUE, _C.IN_APP): True,
-    (_E.MAINTENANCE_DUE, _C.EMAIL): False,
-    (_E.MAINTENANCE_DUE, _C.TELEGRAM): False,
-    (_E.MAINTENANCE_DUE, _C.WEBPUSH): False,
-    (_E.NOTICE_PUBLISHED, _C.IN_APP): True,
-    (_E.NOTICE_PUBLISHED, _C.EMAIL): True,
-    (_E.NOTICE_PUBLISHED, _C.TELEGRAM): True,
-    (_E.NOTICE_PUBLISHED, _C.WEBPUSH): True,
+    _E.MAINTENANCE_DUE: EventSpec(on=_APP, daytime=True),
+    _E.NOTICE_PUBLISHED: EventSpec(on=_ALL, daytime=True),
     # Rare and operational: in the app and by e-mail, so the board does not miss it (E11 F4).
-    (_E.STORAGE_ALMOST_FULL, _C.IN_APP): True,
-    (_E.STORAGE_ALMOST_FULL, _C.EMAIL): True,
-    (_E.STORAGE_ALMOST_FULL, _C.TELEGRAM): False,
-    (_E.STORAGE_ALMOST_FULL, _C.WEBPUSH): False,
+    _E.STORAGE_ALMOST_FULL: EventSpec(on=_APP_MAIL, daytime=True),
     # Rare and operational too: months ahead, so in the app and by e-mail (E12 X2b).
-    (_E.ENERGY_CERTIFICATE_EXPIRING, _C.IN_APP): True,
-    (_E.ENERGY_CERTIFICATE_EXPIRING, _C.EMAIL): True,
-    (_E.ENERGY_CERTIFICATE_EXPIRING, _C.TELEGRAM): False,
-    (_E.ENERGY_CERTIFICATE_EXPIRING, _C.WEBPUSH): False,
+    _E.ENERGY_CERTIFICATE_EXPIRING: EventSpec(on=_APP_MAIL, daytime=True),
     # A person waits for the chairman: in the app and by e-mail (E13 R4c).
-    (_E.JOIN_REQUEST_SUBMITTED, _C.IN_APP): True,
-    (_E.JOIN_REQUEST_SUBMITTED, _C.EMAIL): True,
-    (_E.JOIN_REQUEST_SUBMITTED, _C.TELEGRAM): False,
-    (_E.JOIN_REQUEST_SUBMITTED, _C.WEBPUSH): False,
+    _E.JOIN_REQUEST_SUBMITTED: EventSpec(on=_APP_MAIL, daytime=True),
 }
+
+# Derived from EVENT_SPECS: the defaults matrix of the API, and the two sets the code asks.
+DEFAULT_PREFERENCES: Mapping[tuple[NotificationEventType, Channel], bool] = {
+    (event_type, channel): channel in spec.on
+    for event_type, spec in EVENT_SPECS.items()
+    for channel in Channel
+}
+MANDATORY_EVENTS = frozenset(e for e, spec in EVENT_SPECS.items() if spec.mandatory)
+DAYTIME_EVENTS = frozenset(e for e, spec in EVENT_SPECS.items() if spec.daytime)
 
 ISSUE_REPORT_EVENTS = frozenset(
     {NotificationEventType.ISSUE_REPORTED, NotificationEventType.ISSUE_URGENT}
-)
-
-APARTMENT_MESSAGE_EVENTS = frozenset(
-    {NotificationEventType.APARTMENT_MESSAGE, NotificationEventType.APARTMENT_MESSAGE_TO_BOARD}
 )
 
 # Plugins behind the external channels (in_app is built in).

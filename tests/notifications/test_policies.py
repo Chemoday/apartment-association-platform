@@ -10,7 +10,9 @@ import pytest
 
 from src.core.config import Settings
 from src.modules.notifications.policies import (
+    DAYTIME_EVENTS,
     DEFAULT_PREFERENCES,
+    EVENT_SPECS,
     apartment_message_key,
     channel_unavailable_reason,
     emergency_key,
@@ -43,6 +45,44 @@ def test_the_default_matrix_covers_every_combination() -> None:
     assert DEFAULT_PREFERENCES[(E.PERIOD_REVIEW, C.TELEGRAM)] is False
     assert DEFAULT_PREFERENCES[(E.PERIOD_REVIEW, C.WEBPUSH)] is False
     assert all(DEFAULT_PREFERENCES[(e, C.IN_APP)] for e in E)
+
+
+# The channels on by default before EVENT_SPECS replaced the matrix (issue #198), frozen.
+_DEFAULTS_ON = {
+    E.EMERGENCY_PUBLISHED: "IN_APP EMAIL TELEGRAM WEBPUSH",
+    E.EMERGENCY_RESOLVED: "IN_APP TELEGRAM WEBPUSH",
+    E.READING_DEADLINE: "IN_APP EMAIL TELEGRAM WEBPUSH",
+    E.PERIOD_REVIEW: "IN_APP EMAIL",
+    E.APARTMENT_MESSAGE: "IN_APP EMAIL TELEGRAM WEBPUSH",
+    E.APARTMENT_MESSAGE_TO_BOARD: "IN_APP",
+    E.POLL_OPENED: "IN_APP EMAIL TELEGRAM WEBPUSH",
+    E.ISSUE_REPORTED: "IN_APP",
+    E.ISSUE_URGENT: "IN_APP EMAIL TELEGRAM WEBPUSH",
+    E.ISSUE_STATUS_CHANGED: "IN_APP EMAIL TELEGRAM WEBPUSH",
+    E.MAINTENANCE_DUE: "IN_APP",
+    E.NOTICE_PUBLISHED: "IN_APP EMAIL TELEGRAM WEBPUSH",
+    E.STORAGE_ALMOST_FULL: "IN_APP EMAIL",
+    E.ENERGY_CERTIFICATE_EXPIRING: "IN_APP EMAIL",
+    E.JOIN_REQUEST_SUBMITTED: "IN_APP EMAIL",
+}
+
+
+def test_the_event_specs_give_the_same_defaults_as_before() -> None:
+    assert set(EVENT_SPECS) == set(E)  # every event has a spec
+    assert {
+        e: " ".join(c.name for c in C if DEFAULT_PREFERENCES[(e, c)]) for e in E
+    } == _DEFAULTS_ON
+
+
+def test_the_daytime_events_wait_for_the_morning() -> None:
+    # Not urgent, no deadline: external messages of these wait for 09:00 at night.
+    assert DAYTIME_EVENTS == {
+        E.MAINTENANCE_DUE,
+        E.NOTICE_PUBLISHED,
+        E.STORAGE_ALMOST_FULL,
+        E.ENERGY_CERTIFICATE_EXPIRING,
+        E.JOIN_REQUEST_SUBMITTED,
+    }
 
 
 def test_only_the_emergency_and_an_urgent_issue_are_mandatory() -> None:

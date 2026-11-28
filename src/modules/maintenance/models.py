@@ -27,34 +27,18 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from src.core.database import Base, uuid_pk, varchar_enum
 from src.modules.maintenance.schemas import LogKind, OccurrenceStatus, PeriodUnit, TaskStatus
+from src.modules.property.schemas import target_check_sql
 
-# Keep these texts identical to alembic/versions/020_maintenance.py (NOTICE_TARGET_CHECK: to
-# 038_targets_by_kind.py): tests compare the catalogs.
+# Keep these texts identical to alembic/versions/020_maintenance.py (NOTICE_TARGET_CHECK: the text
+# of every target, property/schemas.py, written out by 039_maintenance_notice_uuids.py): tests
+# compare the catalogs.
 NOTICE_COMPLETE_CHECK = (
     "(notice_title IS NULL) = (notice_body IS NULL)"
     " AND (notice_title IS NULL) = (notice_target_scope IS NULL)"
     " AND (notice_title IS NULL) = (notice_category IS NULL)"
     " AND (notice_title IS NULL) = (notice_comments_enabled IS NULL)"
 )
-NOTICE_TARGET_CHECK = (
-    "notice_target_scope IS NULL"
-    " OR (notice_target_scope IN ('ALL_BUILDING', 'ALL_OBJECTS')"
-    " AND notice_target_entrance IS NULL"
-    " AND notice_target_apartment_ids IS NULL AND notice_target_kinds IS NULL)"
-    " OR (notice_target_scope = 'ENTRANCE' AND notice_target_entrance IS NOT NULL"
-    " AND notice_target_apartment_ids IS NULL AND notice_target_kinds IS NULL)"
-    " OR (notice_target_scope = 'KINDS' AND notice_target_entrance IS NULL"
-    " AND notice_target_apartment_ids IS NULL AND notice_target_kinds IS NOT NULL"
-    " AND jsonb_typeof(notice_target_kinds) = 'array' AND notice_target_kinds <> '[]'::jsonb"
-    " AND NOT jsonb_path_exists(notice_target_kinds,"
-    """ '$[*] ? (!(@.type() == "string" && (@ == "APARTMENT" || @ == "PARKING" """
-    """|| @ == "GARAGE")))'))"""
-    " OR (notice_target_scope = 'APARTMENT_LIST' AND notice_target_entrance IS NULL"
-    " AND notice_target_kinds IS NULL"
-    " AND notice_target_apartment_ids IS NOT NULL"
-    " AND jsonb_typeof(notice_target_apartment_ids) = 'array'"
-    " AND notice_target_apartment_ids <> '[]'::jsonb)"
-)
+NOTICE_TARGET_CHECK = target_check_sql("notice_target_", nullable=True)
 
 
 def _utc_now() -> datetime:

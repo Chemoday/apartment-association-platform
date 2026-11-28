@@ -212,7 +212,7 @@ async def test_an_event_delivered_twice_notifies_once(
         urgent=False,
     )
 
-    await _subscriber(db_session).on_issue_reported(event)
+    await _subscriber(db_session).handle(event)
 
     assert before > 0 and await _rows(db_session, issue["id"]) == before
 
@@ -232,7 +232,7 @@ async def test_a_report_withdrawn_before_the_event_notifies_nobody(
         urgent=False,
     )
 
-    await _subscriber(db_session).on_issue_reported(event)
+    await _subscriber(db_session).handle(event)
 
     assert await _rows(db_session, issue["id"]) == 0
 
@@ -264,7 +264,7 @@ async def test_status_and_merge_events_delivered_twice_notify_once(
 
     for change_id, issue_id, status in changes:
         if status == "DUPLICATE":
-            await subscriber.on_issue_merged(
+            await subscriber.handle(
                 IssueMerged(
                     issue_id=issue_id,
                     original_id=uuid.UUID(original["id"]),
@@ -274,7 +274,7 @@ async def test_status_and_merge_events_delivered_twice_notify_once(
                 )
             )
         else:
-            await subscriber.on_issue_status_changed(
+            await subscriber.handle(
                 IssueStatusChanged(
                     issue_id=issue_id,
                     building_id=world.building.id,

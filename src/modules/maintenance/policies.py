@@ -8,9 +8,8 @@ from calendar import monthrange
 from datetime import date, datetime, timedelta, tzinfo
 
 from src.modules.maintenance.schemas import OccurrenceState, PeriodUnit, TaskStatus
-from src.modules.property.schemas import BuildingRole
+from src.modules.property.schemas import BOARD_ROLES, BuildingRole
 
-BOARD_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
 LOG_READERS = BOARD_ROLES | {BuildingRole.ACCOUNTANT}
 
 # Bounds of period_count per unit (the database allows 1..3650 for every unit).

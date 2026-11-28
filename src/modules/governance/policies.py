@@ -27,7 +27,7 @@ from src.modules.governance.schemas import (
     ValueCountResult,
     ValueType,
 )
-from src.modules.property.schemas import BuildingRole
+from src.modules.property.schemas import BOARD_ROLES, BuildingRole
 
 if TYPE_CHECKING:
     from src.modules.governance.schemas import QuestionDraft
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 MAX_POLL_DURATION = timedelta(days=365)
 
 # Who creates and runs polls (owner decision 2026-11-05: the board only) and sees every poll.
-BOARD_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
+POLL_MANAGER_ROLES = BOARD_ROLES
 
 # A decimal string: up to 12 integer digits and 6 decimals, no exponent (NUMERIC-like, exact).
 _NUMBER = re.compile(r"-?[0-9]{1,12}(\.[0-9]{1,6})?")
@@ -44,7 +44,7 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def is_board(role: BuildingRole) -> bool:
-    return role in BOARD_ROLES
+    return role in POLL_MANAGER_ROLES
 
 
 # --- Values --------------------------------------------------------------------------------------

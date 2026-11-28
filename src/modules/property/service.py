@@ -42,6 +42,7 @@ from src.modules.property.policies import (
 )
 from src.modules.property.registry import load_block
 from src.modules.property.schemas import (
+    STAFF_ROLES,
     ApartmentCard,
     ApartmentDTO,
     ApartmentListResponse,
@@ -117,8 +118,6 @@ _APARTMENT_ORDER = (
     func.length(Apartment.number),
     Apartment.number.collate("C"),
 )
-# Who sees, by the role, the posts that reach at least the apartments (targeting_clause).
-_STAFF_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD, BuildingRole.ACCOUNTANT})
 # Ended memberships are history: every query that resolves people filters them
 # (docs/ARCHITECTURE.md 4.3).
 ACTIVE_MEMBERSHIP = ApartmentMembership.ended_at.is_(None)
@@ -602,7 +601,8 @@ class PropertyService:
         """
         held = {m.apartment_kind for m in user.memberships}
         targeted: list[ColumnElement[bool]] = []
-        if not member_only and user.building_role in _STAFF_ROLES:
+        # Who sees, by the role, the posts that reach at least the apartments.
+        if not member_only and user.building_role in STAFF_ROLES:
             targeted += [
                 scope.in_([TargetScope.ALL_BUILDING, TargetScope.ALL_OBJECTS]),
                 and_(scope == TargetScope.KINDS, kinds.has_key(ObjectKind.APARTMENT.value)),

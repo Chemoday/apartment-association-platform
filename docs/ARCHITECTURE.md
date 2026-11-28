@@ -41,7 +41,9 @@ src/
 
 **The shared spaces** (epic E14, section 3.5): a membership gives shared access (`ApartmentMembershipDTO.shared_access`) unless it is `TENANT` of a `PARKING` or `GARAGE`; `CurrentUserDTO.shared_access` is true when any active membership gives it. The documents and the issue tracker use it in place of "any active membership", each keeping its own clause for the staff (the role decides first). The chat follows its room's target instead: the building's room is `BUILDING_ROOM` = `ALL_BUILDING` (a constant of the chat module), so a person takes part through a membership inside that target, the board by its role, and a message is signed by the first object inside it.
 
-**Who a post, a poll or a notice reaches: one rule** (epic E14, section 3.1). Every target is a `TargetDTO(scope, entrance, apartment_ids, kinds)` (`property/schemas.py`; scopes `ALL_BUILDING` = the apartments, `ALL_OBJECTS` = every object, `KINDS`, `ENTRANCE`, `APARTMENT_LIST`; the rule is per object, so a person is reached through each of their objects that the target holds), checked by `PropertyService.target_problem_in_building(building_id, target)` (the consistency of its fields, then whether its entrance or its apartments exist, with the messages of `INVALID_TARGET`). Who is reached is the pure rule `apartment_in_target(target, *, apartment_id, kind, entrance)`, used by the recipients and the electors; the SQL of visibility is `PropertyService.targeting_clause(user, *, scope, entrance, apartment_ids, kinds, member_only)` over the caller's own columns (`Post.target_*`, `Poll.target_*`), so property never imports another module's models. `member_only`: a poll is seen only through a membership; without it the staff (accountant, chairman, board) also see posts to `ALL_BUILDING`, `ALL_OBJECTS` and to `KINDS` that include apartments, by their role. Tests keep the SQL equal to the rule (`tests/communication/test_targeting.py`, the poll test of `tests/governance/test_api.py`). The pure pieces other modules share live in `property/schemas.py`; `property/policies.py` is used inside property only.
+**Who a post, a poll or a notice reaches: one rule** (epic E14, section 3.1). Every target is a `TargetDTO(scope, entrance, apartment_ids, kinds)` (`property/schemas.py`; scopes `ALL_BUILDING` = the apartments, `ALL_OBJECTS` = every object, `KINDS`, `ENTRANCE`, `APARTMENT_LIST`; the rule is per object, so a person is reached through each of their objects that the target holds), checked by `PropertyService.target_problem_in_building(building_id, target)` (the consistency of its fields, then whether its entrance or its apartments exist, with the messages of `INVALID_TARGET`). Who is reached is the pure rule `apartment_in_target(target, *, apartment_id, kind, entrance)`, used by the recipients and the electors; the SQL of visibility is `PropertyService.targeting_clause(user, *, scope, entrance, apartment_ids, kinds, member_only)` over the caller's own columns (`Post.target_*`, `Poll.target_*`), so property never imports another module's models. `member_only`: a poll is seen only through a membership; without it the staff (accountant, chairman, board) also see posts to `ALL_BUILDING`, `ALL_OBJECTS` and to `KINDS` that include apartments, by their role. Tests keep the SQL equal to the rule (`tests/communication/test_targeting.py`, the poll test of `tests/governance/test_api.py`). The pure pieces other modules share live in `property/schemas.py`; `property/policies.py` is used inside property only. Among them `target_check_sql(prefix, nullable)`, the text of the CHECK constraint that keeps a target's columns consistent (`comm_posts`, `gov_polls`, the notice of `maint_tasks`), built from `ObjectKind` (issue #201).
+
+**Role sets** (issue #200). The groups of building roles are defined once in `property/schemas.py`, next to `BuildingRole`: `BOARD_ROLES` (chairman and board), `STAFF_ROLES` (chairman, board and accountant) and `BILLING_ROLES` (chairman and accountant). A module that has a rule of its own names it after the rule (`PUBLISHER_ROLES = BOARD_ROLES` in communication), so the rule can change later without touching the other modules; a module that only means "the board" imports the shared set.
 
 **Plugins** receive plain DTOs defined in `src/plugins/registry.py`, never ORM models, and have **no database access**. Which plugins run is configuration (`ENABLED_PLUGINS`), so a self-hosted instance enables its country adapters without code changes.
 
@@ -160,7 +162,43 @@ System-level methods (no request caller; `can_read_post` and `may_answer` take a
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | | `common.webpush`: the key pair as base64url (65 and 32 bytes; `python -m src.plugins.common.webpush generate-vapid-keys`, one pair per environment) and a `mailto:` or `https:` contact for the push services. The app refuses to start when the public key does not belong to the private key |
 | `FCM_PROJECT_ID`, `FCM_SERVICE_ACCOUNT_FILE` | | `common.fcm_push` *(N7)*: the Firebase project and the path of a mounted service account key file (never the key itself in the environment) |
 
-### 3.6 Privacy and observability
+### 3.6 Where an event's rules live (routes, checks, specs)
+Every notification event has three parts, each in one place (issues #197, #198):
+- **Its spec** — `EVENT_SPECS` in `notifications/policies.py`: one `EventSpec(on, mandatory, daytime)` per
+  `NotificationEventType`. `on` is the set of channels switched on by default (a channel not listed is off),
+  `mandatory` cannot be switched off (`EMERGENCY_PUBLISHED`, `ISSUE_URGENT`), and `daytime` waits for 09:00
+  at night on external channels. `DEFAULT_PREFERENCES` (the matrix of docs/API.md section 6),
+  `MANDATORY_EVENTS` and `DAYTIME_EVENTS` are derived from it.
+- **Its route** — who gets it, at event time: a handler registered with `@route(DomainEventClass)` in
+  `notifications/routes/<source module>.py` (`communication`, `governance`, `issues`, `maintenance`, `meters`,
+  `property`, `files`, `auth`). It reads the source module's refs through its service (3.4) and returns a list
+  of `Fanout(event_type, recipients, dedup_key, subject, params)`; one domain event may give several
+  notification types (`ApartmentMessagePosted` gives `APARTMENT_MESSAGE` and `APARTMENT_MESSAGE_TO_BOARD`),
+  and an empty list notifies nobody. The subscriber subscribes one generic `handle(event)` for every route:
+  a session, the route, `notify` for each fan-out, a commit.
+- **Its send-time check** — whether it still matters right before the dispatcher sends it: a function
+  registered with `@check(*notification types)` in the same file. It gets a `SendContext` (the session, the
+  property service, the claimed row, and the person as a `CurrentUserDTO`, loaded once) and returns a skip
+  code (`SUBJECT_NOT_FOUND`, `POLL_NOT_OPEN`, `TASK_MOVED`, ...) or `Fresh(params, title, body)` for the
+  rendering (the poll's current deadline, a renamed task's title, an emergency's own text). It is looked up
+  by the notification type alone.
+
+Three handlers stay outside the routes because they are not a fan-out: `EmergencyAlertPublished` (the share
+lock on the alert and the one-hour window for external channels), `EmergencyAlertResolved` (one "resolved"
+per "published" that was sent, on the same channel and device) and `UserAccountClosed` (deletes the person's
+rows). Reading reminders come from the scheduler (3.3), not from an event, and are checked by the
+dispatcher's own deadline rule.
+
+Guard tests keep the three parts complete: every `NotificationEventType` has a spec and either a check or a
+place in the explicit `NO_CHECK` set, and every domain event the module handles has a route or one of the
+three handlers.
+
+**Adding a notification event:** the domain event in the source module; the `NotificationEventType` value;
+its `EVENT_SPECS` line; a route and a check in `routes/<source module>.py`; a dedup key in `policies.py`; the
+texts in `messages.csv`; docs/API.md section 6. **Adding a channel:** its plugin (3.2), the `Channel` value,
+`CHANNEL_PLUGINS`, the address in `Dispatcher._address`, and the specs that switch it on by default.
+
+### 3.7 Privacy and observability
 No names, e-mails, phones, chat ids, push endpoints and their keys, FCM tokens, link codes, bot tokens or message bodies in logs or spans (httpx request logs are silenced because Bot API URLs carry the token, and the scrubber masks token patterns). Spans carry `event_type`, `channel`, `status`, `delivery_id`; the send span `notifications.deliver` joins the trace of the request that caused the event (`notif_deliveries.trace_id`). Metrics: `notifications.deliveries` (counter by `channel` and `status`: sent, failed, skipped, retry), `notifications.revoked_bindings`, `notifications.reminded_periods` and `notifications.deleted_rows` (by `table`).
 
 ## 4. Module `auth` (epic E7)

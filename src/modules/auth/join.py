@@ -51,7 +51,14 @@ from src.modules.auth.schemas import (
     PrivacyNotice,
 )
 from src.modules.auth.settings import PRIVACY_NOTICE_URL
-from src.modules.property.schemas import BuildingRole, CurrentUserDTO, Locale, ObjectKind, ObjectRef
+from src.modules.property.schemas import (
+    BOARD_ROLES,
+    BuildingRole,
+    CurrentUserDTO,
+    Locale,
+    ObjectKind,
+    ObjectRef,
+)
 from src.modules.property.service import PropertyService
 
 logger = structlog.get_logger(__name__)
@@ -69,7 +76,7 @@ _NOTHING_PENDING = frozenset(
         ConnectionStatus.TENANT_ONLY,
     }
 )
-_DECISION_READERS = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
+_DECISION_READERS = BOARD_ROLES
 # Objects are never deleted; a row naming an unknown one shows an empty apartment number.
 _GONE = ObjectRef(ObjectKind.APARTMENT, "")
 

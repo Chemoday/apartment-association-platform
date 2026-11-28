@@ -6,6 +6,7 @@ from uuid import UUID
 
 from src.modules.communication.schemas import PostType, TargetScope
 from src.modules.property.schemas import (
+    BOARD_ROLES,
     BuildingRole,
     CurrentUserDTO,
     ObjectKind,
@@ -14,7 +15,7 @@ from src.modules.property.schemas import (
 )
 
 # Publish emergencies and official notices, resolve emergencies, and see every targeted post.
-PUBLISHER_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
+PUBLISHER_ROLES = BOARD_ROLES
 
 _BOARD_ONLY_TYPES = frozenset({PostType.EMERGENCY, PostType.OFFICIAL_NOTICE, PostType.BOARD_TOPIC})
 

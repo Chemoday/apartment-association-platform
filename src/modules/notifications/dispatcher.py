@@ -9,7 +9,7 @@ Protocol (docs/ARCHITECTURE.md 3.3):
    its lease cannot overwrite the row another worker took over.
 Delivery is at least once: a crash after a send but before step 3 sends that message again.
 
-No names, addresses or texts are logged or put on spans (docs/ARCHITECTURE.md 3.6).
+No names, addresses or texts are logged or put on spans (docs/ARCHITECTURE.md 3.7).
 """
 
 import asyncio
@@ -32,18 +32,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
 from src.core.domain_events import SessionFactory
-from src.modules.communication.service import CommunicationService
-from src.modules.governance.service import GovernanceService
-from src.modules.issues.service import IssuesService
-from src.modules.maintenance.service import MaintenanceService
+from src.modules.notifications import routes  # noqa: F401  (registers the checks)
 from src.modules.notifications.messages import compose, default_catalog, email_text
 from src.modules.notifications.models import ChannelBinding, Delivery
 from src.modules.notifications.policies import (
-    APARTMENT_MESSAGE_EVENTS,
     CHANNEL_PLUGINS,
+    DAYTIME_EVENTS,
     DISPATCH_BATCH_SIZE,
     EMERGENCY_MAX_AGE,
-    ISSUE_REPORT_EVENTS,
     LEASE_DURATION,
     MAX_ATTEMPTS,
     MIN_HASH_SECRET_BYTES,
@@ -58,6 +54,7 @@ from src.modules.notifications.policies import (
     unsubscribe_links,
     unsubscribe_token,
 )
+from src.modules.notifications.routing import CHECKS, SendContext
 from src.modules.notifications.schemas import (
     Channel,
     DeliveryStatus,
@@ -65,7 +62,6 @@ from src.modules.notifications.schemas import (
     SubjectType,
 )
 from src.modules.notifications.service import stored_preferences
-from src.modules.property.schemas import BuildingRole
 from src.modules.property.service import PropertyService
 from src.plugins.registry import DeliveryResult, OutgoingMessage, PluginRegistry
 
@@ -176,19 +172,6 @@ def _collapse_key(row: Claimed) -> str:
     if row.subject_type == SubjectType.POST:
         return f"post:{row.subject_id}"
     return f"{row.event_type.value}:{row.subject_id}"
-
-
-_BOARD_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
-# Not urgent, no deadline: external messages of these wait for 09:00 when it is night.
-_DAYTIME_EVENTS = frozenset(
-    {
-        NotificationEventType.MAINTENANCE_DUE,
-        NotificationEventType.NOTICE_PUBLISHED,
-        NotificationEventType.STORAGE_ALMOST_FULL,
-        NotificationEventType.ENERGY_CERTIFICATE_EXPIRING,
-        NotificationEventType.JOIN_REQUEST_SUBMITTED,
-    }
-)
 
 
 class Dispatcher:
@@ -327,7 +310,7 @@ class Dispatcher:
                 if resume >= deadline:
                     return skip("DEADLINE_PASSED")
                 return _Prepared(row=row, outcome=Outcome("DEFER", defer_until=resume))
-        if row.event_type in _DAYTIME_EVENTS and not in_reminder_hours(now, self._timezone):
+        if row.event_type in DAYTIME_EVENTS and not in_reminder_hours(now, self._timezone):
             # A board reminder or a notice is not urgent: at night it waits for the morning.
             return _Prepared(
                 row=row,
@@ -341,96 +324,23 @@ class Dispatcher:
             if not is_enabled(row.event_type, row.channel, stored):
                 return skip("PREFERENCE_OFF")
 
+        # The event's own send-time check (routes/): still relevant now, and what to render.
         title = body = ""
         params = row.params
-        if row.event_type in APARTMENT_MESSAGE_EVENTS:
-            # The thread's visibility rule again: someone who moved out or left the board since
-            # the message was posted is not told about it. The text never carries the message.
-            user = await properties.get_current_user(row.user_id)
-            communication = CommunicationService(session, properties)
-            if user is None or not await communication.can_read_post(user, row.subject_id):
-                return skip("SUBJECT_NOT_FOUND")
-        elif row.subject_type == SubjectType.POLL:
-            # A poll closed or cancelled since: nobody is asked to answer it any more. Someone who
-            # meanwhile moved out (or lost the owner membership) is not asked either. The text
-            # names the current deadline: the board may have extended it.
-            governance = GovernanceService(session, properties)
-            poll = await governance.get_poll_ref(row.subject_id)
-            if poll is None:
-                return skip("SUBJECT_NOT_FOUND")
-            if not poll.is_open:
-                return skip("POLL_NOT_OPEN")
-            user = await properties.get_current_user(row.user_id)
-            if user is None or not await governance.may_answer(user, row.subject_id):
-                return skip("SUBJECT_NOT_FOUND")
-            params = {**row.params, "closes_at": poll.closes_at.isoformat()}
-        elif row.subject_type == SubjectType.ISSUE:
-            # Who no longer sees the issue is skipped; so is a report that ended meanwhile and a
-            # status notice that a later change made outdated (that change sends its own).
-            issues = IssuesService(session, properties)
-            issue = await issues.get_issue_ref(row.subject_id)
-            user = await properties.get_current_user(row.user_id)
-            if issue is None or user is None or not await issues.can_see(user, row.subject_id):
-                return skip("SUBJECT_NOT_FOUND")
-            if row.event_type in ISSUE_REPORT_EVENTS and not issue.is_open:
-                return skip("ISSUE_ENDED")
-            if row.event_type == NotificationEventType.ISSUE_URGENT and not issue.urgent:
-                return skip("URGENT_CLEARED")  # a false alarm: the mandatory alert is withdrawn
-            if (
-                row.event_type == NotificationEventType.ISSUE_STATUS_CHANGED
-                and not row.params.get("merged")
-                and issue.status.value != row.params.get("status")
-            ):
-                return skip("STATUS_OUTDATED")
-        elif row.event_type == NotificationEventType.NOTICE_PUBLISHED:
-            # Someone who moved out of the target meanwhile is not told; the text never leaves.
-            user = await properties.get_current_user(row.user_id)
-            communication = CommunicationService(session, properties)
-            if user is None or not await communication.can_read_post(user, row.subject_id):
-                return skip("SUBJECT_NOT_FOUND")
-        elif row.event_type == NotificationEventType.JOIN_REQUEST_SUBMITTED:
-            # Only a chairman decides; someone who stopped being one meanwhile is skipped.
-            user = await properties.get_current_user(row.user_id)
-            if user is None or user.building_role != BuildingRole.CHAIRMAN:
-                return skip("SUBJECT_NOT_FOUND")
-        elif row.event_type in (
-            NotificationEventType.STORAGE_ALMOST_FULL,
-            NotificationEventType.ENERGY_CERTIFICATE_EXPIRING,
-        ):
-            # Only the board is told; someone who left the board meanwhile is skipped.
-            user = await properties.get_current_user(row.user_id)
-            if user is None or user.building_role not in _BOARD_ROLES:
-                return skip("SUBJECT_NOT_FOUND")
-        elif row.subject_type == SubjectType.MAINTENANCE_TASK:
-            # Closed or paused meanwhile: the reminder is outdated. The title is read now, so a
-            # renamed task goes out with its new name.
-            ref = await MaintenanceService(session, properties).get_occurrence_ref(
-                uuid.UUID(str(row.params.get("occurrence_id")))
+        if (check := CHECKS.get(row.event_type)) is not None:
+            context = SendContext(
+                session=session,
+                properties=properties,
+                user_id=row.user_id,
+                event_type=row.event_type,
+                subject_id=row.subject_id,
+                params=row.params,
             )
-            user = await properties.get_current_user(row.user_id)
-            if ref is None or user is None or user.building_role not in _BOARD_ROLES:
-                return skip("SUBJECT_NOT_FOUND")
-            if not ref.is_open:
-                return skip("TASK_DONE")
-            if not ref.task_active:
-                return skip("TASK_NOT_ACTIVE")
-            if ref.due_date.isoformat() != row.params.get("due_date"):
-                return skip("TASK_MOVED")  # the move publishes or reminds again on its own
-            params = {**row.params, "title": ref.title}
-        elif row.subject_type == SubjectType.POST:
-            communication = CommunicationService(session, properties)
-            ref = await communication.get_emergency_ref(row.subject_id)
-            if ref is None:
-                return skip("SUBJECT_NOT_FOUND")
-            if row.event_type == NotificationEventType.EMERGENCY_PUBLISHED:
-                if not ref.is_active:
-                    return skip("POST_RESOLVED")
-                # The alert's own text goes out: its target must still hold the person (who
-                # moved out of the target meanwhile, or lost the role, is not told).
-                user = await properties.get_current_user(row.user_id)
-                if user is None or not await communication.can_read_post(user, row.subject_id):
-                    return skip("SUBJECT_NOT_FOUND")
-            title, body = ref.title, ref.body
+            result = await check(context)
+            if isinstance(result, str):
+                return skip(result)
+            params = row.params if result.params is None else result.params
+            title, body = result.title, result.body
 
         address = await self._address(session, properties, row)
         if isinstance(address, str):

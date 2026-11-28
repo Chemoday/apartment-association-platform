@@ -70,7 +70,7 @@ from src.core.exceptions import AUTH_ERRORS, DomainError, error_responses
 from src.core.file_events import StorageUsageHigh
 from src.core.images import EncodedPhoto, reencode_photo
 from src.core.security import require_building_roles
-from src.modules.property.schemas import BuildingRole, CurrentUserDTO
+from src.modules.property.schemas import BOARD_ROLES, CurrentUserDTO
 
 logger = structlog.get_logger(__name__)
 
@@ -1298,13 +1298,14 @@ usage_router = APIRouter(
 )
 
 
+_usage_viewer = require_building_roles(*sorted(BOARD_ROLES))
+
+
 @usage_router.get("/usage", response_model=FileUsage)
 async def get_usage(
     request: Request,
     session: DbSession,
-    user: CurrentUserDTO = Depends(
-        require_building_roles(BuildingRole.CHAIRMAN, BuildingRole.BOARD)
-    ),
+    user: CurrentUserDTO = Depends(_usage_viewer),
 ) -> FileUsage:
     """How much of the association's quota its files use (the chairman and the board)."""
     return await get_file_store_factory(request)(session).usage(user.building_id)

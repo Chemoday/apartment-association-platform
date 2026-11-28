@@ -40,7 +40,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.core.database import Base, DbSession, uuid_pk
 from src.core.exceptions import AUTH_ERRORS, DomainError, error_responses
 from src.core.security import get_current_user
-from src.modules.property.schemas import BuildingRole, CurrentUserDTO
+from src.modules.property.schemas import BOARD_ROLES, BuildingRole, CurrentUserDTO
 
 logger = structlog.get_logger(__name__)
 
@@ -53,7 +53,7 @@ _MODULE_SETTING_MODULES = (
 
 KEY_MAX_LENGTH = 64
 MAX_VALUES_PER_REQUEST = 50
-_READERS = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
+_READERS = BOARD_ROLES
 
 
 # --- Declarations --------------------------------------------------------------------------------

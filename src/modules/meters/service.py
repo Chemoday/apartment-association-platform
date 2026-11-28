@@ -86,16 +86,17 @@ from src.modules.meters.schemas import (
     canonical_meter_value,
 )
 from src.modules.property.schemas import (
+    BILLING_ROLES,
+    STAFF_ROLES,
     ApartmentRefDTO,
-    BuildingRole,
     CurrentUserDTO,
     ObjectKind,
 )
 from src.modules.property.service import PropertyService, get_property_service
 from src.plugins.registry import ReadingExporter, ReadingExportRow
 
-STAFF_VIEW_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD, BuildingRole.ACCOUNTANT})
-OVERRIDE_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.ACCOUNTANT})
+STAFF_VIEW_ROLES = STAFF_ROLES
+OVERRIDE_ROLES = BILLING_ROLES
 
 # Readings that count as consumption history (docs/ROADMAP_MVP.md, section C).
 HISTORY_SOURCES = (ReadingSource.RESIDENT, ReadingSource.ADMIN_OVERRIDE, ReadingSource.IOT_WEBHOOK)
