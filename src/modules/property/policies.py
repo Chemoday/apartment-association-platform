@@ -8,6 +8,7 @@ Badge texts are English, like everything the backend returns (see docs/API.md,
 from collections.abc import Iterable
 
 from src.modules.property.schemas import (
+    BOARD_ROLES,
     AuthorBadgeDTO,
     BuildingRole,
     DisplayMode,
@@ -25,10 +26,9 @@ BUILDING_ROLE_LABELS: dict[BuildingRole, str] = {
     BuildingRole.USER: "Resident",
 }
 
-_BOARD_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
 
 # Who sees the apartment cards (epic E8): the board, not the accountant (docs/API.md section 1).
-CARD_VIEWER_ROLES = _BOARD_ROLES
+CARD_VIEWER_ROLES = BOARD_ROLES
 
 # From most private to least private.
 _PRIVACY_ORDER = (DisplayMode.APARTMENT_ONLY, DisplayMode.INITIALS, DisplayMode.FULL_NAME)
@@ -52,7 +52,7 @@ def resolve_role_badge(
     relation_type: RelationType | None, building_role: BuildingRole
 ) -> RoleBadge:
     """Board membership takes precedence, so neighbours know they are talking to the board."""
-    if building_role in _BOARD_ROLES:
+    if building_role in BOARD_ROLES:
         return RoleBadge.BOARD
     if building_role == BuildingRole.ACCOUNTANT:
         return RoleBadge.ACCOUNTANT

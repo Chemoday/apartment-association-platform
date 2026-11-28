@@ -26,7 +26,12 @@ from src.modules.meters.schemas import (
     ReadingSubmitRequest,
 )
 from src.modules.meters.service import MetersService, get_meters_service
-from src.modules.property.schemas import BuildingRole, CurrentUserDTO, ObjectKind
+from src.modules.property.schemas import (
+    BILLING_ROLES,
+    STAFF_ROLES,
+    CurrentUserDTO,
+    ObjectKind,
+)
 from src.plugins.registry import PluginRegistry, get_plugin_registry
 
 router = APIRouter(
@@ -37,10 +42,8 @@ router = APIRouter(
 
 PeriodCodePath = Annotated[str, Path(pattern=PERIOD_CODE_PATTERN, examples=["2026-10"])]
 
-staff_viewer = require_building_roles(
-    BuildingRole.CHAIRMAN, BuildingRole.BOARD, BuildingRole.ACCOUNTANT
-)
-period_manager = require_building_roles(BuildingRole.CHAIRMAN, BuildingRole.ACCOUNTANT)
+staff_viewer = require_building_roles(*sorted(STAFF_ROLES))
+period_manager = require_building_roles(*sorted(BILLING_ROLES))
 
 
 @router.get(

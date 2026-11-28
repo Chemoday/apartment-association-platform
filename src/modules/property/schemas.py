@@ -39,6 +39,14 @@ class BuildingRole(StrEnum):
     USER = "USER"
 
 
+# The groups of building roles, defined once (docs/ARCHITECTURE.md section 2, "Role sets"). A module
+# with a rule of its own names it after the rule (PUBLISHER_ROLES = BOARD_ROLES), so the rule can
+# change later without touching the other modules.
+BOARD_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
+STAFF_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD, BuildingRole.ACCOUNTANT})
+BILLING_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.ACCOUNTANT})
+
+
 class RelationType(StrEnum):
     OWNER = "OWNER"
     TENANT = "TENANT"

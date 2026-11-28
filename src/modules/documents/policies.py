@@ -1,10 +1,7 @@
 """Pure rules of the documents module (docs/API.md section 13; owner decisions 2026-11-13)."""
 
 from src.modules.documents.schemas import DocumentAudience
-from src.modules.property.schemas import BuildingRole
-
-BOARD_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
-STAFF_ROLES = BOARD_ROLES | {BuildingRole.ACCOUNTANT}
+from src.modules.property.schemas import BOARD_ROLES, STAFF_ROLES, BuildingRole
 
 
 def is_staff(role: BuildingRole) -> bool:

@@ -10,6 +10,7 @@ from src.core.security import get_current_user, require_building_roles
 from src.modules.property.policies import CARD_VIEWER_ROLES
 from src.modules.property.registry import BuildingRegistryService, get_building_registry_service
 from src.modules.property.schemas import (
+    BOARD_ROLES,
     ApartmentCard,
     ApartmentListResponse,
     BuildingResponse,
@@ -117,7 +118,7 @@ async def get_apartment_card(
 # --- Building register facts (epic E12; docs/API.md section 1) ----------------------------------
 
 chairman_only = require_building_roles(BuildingRole.CHAIRMAN)
-registry_viewer = require_building_roles(BuildingRole.CHAIRMAN, BuildingRole.BOARD)
+registry_viewer = require_building_roles(*sorted(BOARD_ROLES))
 _REGISTRY_ERRORS = {403: ["FORBIDDEN"], 404: ["REGISTRY_NOT_ENABLED"]}
 _REGISTRY_CALL = {
     **_REGISTRY_ERRORS,

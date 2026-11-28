@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from src.modules.property.schemas import (
-    BuildingRole,
+    BOARD_ROLES,
     CurrentUserDTO,
     TargetDTO,
     TargetScope,
@@ -18,7 +18,6 @@ RECENT = timedelta(minutes=10)  # the activity indicator counts this far back
 MAX_LENGTH = 500
 PER_MINUTE = 10
 PER_HOUR = 60
-_BOARD = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
 
 
 # The building's one room is the room of the apartments (epic E14, section 3.5). A room per area
@@ -40,7 +39,7 @@ def in_room(user: CurrentUserDTO, room: TargetDTO, apartment_id: uuid.UUID) -> b
 def takes_part(user: CurrentUserDTO, room: TargetDTO = BUILDING_ROOM) -> bool:
     """The members of an object inside the room's target and the board, by its role; an
     accountant without one, or the owner of a garage in the room of the apartments, not."""
-    return user.building_role in _BOARD or any(
+    return user.building_role in BOARD_ROLES or any(
         in_room(user, room, m.apartment_id) for m in user.memberships
     )
 

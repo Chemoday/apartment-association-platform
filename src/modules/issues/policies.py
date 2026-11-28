@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from src.modules.issues.schemas import BoardStatus, IssueStatus, StatusFilter
-from src.modules.property.schemas import BuildingRole
+from src.modules.property.schemas import BOARD_ROLES, BuildingRole
 
 OPEN_STATUSES = frozenset(
     {IssueStatus.REPORTED, IssueStatus.IN_PROGRESS, IssueStatus.WAITING_FOR_CONTRACTOR}
@@ -20,7 +20,6 @@ RECENTLY_ENDED = timedelta(days=30)
 # The window of the per-apartment report limits.
 LIMIT_WINDOW = timedelta(hours=24)
 
-BOARD_ROLES = frozenset({BuildingRole.CHAIRMAN, BuildingRole.BOARD})
 # Photos per issue (task I4, epic E11 F2); the request body cap of the photo route (also the edge
 # limit of deploy/edge/Caddyfile, in decimal bytes).
 MAX_PHOTOS_PER_ISSUE = 3

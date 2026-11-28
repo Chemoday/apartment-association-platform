@@ -81,6 +81,8 @@ from src.modules.notifications.schemas import (
 )
 from src.modules.property.events import EnergyCertificateExpiring
 from src.modules.property.schemas import (
+    BILLING_ROLES,
+    BOARD_ROLES,
     BuildingRole,
     CurrentUserDTO,
     Locale,
@@ -93,14 +95,14 @@ from src.plugins.registry import PluginRegistry
 
 type StoredPreferences = dict[tuple[NotificationEventType, Channel], bool]
 
-_EMERGENCY_ROLES = (BuildingRole.CHAIRMAN, BuildingRole.BOARD)
-_PERIOD_REVIEW_ROLES = (BuildingRole.CHAIRMAN, BuildingRole.ACCOUNTANT)
+_EMERGENCY_ROLES = BOARD_ROLES
+_PERIOD_REVIEW_ROLES = BILLING_ROLES
 # Candidates for APARTMENT_MESSAGE_TO_BOARD; communication's visibility rule has the last word.
-_THREAD_BOARD_ROLES = (BuildingRole.CHAIRMAN, BuildingRole.BOARD)
-_ISSUE_BOARD_ROLES = (BuildingRole.CHAIRMAN, BuildingRole.BOARD)
-_MAINTENANCE_ROLES = (BuildingRole.CHAIRMAN, BuildingRole.BOARD)
+_THREAD_BOARD_ROLES = BOARD_ROLES
+_ISSUE_BOARD_ROLES = BOARD_ROLES
+_MAINTENANCE_ROLES = BOARD_ROLES
 # The roles that see every post (communication's sees_all_targets), so the send-time check passes.
-_NOTICE_BOARD_ROLES = (BuildingRole.CHAIRMAN, BuildingRole.BOARD)
+_NOTICE_BOARD_ROLES = BOARD_ROLES
 
 
 def _now() -> datetime:
