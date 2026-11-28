@@ -791,7 +791,7 @@ Users are referenced by id only; names come from `PropertyService`.*
 | `notice_category` | `VARCHAR(50)` | `NULLABLE` | A post category |
 | `notice_target_scope` | `VARCHAR(32)` | `NULLABLE` | Target as for `comm_posts`, the same consistency check |
 | `notice_target_entrance` | `INTEGER` | `NULLABLE` | |
-| `notice_target_apartment_ids` | `JSONB` | `NULLABLE` | |
+| `notice_target_apartment_ids` | `JSONB` | `NULLABLE` | Canonical lowercase UUID strings, as for posts (`ck_maint_tasks_notice_target`; the element check since migration 039) |
 | `notice_target_kinds` | `JSONB` | `NULLABLE` | The kinds of a `KINDS` notice (migration 038), validated by `ck_maint_tasks_notice_target` as for posts |
 | `notice_comments_enabled` | `BOOLEAN` | `NULLABLE` | |
 | `created_by_user_id` | `UUID` | `FK(core_users.id), NOT NULL` | |
@@ -800,6 +800,7 @@ Users are referenced by id only; names come from `PropertyService`.*
 | `archived_at` | `TIMESTAMPTZ` | `NULLABLE` | Set exactly when `ARCHIVED` |
 
 - `ix_maint_tasks_building_status`: `(building_id, status)`.
+- `ck_maint_tasks_notice_target`: the target check of `comm_posts` (`ck_comm_posts_target_consistent`) on the `notice_target_*` columns, or all of them `NULL`. Since migration 039 it also requires every element of an `APARTMENT_LIST` to be a canonical lowercase UUID string, as for posts and polls: the service reads the list with `uuid.UUID`, so one bad element would break every read of the task. The three checks are built by one function, `target_check_sql` in `property/schemas.py` (issue #201).
 
 ### Table: `maint_occurrences`
 | Column | Type | Constraints | Description |

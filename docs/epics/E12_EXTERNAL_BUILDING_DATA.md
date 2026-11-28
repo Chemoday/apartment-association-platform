@@ -135,6 +135,31 @@ X2 and can move earlier.
 Germany and Poland, where no such register is reported, are the reason why the legal calendar
 (X4) is a core feature with manual entry and a register only pre-fills it.
 
+### 5.1 Before a second country (issue #199)
+
+The core still names Estonia in a few places. That is cheap while Estonia is the only country,
+and is changed when a second one is really built (not before, as long as nobody asks for one):
+
+- **The facts of the register.** `RegistryFacts = EEBuildingFacts` in `src/plugins/registry.py`
+  (and the import of `src/plugins/countries/ee/facts.py` there) becomes a discriminated union
+  `Annotated[EEBuildingFacts | XXBuildingFacts, Field(discriminator="country_code")]`. The blocks
+  already carry `country_code` and `schema` (`ee/1`), so stored blocks keep loading
+  (`property/registry.py`, `load_block`).
+- **The OpenAPI contract changes with it:** `registry_facts`, `accepted` and `proposal` of the
+  property schemas become a union, and the frontend gets the new contract (a frontend task).
+- **The form of a register code.** `NewBuilding._estonian_registry_code` in
+  `property/schemas.py` checks the 8 digits of an Estonian code by itself, although every
+  provider has `valid_code`. The rule moves to the provider; a building created while the
+  country's plugin is disabled still needs a check, so keep the general form check (1 to 20
+  letters, digits or `-`) and check the country's form when the plugin is present.
+- **The default country.** `"EE"` is the default in `property/schemas.py` (`NewBuilding`, the
+  register search), `property/models.py` (`country_code`, also the server default),
+  `property/__main__.py` (`--country` of `create-building` and `find-building`) and the demo
+  data (`core/seed.py`). It comes from a setting of the installation instead; the demo stays
+  Estonian.
+- **A country page** in `docs/external_providers/<cc>/` and a row in the table above, as for
+  Estonia.
+
 ## 6. Out of scope
 
 - Live local events (outages, weather, road works) - see section 2.
