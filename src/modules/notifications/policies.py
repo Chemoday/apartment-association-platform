@@ -74,10 +74,6 @@ ISSUE_REPORT_EVENTS = frozenset(
     {NotificationEventType.ISSUE_REPORTED, NotificationEventType.ISSUE_URGENT}
 )
 
-APARTMENT_MESSAGE_EVENTS = frozenset(
-    {NotificationEventType.APARTMENT_MESSAGE, NotificationEventType.APARTMENT_MESSAGE_TO_BOARD}
-)
-
 # Plugins behind the external channels (in_app is built in).
 CHANNEL_PLUGINS: Mapping[Channel, str] = {
     Channel.EMAIL: "common.email_smtp",

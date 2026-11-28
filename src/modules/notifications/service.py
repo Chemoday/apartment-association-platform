@@ -21,49 +21,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import Settings
 from src.core.database import DbSession
 from src.core.domain_events import SessionFactory
-from src.core.event_bus import EventBus
+from src.core.event_bus import DomainEvent, EventBus
 from src.core.exceptions import DomainError
-from src.core.file_events import StorageUsageHigh
-from src.modules.auth.events import JoinRequestSubmitted, UserAccountClosed
+from src.modules.auth.events import UserAccountClosed
 from src.modules.communication.events import (
-    ApartmentMessagePosted,
     EmergencyAlertPublished,
     EmergencyAlertResolved,
-    OfficialNoticePublished,
 )
 from src.modules.communication.service import CommunicationService
-from src.modules.governance.events import PollOpened
-from src.modules.governance.service import GovernanceService
-from src.modules.issues.events import IssueMerged, IssueReported, IssueStatusChanged
-from src.modules.issues.service import IssuesService
-from src.modules.maintenance.events import MaintenanceTaskDue
-from src.modules.maintenance.service import MaintenanceService
-from src.modules.meters.events import ReadingPeriodStatusChanged
-from src.modules.meters.schemas import PeriodStatus
+from src.modules.notifications import routes  # noqa: F401  (registers the routes)
 from src.modules.notifications.models import ChannelBinding, Delivery, LinkCode, Preference
 from src.modules.notifications.policies import (
     CHANNEL_PLUGINS,
     DEFAULT_PREFERENCES,
-    apartment_message_key,
-    certificate_reminder_key,
     channel_unavailable_reason,
     emergency_key,
     emergency_resolved_key,
     external_channels_allowed,
     is_enabled,
     is_mandatory,
-    issue_reported_key,
-    issue_status_key,
-    join_request_key,
-    maintenance_due_key,
-    notice_published_key,
-    period_review_key,
-    poll_opened_key,
     priority_for,
-    split_message_recipients,
-    storage_alert_key,
     unsubscribe_delivery_id,
 )
+from src.modules.notifications.routing import ROUTES
 from src.modules.notifications.schemas import (
     Channel,
     ChannelAvailability,
@@ -79,16 +59,12 @@ from src.modules.notifications.schemas import (
     UnreadCountResponse,
     UnsubscribeResponse,
 )
-from src.modules.property.events import EnergyCertificateExpiring
 from src.modules.property.schemas import (
-    BILLING_ROLES,
     BOARD_ROLES,
-    BuildingRole,
     CurrentUserDTO,
     Locale,
     RecipientDTO,
     TargetDTO,
-    TargetScope,
 )
 from src.modules.property.service import PropertyService
 from src.plugins.registry import PluginRegistry
@@ -96,13 +72,6 @@ from src.plugins.registry import PluginRegistry
 type StoredPreferences = dict[tuple[NotificationEventType, Channel], bool]
 
 _EMERGENCY_ROLES = BOARD_ROLES
-_PERIOD_REVIEW_ROLES = BILLING_ROLES
-# Candidates for APARTMENT_MESSAGE_TO_BOARD; communication's visibility rule has the last word.
-_THREAD_BOARD_ROLES = BOARD_ROLES
-_ISSUE_BOARD_ROLES = BOARD_ROLES
-_MAINTENANCE_ROLES = BOARD_ROLES
-# The roles that see every post (communication's sees_all_targets), so the send-time check passes.
-_NOTICE_BOARD_ROLES = BOARD_ROLES
 
 
 def _now() -> datetime:
@@ -426,20 +395,29 @@ class NotificationsSubscriber:
         return self._session_factory_provider()()
 
     def subscribe(self, bus: EventBus) -> None:
+        # Not a plain fan-out, so not routes: see docs/ARCHITECTURE.md 3.6.
         bus.subscribe(EmergencyAlertPublished, self.on_emergency_published)
         bus.subscribe(EmergencyAlertResolved, self.on_emergency_resolved)
-        bus.subscribe(ReadingPeriodStatusChanged, self.on_period_status_changed)
-        bus.subscribe(ApartmentMessagePosted, self.on_apartment_message)
-        bus.subscribe(PollOpened, self.on_poll_opened)
-        bus.subscribe(IssueReported, self.on_issue_reported)
-        bus.subscribe(IssueStatusChanged, self.on_issue_status_changed)
-        bus.subscribe(IssueMerged, self.on_issue_merged)
-        bus.subscribe(MaintenanceTaskDue, self.on_maintenance_due)
-        bus.subscribe(OfficialNoticePublished, self.on_notice_published)
-        bus.subscribe(StorageUsageHigh, self.on_storage_usage_high)
-        bus.subscribe(EnergyCertificateExpiring, self.on_energy_certificate_expiring)
         bus.subscribe(UserAccountClosed, self.on_account_closed)
-        bus.subscribe(JoinRequestSubmitted, self.on_join_request_submitted)
+        for event_type in ROUTES:
+            bus.subscribe(event_type, self.handle)
+
+    async def handle(self, event: DomainEvent) -> None:
+        """An event with a route (routes/): the route says who gets what, and the rows are stored
+        in one short transaction."""
+        route = ROUTES[type(event)]  # the events are flat: tests/notifications/test_routing.py
+        trace.get_current_span().set_attribute("notifications.route", route.__name__)
+        async with self._session() as session:
+            for fanout in await route(session, PropertyService(session), event):
+                await self.notify(
+                    session,
+                    fanout.recipients,
+                    event_type=fanout.event_type,
+                    dedup_key=fanout.dedup_key,
+                    subject=fanout.subject,
+                    params=fanout.params,
+                )
+            await session.commit()
 
     async def on_account_closed(self, event: UserAccountClosed) -> None:
         """Drop everything kept for a closed account (idempotent: a retry deletes nothing)."""
@@ -530,330 +508,6 @@ class NotificationsSubscriber:
                     respect_preferences=True,
                 )
             await session.commit()
-
-    async def on_period_status_changed(self, event: ReadingPeriodStatusChanged) -> None:
-        if event.new_status != PeriodStatus.REVIEW_BY_BOARD:
-            return
-        async with self._session() as session:
-            staff = await PropertyService(session).users_with_roles(
-                event.building_id, _PERIOD_REVIEW_ROLES
-            )
-            recipients = [r for r in staff if r.user_id != event.changed_by_user_id]
-            await self.notify(
-                session,
-                recipients,
-                event_type=NotificationEventType.PERIOD_REVIEW,
-                dedup_key=period_review_key(event.period_id, event.event_id),
-                subject=(SubjectType.PERIOD, event.period_id),
-                params={"period_code": event.period_code},
-            )
-            await session.commit()
-
-    async def on_apartment_message(self, event: ApartmentMessagePosted) -> None:
-        """A new thread or reply: the apartment's members who see it, and the board quietly.
-
-        Candidates come from property, and communication's visibility rule decides who of them
-        sees the thread (the "since moving in" rule included); the dispatcher asks again before
-        sending. A message notifies on every channel the person wants: there is no "once until
-        read", the threads are low volume (owner decision, E8).
-        """
-        async with self._session() as session:
-            properties = PropertyService(session)
-            communication = CommunicationService(session, properties)
-            thread = await communication.get_thread_ref(event.post_id)
-            if thread is None:
-                return
-            apartment = await properties.apartment_ref(thread.apartment_id)
-            if apartment is None:
-                return
-            members = await properties.resolve_recipients(
-                thread.building_id,
-                TargetDTO.of(TargetScope.APARTMENT_LIST, None, [thread.apartment_id]),
-            )
-            board = await properties.users_with_roles(thread.building_id, _THREAD_BOARD_ROLES)
-            candidates = {r.user_id: r for r in (*members, *board)}
-            # Both groups pass the one visibility rule: the roles only narrow the candidates.
-            readers = [
-                r.user_id
-                for r in members
-                if await self._can_read(properties, communication, r.user_id, thread.post_id)
-            ]
-            board_readers = [
-                r.user_id
-                for r in board
-                if await self._can_read(properties, communication, r.user_id, thread.post_id)
-            ]
-            residents, board_only = split_message_recipients(
-                event.author_user_id, event.from_board, readers, board_readers
-            )
-            subject = (SubjectType.POST, thread.post_id)
-            params = {
-                "apartment_id": str(thread.apartment_id),
-                "apartment_number": apartment.number,
-                "apartment_kind": apartment.kind.value,
-                "from_board": event.from_board,
-            }
-            dedup_key = apartment_message_key(thread.post_id, event.comment_id)
-            for event_type, user_ids in (
-                (NotificationEventType.APARTMENT_MESSAGE, residents),
-                (NotificationEventType.APARTMENT_MESSAGE_TO_BOARD, board_only),
-            ):
-                await self.notify(
-                    session,
-                    [candidates[user_id] for user_id in user_ids],
-                    event_type=event_type,
-                    dedup_key=dedup_key,
-                    subject=subject,
-                    params=params,
-                )
-            await session.commit()
-
-    async def on_poll_opened(self, event: PollOpened) -> None:
-        """A new poll: everyone who may answer it, never the board member who opened it.
-
-        The audience comes from governance (the poll's snapshot and the current memberships). A
-        poll closed or cancelled before the event is processed notifies nobody.
-        """
-        async with self._session() as session:
-            properties = PropertyService(session)
-            audience = await GovernanceService(session, properties).get_poll_audience(event.poll_id)
-            if audience is None or not audience.is_open:
-                return
-            recipients = await properties.get_recipients(
-                user_id for user_id in audience.user_ids if user_id != event.opened_by_user_id
-            )
-            await self.notify(
-                session,
-                recipients,
-                event_type=NotificationEventType.POLL_OPENED,
-                dedup_key=poll_opened_key(event.poll_id),
-                subject=(SubjectType.POLL, event.poll_id),
-                params={"closes_at": audience.closes_at.isoformat()},
-            )
-            await session.commit()
-
-    async def on_issue_reported(self, event: IssueReported) -> None:
-        """A new report: the chairman and the board, never the reporter. An urgent one is
-        mandatory (ISSUE_URGENT instead of ISSUE_REPORTED). A report that ended before the event
-        is processed (withdrawn) notifies nobody."""
-        async with self._session() as session:
-            properties = PropertyService(session)
-            issue = await IssuesService(session, properties).get_issue_ref(event.issue_id)
-            if issue is None or not issue.is_open:
-                return
-            board = await properties.users_with_roles(issue.building_id, _ISSUE_BOARD_ROLES)
-            event_type = (
-                NotificationEventType.ISSUE_URGENT
-                if event.urgent
-                else NotificationEventType.ISSUE_REPORTED
-            )
-            await self.notify(
-                session,
-                [r for r in board if r.user_id != event.reporter_user_id],
-                event_type=event_type,
-                dedup_key=issue_reported_key(event.issue_id),
-                subject=(SubjectType.ISSUE, event.issue_id),
-                params={"category": issue.category.value, "entrance": issue.entrance},
-            )
-            await session.commit()
-
-    async def on_issue_status_changed(self, event: IssueStatusChanged) -> None:
-        """The board moved an issue on: its followers who still see it, never the actor."""
-        async with self._session() as session:
-            properties = PropertyService(session)
-            issues = IssuesService(session, properties)
-            issue = await issues.get_issue_ref(event.issue_id)
-            if issue is None:
-                return
-            await self._notify_followers(
-                session,
-                properties,
-                issues,
-                followers_of=event.issue_id,
-                subject_id=event.issue_id,
-                actor=event.changed_by_user_id,
-                dedup_key=issue_status_key(event.change_id),
-                params={
-                    "category": issue.category.value,
-                    "entrance": issue.entrance,
-                    "status": event.status,
-                    "merged": False,
-                },
-            )
-            await session.commit()
-
-    async def on_issue_merged(self, event: IssueMerged) -> None:
-        """A duplicate was merged: its followers (who now follow the original) are told once,
-        about the issue they followed, with a link to the original."""
-        async with self._session() as session:
-            properties = PropertyService(session)
-            issues = IssuesService(session, properties)
-            duplicate = await issues.get_issue_ref(event.issue_id)
-            if duplicate is None:
-                return
-            await self._notify_followers(
-                session,
-                properties,
-                issues,
-                followers_of=event.issue_id,
-                subject_id=event.original_id,
-                actor=event.changed_by_user_id,
-                dedup_key=issue_status_key(event.change_id),
-                params={
-                    "category": duplicate.category.value,
-                    "entrance": duplicate.entrance,
-                    "status": "DUPLICATE",
-                    "merged": True,
-                },
-            )
-            await session.commit()
-
-    async def on_maintenance_due(self, event: MaintenanceTaskDue) -> None:
-        """The calendar published a task or reminded of it: the chairman and the board. Nobody
-        acted, so nobody is left out; an occurrence closed meanwhile notifies nobody."""
-        async with self._session() as session:
-            properties = PropertyService(session)
-            ref = await MaintenanceService(session, properties).get_occurrence_ref(
-                event.occurrence_id
-            )
-            if ref is None or not ref.is_open or not ref.task_active:
-                return
-            if ref.due_date != event.due_date:
-                return  # moved meanwhile: the move publishes or reminds again on its own
-            await self.notify(
-                session,
-                await properties.users_with_roles(ref.building_id, _MAINTENANCE_ROLES),
-                event_type=NotificationEventType.MAINTENANCE_DUE,
-                dedup_key=maintenance_due_key(
-                    event.occurrence_id, event.due_date, event.reminder_number
-                ),
-                subject=(SubjectType.MAINTENANCE_TASK, ref.task_id),
-                params={
-                    "occurrence_id": str(event.occurrence_id),
-                    "due_date": event.due_date.isoformat(),
-                    "overdue": event.overdue,
-                    "reminder_number": event.reminder_number,
-                },
-            )
-            await session.commit()
-
-    async def on_storage_usage_high(self, event: StorageUsageHigh) -> None:
-        """The association's files reached a threshold of its quota: the chairman and the board."""
-        async with self._session() as session:
-            properties = PropertyService(session)
-            await self.notify(
-                session,
-                await properties.users_with_roles(event.building_id, _MAINTENANCE_ROLES),
-                event_type=NotificationEventType.STORAGE_ALMOST_FULL,
-                dedup_key=storage_alert_key(event.event_id),
-                subject=(SubjectType.STORAGE, event.building_id),
-                params={"threshold": event.threshold, "used_percent": event.used_percent},
-            )
-            await session.commit()
-
-    async def on_join_request_submitted(self, event: JoinRequestSubmitted) -> None:
-        """Someone used a join code on paper: the chairmen of the building (E13 R4c)."""
-        async with self._session() as session:
-            properties = PropertyService(session)
-            await self.notify(
-                session,
-                await properties.users_with_roles(event.building_id, {BuildingRole.CHAIRMAN}),
-                event_type=NotificationEventType.JOIN_REQUEST_SUBMITTED,
-                dedup_key=join_request_key(event.request_id),
-                subject=(SubjectType.JOIN_REQUEST, event.request_id),
-                params={
-                    "apartment_number": event.apartment_number,
-                    "apartment_kind": event.apartment_kind.value,
-                },
-            )
-            await session.commit()
-
-    async def on_energy_certificate_expiring(self, event: EnergyCertificateExpiring) -> None:
-        """The building passport's energy certificate reached a threshold: the chairman and the
-        board."""
-        async with self._session() as session:
-            properties = PropertyService(session)
-            await self.notify(
-                session,
-                await properties.users_with_roles(event.building_id, _MAINTENANCE_ROLES),
-                event_type=NotificationEventType.ENERGY_CERTIFICATE_EXPIRING,
-                dedup_key=certificate_reminder_key(
-                    event.building_id, event.valid_until, event.threshold
-                ),
-                subject=(SubjectType.BUILDING, event.building_id),
-                params={
-                    "valid_until": event.valid_until.isoformat(),
-                    "days_left": event.days_left,
-                    "threshold": event.threshold,
-                },
-            )
-            await session.commit()
-
-    async def on_notice_published(self, event: OfficialNoticePublished) -> None:
-        """Every official notice: the active users of its target and the board (also without an
-        apartment), once each, never its author. The text never leaves the app; the message says
-        only that there is a notice."""
-        async with self._session() as session:
-            properties = PropertyService(session)
-            residents = await properties.resolve_recipients(
-                event.building_id,
-                TargetDTO.of(
-                    event.target_scope,
-                    event.target_entrance,
-                    event.target_apartment_ids,
-                    event.target_kinds,
-                ),
-            )
-            board = await properties.users_with_roles(event.building_id, _NOTICE_BOARD_ROLES)
-            recipients = {r.user_id: r for r in (*residents, *board)}
-            recipients.pop(event.published_by_user_id, None)
-            await self.notify(
-                session,
-                list(recipients.values()),
-                event_type=NotificationEventType.NOTICE_PUBLISHED,
-                dedup_key=notice_published_key(event.post_id),
-                subject=(SubjectType.POST, event.post_id),
-                params={},
-            )
-            await session.commit()
-
-    async def _notify_followers(
-        self,
-        session: AsyncSession,
-        properties: PropertyService,
-        issues: IssuesService,
-        *,
-        followers_of: uuid.UUID,
-        subject_id: uuid.UUID,
-        actor: uuid.UUID,
-        dedup_key: str,
-        params: dict[str, Any],
-    ) -> None:
-        readers = []
-        for user_id in await issues.follower_ids(followers_of):
-            if user_id == actor:
-                continue
-            user = await properties.get_current_user(user_id)
-            if user is not None and await issues.can_see(user, subject_id):
-                readers.append(user_id)
-        await self.notify(
-            session,
-            await properties.get_recipients(readers),
-            event_type=NotificationEventType.ISSUE_STATUS_CHANGED,
-            dedup_key=dedup_key,
-            subject=(SubjectType.ISSUE, subject_id),
-            params=params,
-        )
-
-    @staticmethod
-    async def _can_read(
-        properties: PropertyService,
-        communication: CommunicationService,
-        user_id: uuid.UUID,
-        post_id: uuid.UUID,
-    ) -> bool:
-        user = await properties.get_current_user(user_id)
-        return user is not None and await communication.can_read_post(user, post_id)
 
     async def notify(
         self,

@@ -235,7 +235,7 @@ async def test_an_event_delivered_twice_notifies_once(
     key = f"apartment_message:{post_id}"
     assert await _rows(db_session, key) == 1
 
-    await _subscriber(db_session).on_apartment_message(_posted(world, post_id, world.apt_14.id))
+    await _subscriber(db_session).handle(_posted(world, post_id, world.apt_14.id))
 
     assert await _rows(db_session, key) == 1, "the relay delivers at least once"
 
@@ -245,7 +245,7 @@ async def test_an_unknown_thread_notifies_nobody(
 ) -> None:
     missing = uuid.uuid4()
 
-    await _subscriber(db_session).on_apartment_message(_posted(world, missing, world.apt_14.id))
+    await _subscriber(db_session).handle(_posted(world, missing, world.apt_14.id))
 
     assert await _rows(db_session, f"apartment_message:{missing}") == 0
 
