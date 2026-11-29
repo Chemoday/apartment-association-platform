@@ -5,14 +5,12 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.core.database import build_engine
 from src.core.event_bus import EventOutbox, InMemoryEventBus
 from src.core.exceptions import DomainError
-from src.core.migrations import alembic_config
 from src.modules.governance.models import BallotRevision
 from src.modules.governance.schemas import (
     AnswerInput,
@@ -24,16 +22,15 @@ from src.modules.governance.schemas import (
 )
 from src.modules.governance.service import GovernanceService
 from src.modules.property.service import PropertyService
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.governance.conftest import PollWorld, build_poll_world
 
 BLOCKED = 0.5
 
 
 @pytest.fixture
-async def committed(database_url: str) -> AsyncIterator[tuple[AsyncEngine, dict]]:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+async def committed(migrated_database: MigratedDatabase) -> AsyncIterator[tuple[AsyncEngine, dict]]:
+    async with migrated_database() as url:
         engine = build_engine(url)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             world: PollWorld = await build_poll_world(session)

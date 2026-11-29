@@ -15,7 +15,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -37,7 +36,6 @@ from src.app.filling.template import (
 from src.core.config import get_settings
 from src.core.database import build_engine
 from src.core.instance import InstanceRecord
-from src.core.migrations import alembic_config
 from src.modules.meters.models import MeterDevice
 from src.modules.meters.schemas import MeterUnit, ResourceType
 from src.modules.property.models import Apartment, Building, BuildingRegistryRecord
@@ -54,7 +52,7 @@ from tests.app.test_filling import (
     template,
     with_register,
 )
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.factories import create_building, create_meter
 
 D = Decimal
@@ -952,7 +950,7 @@ async def test_ten_thousand_rows_are_imported_in_one_go(
 
 
 async def test_two_imports_at_the_same_moment_fill_the_building_once(
-    database_url: str, tmp_path: Path
+    migrated_database: MigratedDatabase, tmp_path: Path
 ) -> None:
     """Real sessions on committed data: the second import waits for the filling lock, then sees
     the apartments of the first and refuses; the building is never filled twice."""
@@ -960,8 +958,7 @@ async def test_two_imports_at_the_same_moment_fill_the_building_once(
     path.write_bytes(
         csv_bytes("1;1;;40;COLD_WATER;;;;;", "2;1;;40;COLD_WATER;;;;;", ";;;;COLD_WATER;;;;;")
     )
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+    async with migrated_database() as url:
         engine = build_engine(url)
         try:
             sessions = async_sessionmaker(engine, expire_on_commit=False)

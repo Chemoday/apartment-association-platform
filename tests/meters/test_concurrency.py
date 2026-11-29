@@ -14,26 +14,25 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 
 import pytest
-from alembic import command
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.core.database import build_engine
 from src.core.event_bus import EventOutbox, InMemoryEventBus
 from src.core.exceptions import DomainError
-from src.core.migrations import alembic_config
 from src.modules.meters.schemas import PeriodStatus, ReadingSource, ReadingSubmitRequest
 from src.modules.meters.service import MetersService
 from src.modules.property.service import PropertyService
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.meters.conftest import MetersWorld, build_meters_world
 
 BLOCKED = 0.5  # seconds a waiting transaction gets to (wrongly) finish on its own
 
 
 @pytest.fixture
-async def committed(database_url: str) -> AsyncIterator[tuple[AsyncEngine, MetersWorld]]:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+async def committed(
+    migrated_database: MigratedDatabase,
+) -> AsyncIterator[tuple[AsyncEngine, MetersWorld]]:
+    async with migrated_database() as url:
         engine = build_engine(url)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             world = await build_meters_world(session)

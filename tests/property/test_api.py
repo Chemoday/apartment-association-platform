@@ -221,7 +221,7 @@ async def test_missing_credentials_return_401(api_client: AsyncClient) -> None:
     assert response.json()["error_code"] == "NOT_AUTHENTICATED"
 
 
-@pytest.mark.parametrize("header_value", ["not-a-uuid", str(uuid.uuid4())])
+@pytest.mark.parametrize("header_value", ["not-a-uuid", "00000000-0000-4000-8000-000000000001"])
 async def test_unknown_demo_user_returns_401(api_client: AsyncClient, header_value: str) -> None:
     response = await api_client.get("/api/v1/property/me", headers={DEMO_USER_HEADER: header_value})
 

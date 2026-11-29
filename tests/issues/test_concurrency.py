@@ -10,7 +10,6 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from alembic import command
 from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -20,7 +19,6 @@ from src.core.config import get_settings
 from src.core.database import build_engine
 from src.core.event_bus import EventOutbox, InMemoryEventBus
 from src.core.exceptions import DomainError
-from src.core.migrations import alembic_config
 from src.modules.building_settings.models import BuildingSettingRecord
 from src.modules.files.models import StoredFile
 from src.modules.files.service import FileStore, LocalDisk, Reservations, UploadGate
@@ -28,16 +26,17 @@ from src.modules.issues.models import Issue
 from src.modules.issues.schemas import IssueCategory, IssueReport
 from src.modules.issues.service import IssuesService
 from src.modules.property.service import PropertyService
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.issues.conftest import IssueWorld, build_issue_world
 
 BLOCKED = 0.5
 
 
 @pytest.fixture
-async def committed(database_url: str) -> AsyncIterator[tuple[AsyncEngine, IssueWorld]]:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+async def committed(
+    migrated_database: MigratedDatabase,
+) -> AsyncIterator[tuple[AsyncEngine, IssueWorld]]:
+    async with migrated_database() as url:
         engine = build_engine(url)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             world = await build_issue_world(session)

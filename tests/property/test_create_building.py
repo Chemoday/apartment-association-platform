@@ -6,17 +6,15 @@ import io
 from contextlib import asynccontextmanager
 
 import pytest
-from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.core.database import build_engine
 from src.core.instance import InstanceRecord
-from src.core.migrations import alembic_config
 from src.modules.property.__main__ import create_building, main
 from src.modules.property.models import Building
 from src.modules.property.service import PropertyService
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.factories import create_building as create_existing_building
 
 FIELDS = {
@@ -168,9 +166,8 @@ async def test_every_field_is_checked_before_anything_is_written(
     assert await buildings(db_session) == []
 
 
-async def test_two_runs_at_once_create_one_building(database_url: str) -> None:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+async def test_two_runs_at_once_create_one_building(migrated_database: MigratedDatabase) -> None:
+    async with migrated_database() as url:
         engine = build_engine(url)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         async with sessions() as session:

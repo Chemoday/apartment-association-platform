@@ -10,7 +10,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from alembic import command
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -18,7 +17,6 @@ from src.core.config import get_settings
 from src.core.database import build_engine, session_outbox
 from src.core.event_bus import InMemoryEventBus
 from src.core.exceptions import DomainError
-from src.core.migrations import alembic_config
 from src.modules.auth.accounts import AccountService
 from src.modules.auth.invitations import InvitationService
 from src.modules.auth.links import LinkService
@@ -34,14 +32,13 @@ from src.modules.auth.schemas import (
 from src.modules.property.models import User
 from src.modules.property.schemas import BuildingRole, Locale, RelationType
 from src.modules.property.service import PropertyService
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.factories import create_apartment, create_building, create_membership, create_user
 
 
 @pytest.fixture
-async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+async def engine(migrated_database: MigratedDatabase) -> AsyncIterator[AsyncEngine]:
+    async with migrated_database() as url:
         engine = build_engine(url)
         yield engine
         await engine.dispose()

@@ -17,7 +17,9 @@ os.environ.setdefault("AUTH_CLEANUP_ENABLED", "false")
 os.environ.setdefault("AUTH_INVITATION_QUEUE_ENABLED", "false")
 os.environ.setdefault("AUTH_INVITATION_MAILS_PER_HOUR", "100000")
 # Uploaded files go to a throwaway directory; the janitor runs only when a test calls its tick.
-os.environ.setdefault("FILES_DIR", tempfile.mkdtemp(prefix="aap-test-files-"))
+# Parallel workers inherit the controller's environment, so each takes a directory of its own.
+if os.environ.get("PYTEST_XDIST_WORKER") or "FILES_DIR" not in os.environ:
+    os.environ["FILES_DIR"] = tempfile.mkdtemp(prefix="aap-test-files-")
 os.environ.setdefault("FILES_JANITOR_ENABLED", "false")
 os.environ.setdefault("CHAT_PURGE_ENABLED", "false")  # tests call the chat purge tick directly
 os.environ.setdefault("REGISTRY_WATCH_ENABLED", "false")  # tests call the watch tick directly
@@ -42,6 +44,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pytest
 from alembic import command
@@ -49,6 +52,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.core.config import get_settings
@@ -61,6 +65,10 @@ from src.core.telemetry import (
     configure_tracing,
 )
 from src.main import create_app
+from tests.db_utils import MigratedDatabase, create_database, drop_database, scratch_database
+
+if TYPE_CHECKING:
+    from testcontainers.community.postgres import PostgresContainer
 
 # --- Database (integration tests) --------------------------------------------------------------
 
@@ -82,26 +90,112 @@ def meters_now(monkeypatch: pytest.MonkeyPatch) -> Callable[[datetime], None]:
     return set_now
 
 
-@pytest.fixture(scope="session")
-def database_url() -> Iterator[str]:
-    """TEST_DATABASE_URL if set (CI service), otherwise a throwaway PostgreSQL container.
+def _start_postgres() -> "PostgresContainer":
+    from testcontainers.community.postgres import PostgresContainer
 
-    The container keeps `pytest` a single command locally: only Docker is required.
+    return PostgresContainer("postgres:16-alpine", driver="asyncpg").start()
+
+
+async def _create_template(server_url: str) -> str:
+    """A database migrated with the real Alembic migrations; test databases are copies of it."""
+    url = await create_database(server_url, "template")
+    try:
+        # Alembic's env.py calls asyncio.run(), so it runs outside the caller's event loop.
+        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+    except BaseException:
+        await drop_database(url)
+        raise
+    return url
+
+
+# A parallel run (pytest-xdist): the controller prepares one PostgreSQL server and one migrated
+# template before the workers start, and they inherit both through these variables. Each worker
+# then copies the template into databases of its own (a copy takes a fraction of a second).
+_TEMPLATE_ENV = "AAP_TEST_TEMPLATE_DATABASE"
+_POSTGRES = pytest.StashKey["PostgresContainer"]()
+_TEMPLATE = pytest.StashKey[str]()
+
+
+@pytest.hookimpl(optionalhook=True)  # optional: `-p no:xdist -o addopts=""` still runs
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    """`-n auto` takes half of the cores: the database server and the desktop need the rest."""
+    # The first hook result wins, so xdist's own reading of this variable must be repeated here.
+    if workers := os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+        return int(workers)
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    return max(1, (cores or 2) // 2)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if os.environ.get("PYTEST_XDIST_WORKER") or not getattr(config.option, "numprocesses", None):
+        return
+    try:
+        if not os.environ.get("TEST_DATABASE_URL"):
+            container = _start_postgres()
+            config.stash[_POSTGRES] = container
+            os.environ["TEST_DATABASE_URL"] = container.get_connection_url()
+        template = asyncio.run(_create_template(os.environ["TEST_DATABASE_URL"]))
+    except Exception as error:
+        # Even a run of unit tests only needs it in parallel mode; one process (-n 0) does not.
+        raise pytest.UsageError(
+            f"The test PostgreSQL could not be prepared ({type(error).__name__}: {error}). "
+            "Start Docker or set TEST_DATABASE_URL; tests without a database run with -n 0."
+        ) from error
+    config.stash[_TEMPLATE] = template
+    os.environ[_TEMPLATE_ENV] = make_url(template).database
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    if template := config.stash.get(_TEMPLATE, None):
+        asyncio.run(drop_database(template))
+    if container := config.stash.get(_POSTGRES, None):
+        container.stop()
+
+
+@pytest.fixture(scope="session")
+def postgres_url() -> Iterator[str]:
+    """The PostgreSQL server: TEST_DATABASE_URL if set (CI service, or the server of a parallel
+    run), otherwise a throwaway container. Only Docker is required, so `pytest` stays one command.
+    The user needs the right to create databases.
     """
     if url := os.environ.get("TEST_DATABASE_URL"):
         yield url
         return
-    from testcontainers.community.postgres import PostgresContainer
+    container = _start_postgres()
+    try:
+        yield container.get_connection_url()
+    finally:
+        container.stop()
 
-    with PostgresContainer("postgres:16-alpine", driver="asyncpg") as postgres:
-        yield postgres.get_connection_url()
+
+@pytest.fixture(scope="session")
+async def migrated_template(postgres_url: str) -> AsyncIterator[str]:
+    """Name of the migrated template: the controller's in a parallel run, otherwise our own."""
+    if name := os.environ.get(_TEMPLATE_ENV):
+        yield name
+        return
+    url = await _create_template(postgres_url)
+    yield make_url(url).database
+    await drop_database(url)
+
+
+@pytest.fixture(scope="session")
+async def database_url(postgres_url: str, migrated_template: str) -> AsyncIterator[str]:
+    """The test database of this process (one per parallel worker), migrated to head."""
+    url = await create_database(postgres_url, "test", migrated_template)
+    yield url
+    await drop_database(url)
+
+
+@pytest.fixture
+def migrated_database(postgres_url: str, migrated_template: str) -> MigratedDatabase:
+    """`async with migrated_database() as url`: a throwaway database at head, dropped afterwards,
+    for tests that commit for real (races, startup, seeding)."""
+    return lambda: scratch_database(postgres_url, migrated_template)
 
 
 @pytest.fixture(scope="session")
 async def db_engine(database_url: str) -> AsyncIterator[AsyncEngine]:
-    """Engine for a database migrated with the real Alembic migrations (tested on every run)."""
-    # Alembic's env.py calls asyncio.run(), so it runs outside this event loop.
-    await asyncio.to_thread(command.upgrade, alembic_config(database_url), "head")
     engine = build_engine(database_url)  # same engine options as the app
     yield engine
     await engine.dispose()

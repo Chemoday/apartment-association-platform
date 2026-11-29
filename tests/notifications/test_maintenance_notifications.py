@@ -56,6 +56,18 @@ def daytime_now() -> datetime:
     return datetime.combine(morning, time(9, 30), tzinfo=zone).astimezone(UTC)
 
 
+def night_now() -> datetime:
+    """Now if it is night in the building, else 23:00 of today: never before rows just written."""
+    now = datetime.now(UTC)
+    local = now.astimezone(ZoneInfo(get_settings().INSTANCE_TIMEZONE))
+    return at(local.date(), hour=23) if 9 <= local.hour < 21 else now
+
+
+def next_morning(moment: datetime) -> datetime:
+    local = moment.astimezone(ZoneInfo(get_settings().INSTANCE_TIMEZONE))
+    return at(local.date() + timedelta(days=1 if local.hour >= 9 else 0), hour=9)
+
+
 @pytest.fixture
 def publisher(db_app: FastAPI) -> Publisher:
     return db_app.state.maintenance_publisher
@@ -240,11 +252,12 @@ async def test_a_notice_at_night_waits_for_the_morning(
     )
     assert response.status_code == 201, response.text
 
-    await dispatcher.tick(now=at(today(), hour=23))
+    night = night_now()
+    await dispatcher.tick(now=night)
 
     rows = await email_rows(db_session, event_type="NOTICE_PUBLISHED")
     assert rows and all(row.status == "PENDING" for row in rows)
-    assert {row.next_attempt_at for row in rows} == {at(today() + timedelta(days=1), hour=9)}
+    assert {row.next_attempt_at for row in rows} == {next_morning(night)}
     assert smtp_server.messages == []
 
 
