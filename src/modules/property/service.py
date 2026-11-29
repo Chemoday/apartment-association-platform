@@ -138,7 +138,8 @@ class PropertyService:
 
         Runs on every authenticated request, so it is one query (issue #168): the user's columns
         it needs (never the name, e-mail or phone) and, outer-joined, the active memberships in
-        apartments of the user's own building, the same as _memberships_of.
+        apartments of the user's own building only: CurrentUserDTO.building_id and the membership
+        apartments must never disagree for the modules that scope by them.
         """
         rows = (
             await self.session.execute(
@@ -1385,23 +1386,6 @@ class PropertyService:
         )
 
     # --- Internals ------------------------------------------------------------------------------
-
-    async def _memberships_of(
-        self, user_id: uuid.UUID, building_id: uuid.UUID
-    ) -> list[ApartmentMembershipDTO]:
-        # Only apartments of the user's own building: CurrentUserDTO.building_id and the
-        # membership apartments must never disagree for the modules that scope by them.
-        rows = await self.session.execute(
-            select(ApartmentMembership, Apartment)
-            .join(Apartment, Apartment.id == ApartmentMembership.apartment_id)
-            .where(
-                ApartmentMembership.user_id == user_id,
-                Apartment.building_id == building_id,
-                ACTIVE_MEMBERSHIP,
-            )
-            .order_by(*_APARTMENT_ORDER)
-        )
-        return [self._membership_dto(membership, apartment) for membership, apartment in rows.all()]
 
     @staticmethod
     def _membership_dto(
