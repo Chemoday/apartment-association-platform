@@ -21,7 +21,7 @@ from src.core.event_bus import EventOutbox, InMemoryEventBus
 from src.core.exceptions import DomainError
 from src.modules.meters.schemas import PeriodStatus, ReadingSource, ReadingSubmitRequest
 from src.modules.meters.service import MetersService
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 from tests.db_utils import MigratedDatabase
 from tests.meters.conftest import MetersWorld, build_meters_world
 
@@ -44,9 +44,9 @@ async def committed(
 
 
 async def service_for(session: AsyncSession, user_id):
-    property_service = PropertyService(session)
-    user = await property_service.get_current_user(user_id)
-    return MetersService(session, property_service, EventOutbox(InMemoryEventBus())), user
+    profile = ProfileService(session)
+    user = await profile.get_current_user(user_id)
+    return MetersService(session, EventOutbox(InMemoryEventBus())), user
 
 
 def reading(meter, value: str, reason: str | None = None) -> ReadingSubmitRequest:

@@ -38,7 +38,7 @@ from src.modules.notifications.schemas import (
     WebPushSubscriptionRequest,
 )
 from src.modules.property.schemas import CurrentUserDTO
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService
 from src.plugins.registry import InboundChannel, InboundLink, PluginRegistry
 
 TELEGRAM_LABEL = "Telegram"
@@ -193,7 +193,7 @@ class ChannelLinking:
                 )
                 .with_for_update()
             )
-        recipient = await PropertyService(self.session).get_recipient(row.user_id) if row else None
+        recipient = await AudienceService(self.session).get_recipient(row.user_id) if row else None
         self.session.add(
             LinkAttempt(address_hash=chat_hash, attempted_at=now, succeeded=recipient is not None)
         )
@@ -264,7 +264,7 @@ class ChannelLinking:
             return catalog.render("bot.how_to_link", default_locale)
         revoke(binding, now)
         await self.session.flush()
-        recipient = await PropertyService(self.session).get_recipient(binding.user_id)
+        recipient = await AudienceService(self.session).get_recipient(binding.user_id)
         locale = recipient.locale if recipient is not None and recipient.locale else default_locale
         return catalog.render("bot.stopped", locale)
 

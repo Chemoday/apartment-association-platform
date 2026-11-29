@@ -1,7 +1,7 @@
 """Private SQLAlchemy models of the property module. NEVER import them from another module.
 
 Users live here (tables keep their core_ prefix, see docs/SCHEMA.md); other modules read users
-only through DTOs from core.security or PropertyService.
+only through DTOs from core.security or the property services.
 """
 
 import uuid

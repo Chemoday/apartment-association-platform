@@ -21,7 +21,7 @@ from src.modules.governance.schemas import (
     QuestionDraft,
 )
 from src.modules.governance.service import GovernanceService
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 from tests.db_utils import MigratedDatabase
 from tests.governance.conftest import PollWorld, build_poll_world
 
@@ -34,10 +34,8 @@ async def committed(migrated_database: MigratedDatabase) -> AsyncIterator[tuple[
         engine = build_engine(url)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             world: PollWorld = await build_poll_world(session)
-            chairman = await PropertyService(session).get_current_user(world.chairman.id)
-            service = GovernanceService(
-                session, PropertyService(session), EventOutbox(InMemoryEventBus())
-            )
+            chairman = await ProfileService(session).get_current_user(world.chairman.id)
+            service = GovernanceService(session, EventOutbox(InMemoryEventBus()))
             draft = PollDraftRequest(
                 title="Clean-up",
                 eligibility=Eligibility.RESIDENTS,
@@ -57,8 +55,8 @@ async def committed(migrated_database: MigratedDatabase) -> AsyncIterator[tuple[
 
 
 async def service_for(session: AsyncSession, user_id):
-    properties = PropertyService(session)
-    return GovernanceService(session, properties), await properties.get_current_user(user_id)
+    profile = ProfileService(session)
+    return GovernanceService(session), await profile.get_current_user(user_id)
 
 
 def bags(poll, value: str) -> BallotRequest:

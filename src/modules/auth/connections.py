@@ -2,8 +2,8 @@
 overview"). The chairman sees which apartments have someone in the app: counts, statuses and
 dates only, never a name or an e-mail.
 
-The apartments and their member counts come from PropertyService (property never imports auth);
-the invitations are this module's own. The status rule is `connection_status` in policies.py.
+The apartments and their member counts come from the property services (property never imports
+auth); the invitations are this module's own. The status rule is `connection_status` in policies.py.
 """
 
 import uuid
@@ -27,7 +27,7 @@ from src.modules.auth.schemas import (
     KindSummary,
 )
 from src.modules.property.schemas import BuildingRole, ConnectionRowDTO, CurrentUserDTO, ObjectKind
-from src.modules.property.service import PropertyService
+from src.modules.property.service import MembershipService, PeopleService
 
 
 def _now() -> datetime:
@@ -58,7 +58,8 @@ class _Activity:
 class ConnectionService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
-        self.properties = PropertyService(session)
+        self.memberships = MembershipService(session)
+        self.people = PeopleService(session)
 
     @staticmethod
     def _chairman(caller: CurrentUserDTO) -> None:
@@ -103,7 +104,7 @@ class ConnectionService:
         self, caller: CurrentUserDTO, apartment_id: uuid.UUID, on_paper: bool
     ) -> ConnectionItem:
         self._chairman(caller)
-        if not await self.properties.set_on_paper(caller.building_id, apartment_id, on_paper):
+        if not await self.memberships.set_on_paper(caller.building_id, apartment_id, on_paper):
             raise apartment_not_found()
         return (await self._items(caller.building_id, apartment_id))[0]
 
@@ -115,7 +116,7 @@ class ConnectionService:
         self, building_id: uuid.UUID, apartment_id: uuid.UUID | None
     ) -> list[ConnectionItem]:
         now = _now()
-        rows = await self.properties.connection_rows(building_id, apartment_id)
+        rows = await self.people.connection_rows(building_id, apartment_id)
         activity = await self._activity(building_id, apartment_id, now)
         return [self._item(row, activity.get(row.apartment_id, _Activity())) for row in rows]
 

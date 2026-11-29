@@ -1,6 +1,6 @@
 """Public enums and DTOs of the communication module (docs/API.md, section 4).
 
-Authors leave this module only as an AuthorBadgeDTO resolved by PropertyService: no payload
+Authors leave this module only as an AuthorBadgeDTO resolved by AuthorBadgeService: no payload
 carries a user id, a name, an email or a phone.
 """
 

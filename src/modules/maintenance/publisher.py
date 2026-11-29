@@ -24,7 +24,6 @@ from src.core.event_bus import EventBus
 from src.modules.maintenance.models import Occurrence, Task
 from src.modules.maintenance.schemas import OccurrenceStatus, TaskStatus
 from src.modules.maintenance.service import MaintenanceService
-from src.modules.property.service import PropertyService
 
 logger = structlog.get_logger(__name__)
 
@@ -65,7 +64,7 @@ class Publisher:
             try:
                 async with factory() as session, transaction(session):
                     outbox = session_outbox(session, self._bus_provider())
-                    service = MaintenanceService(session, PropertyService(session), outbox)
+                    service = MaintenanceService(session, outbox)
                     done = await service.publish_due(occurrence_id, now)
             except Exception:
                 failed += 1

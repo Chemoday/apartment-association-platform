@@ -13,7 +13,7 @@ from src.app.seed import DEMO_USERS
 from src.core.config import Settings, get_settings
 from src.core.exceptions import error_responses, not_found
 from src.modules.property.schemas import BuildingRole, ObjectKind, RelationType
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import ProfileService, get_profile_service
 
 router = APIRouter(prefix="/api/v1/demo", tags=["demo"])
 
@@ -40,7 +40,7 @@ class DemoUserView(BaseModel):
 )
 async def demo_users(
     settings: Settings = Depends(get_settings),
-    property_service: PropertyService = Depends(get_property_service),
+    profile: ProfileService = Depends(get_profile_service),
 ) -> list[DemoUserView]:
     """The seeded demo users that exist and are active on this instance, in switcher order.
 
@@ -61,5 +61,5 @@ async def demo_users(
             ],
         )
         for demo in DEMO_USERS
-        if await property_service.get_current_user(demo.user_id) is not None
+        if await profile.get_current_user(demo.user_id) is not None
     ]

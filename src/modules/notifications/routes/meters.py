@@ -8,20 +8,21 @@ from src.modules.notifications.policies import period_review_key
 from src.modules.notifications.routing import Fanout, route
 from src.modules.notifications.schemas import NotificationEventType, SubjectType
 from src.modules.property.schemas import BILLING_ROLES
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService
 
 _PERIOD_REVIEW_ROLES = BILLING_ROLES
 
 
 @route(ReadingPeriodStatusChanged)
 async def period_status_changed(
-    session: AsyncSession, properties: PropertyService, event: ReadingPeriodStatusChanged
+    session: AsyncSession, event: ReadingPeriodStatusChanged
 ) -> list[Fanout]:
     """A period moved to the board's review: the chairman and the accountants, never who moved
     it. Other moves notify nobody. No send-time check (routing.NO_CHECK)."""
+    audience = AudienceService(session)
     if event.new_status != PeriodStatus.REVIEW_BY_BOARD:
         return []
-    staff = await properties.users_with_roles(event.building_id, _PERIOD_REVIEW_ROLES)
+    staff = await audience.users_with_roles(event.building_id, _PERIOD_REVIEW_ROLES)
     return [
         Fanout(
             event_type=NotificationEventType.PERIOD_REVIEW,

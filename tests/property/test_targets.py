@@ -105,7 +105,7 @@ def test_the_targeting_clause_takes_objects_without_an_entrance() -> None:
         DisplayMode,
         RelationType,
     )
-    from src.modules.property.service import PropertyService
+    from src.modules.property.service import AudienceService
 
     def membership(entrance: int | None) -> ApartmentMembershipDTO:
         return ApartmentMembershipDTO(
@@ -130,7 +130,7 @@ def test_the_targeting_clause_takes_objects_without_an_entrance() -> None:
         privacy_display_mode=DisplayMode.APARTMENT_ONLY,
         memberships=(membership(None), membership(2)),
     )
-    clause = PropertyService.targeting_clause(
+    clause = AudienceService.targeting_clause(
         user,
         scope=column("target_scope"),
         entrance=column("target_entrance"),

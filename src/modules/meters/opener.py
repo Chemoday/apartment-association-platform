@@ -17,7 +17,7 @@ from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
 from src.modules.meters.service import MetersService
-from src.modules.property.service import PropertyService
+from src.modules.property.service import BuildingService
 
 logger = structlog.get_logger(__name__)
 
@@ -44,13 +44,13 @@ class PeriodOpener:
         now = now or datetime.now(UTC)
         factory = self._session_factory_provider()
         async with factory() as session:
-            deadlines = await PropertyService(session).reading_deadlines()
+            deadlines = await BuildingService(session).reading_deadlines()
         opened = failed = 0
         for building_id, deadline_day in deadlines.items():
             try:
                 async with factory() as session, transaction(session):
                     outbox = session_outbox(session, self._bus_provider())
-                    service = MetersService(session, PropertyService(session), outbox)
+                    service = MetersService(session, outbox)
                     period_id = await service.open_current_period(building_id, deadline_day, now)
             except Exception:
                 failed += 1

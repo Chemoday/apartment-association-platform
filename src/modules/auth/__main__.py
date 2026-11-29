@@ -22,7 +22,7 @@ from src.modules.auth.invitations import InvitationService
 from src.modules.auth.mail import mail_allowed, send_auth_email
 from src.modules.auth.policies import validate_auth_settings
 from src.modules.auth.schemas import EmailAddress
-from src.modules.property.service import PropertyService
+from src.modules.property.service import BuildingService, PeopleService
 from src.plugins.registry import PluginRegistry, build_plugin_registry
 
 
@@ -43,13 +43,14 @@ async def create_chairman(
         print("error: --email is not an e-mail address", file=out)
         return 2
     async with session_factory() as session:
-        properties = PropertyService(session)
-        buildings = await properties.building_ids()
-        if len(buildings) != 1:
-            print(f"error: expected one building, found {len(buildings)}", file=out)
+        buildings = BuildingService(session)
+        people = PeopleService(session)
+        building_ids = await buildings.building_ids()
+        if len(building_ids) != 1:
+            print(f"error: expected one building, found {len(building_ids)}", file=out)
             return 1
-        building_id = buildings[0]
-        if await properties.active_chairman_count(building_id) and not force:
+        building_id = building_ids[0]
+        if await people.active_chairman_count(building_id) and not force:
             print("error: the building has an active chairman; use --force to recover", file=out)
             return 1
         invitation_id, mail = await InvitationService(session, settings).invite_first_chairman(

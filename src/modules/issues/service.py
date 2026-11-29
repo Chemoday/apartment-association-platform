@@ -1,6 +1,6 @@
 """The issue tracker: reporting, the list, "+1" and who sees what (docs/API.md section 10).
 
-Apartments, memberships and badges come only from PropertyService, settings from
+Apartments, memberships and badges come only from the property services, settings from
 BuildingSettings. The rules are pure functions in policies.py.
 """
 
@@ -87,7 +87,7 @@ from src.modules.property.schemas import (
     ObjectNotHeld,
     chosen_object,
 )
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import AuthorBadgeService, BuildingService
 
 
 def _now() -> datetime:
@@ -178,12 +178,12 @@ class IssuesService:
     def __init__(
         self,
         session: AsyncSession,
-        property_service: PropertyService,
         outbox: EventOutbox | None = None,
         files: FileStore | None = None,
     ):
         self.session = session
-        self.property_service = property_service
+        self.badges = AuthorBadgeService(session)
+        self.buildings = BuildingService(session)
         self.settings = BuildingSettings(session)
         # The photos (epic E11 F2). None only for system-level readers, which never show photos.
         self.files = files
@@ -784,7 +784,7 @@ class IssuesService:
         raise _forbidden()  # pragma: no cover - _require_access already refused
 
     async def _entrances(self, building_id: uuid.UUID) -> list[int]:
-        apartments = await self.property_service.list_apartments(building_id)
+        apartments = await self.buildings.list_apartments(building_id)
         return sorted({a.entrance for a in apartments if a.entrance is not None})
 
     async def _check_entrance(self, building_id: uuid.UUID, entrance: int | None) -> None:
@@ -847,7 +847,7 @@ class IssuesService:
         )
         board = is_board(user.building_role)
         badges = (
-            await self.property_service.get_masked_author_badges(
+            await self.badges.get_masked_author_badges(
                 {(issue.reporter_user_id, issue.reporter_apartment_id) for issue in issues}
             )
             if board
@@ -922,7 +922,7 @@ class IssuesService:
                 for row in rows
                 if row.action == IssueAction.STATUS
             ]
-        badges = await self.property_service.get_masked_author_badges(
+        badges = await self.badges.get_masked_author_badges(
             {(row.changed_by_user_id, None) for row in rows}
         )
         return [
@@ -939,9 +939,6 @@ class IssuesService:
 def get_issues_service(
     request: Request,
     session: DbSession,
-    property_service: PropertyService = Depends(get_property_service),
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> IssuesService:
-    return IssuesService(
-        session, property_service, outbox, get_file_store_factory(request)(session)
-    )
+    return IssuesService(session, outbox, get_file_store_factory(request)(session))

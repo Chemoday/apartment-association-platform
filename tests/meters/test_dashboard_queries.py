@@ -18,7 +18,6 @@ from src.core.security import DEMO_USER_HEADER
 from src.modules.meters.models import MeterReading, ReadingPeriod
 from src.modules.meters.schemas import PeriodStatus, ReadingSource, ResourceType
 from src.modules.meters.service import MetersService
-from src.modules.property.service import PropertyService
 from tests import factories
 
 CODES = [f"2026-{month:02d}" for month in range(1, 11)]  # 2026-10 is open, the rest locked
@@ -79,9 +78,7 @@ async def _building(session: AsyncSession, meters: int, neighbours: int = 0):
 
 async def test_the_batched_history_answers_like_the_per_meter_queries(db_session: AsyncSession):
     owner, meters, periods = await _building(db_session, meters=2)
-    service = MetersService(
-        db_session, PropertyService(db_session), EventOutbox(InMemoryEventBus())
-    )
+    service = MetersService(db_session, EventOutbox(InMemoryEventBus()))
     histories = await service._meter_histories([meter.id for meter in meters])
 
     for meter in meters:
@@ -129,9 +126,7 @@ async def _dashboard_queries(api_client: AsyncClient, db_session: AsyncSession, 
 async def test_the_dashboard_loads_only_the_readings_of_the_user_meters(db_session: AsyncSession):
     """The dashboard used to load the readings of the whole building for the period."""
     _, own, periods = await _building(db_session, meters=1, neighbours=5)
-    service = MetersService(
-        db_session, PropertyService(db_session), EventOutbox(InMemoryEventBus())
-    )
+    service = MetersService(db_session, EventOutbox(InMemoryEventBus()))
     current = periods[CODES[-1]]
 
     assert len(await service._readings_by_meter(current)) == 5  # the neighbours' readings

@@ -7,20 +7,19 @@ from src.modules.notifications.policies import join_request_key
 from src.modules.notifications.routing import Fanout, Fresh, SendContext, check, route
 from src.modules.notifications.schemas import NotificationEventType, SubjectType
 from src.modules.property.schemas import BuildingRole
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService
 
 
 @route(JoinRequestSubmitted)
 async def join_request_submitted(
-    session: AsyncSession, properties: PropertyService, event: JoinRequestSubmitted
+    session: AsyncSession, event: JoinRequestSubmitted
 ) -> list[Fanout]:
     """A join request waits for a decision: the chairmen of the building."""
+    audience = AudienceService(session)
     return [
         Fanout(
             event_type=NotificationEventType.JOIN_REQUEST_SUBMITTED,
-            recipients=await properties.users_with_roles(
-                event.building_id, {BuildingRole.CHAIRMAN}
-            ),
+            recipients=await audience.users_with_roles(event.building_id, {BuildingRole.CHAIRMAN}),
             dedup_key=join_request_key(event.request_id),
             subject=(SubjectType.JOIN_REQUEST, event.request_id),
             params={

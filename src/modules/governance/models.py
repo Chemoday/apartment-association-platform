@@ -1,7 +1,7 @@
 """Private SQLAlchemy models of the governance module. NEVER import them from another module.
 
 docs/SCHEMA.md section 8. Composite foreign keys keep every row in its poll's building, as in
-the comm_* tables; apartments and users are read only through PropertyService.
+the comm_* tables; apartments and users are read only through the property services.
 """
 
 import uuid

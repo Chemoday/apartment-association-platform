@@ -13,7 +13,7 @@ from src.core.database import build_engine
 from src.core.instance import InstanceRecord
 from src.modules.property.__main__ import create_building, main
 from src.modules.property.models import Building
-from src.modules.property.service import PropertyService
+from src.modules.property.service import BuildingService
 from tests.db_utils import MigratedDatabase
 from tests.factories import create_building as create_existing_building
 
@@ -72,7 +72,7 @@ async def test_the_building_of_a_new_installation_is_created(db_session: AsyncSe
         building.reading_deadline_day,
     ) == ("KÜ Näide 5", "Näide tn 5, Tallinn", "EE", "80123456", 31)
     # create-chairman needs exactly one building.
-    assert await PropertyService(db_session).building_ids() == [building.id]
+    assert await BuildingService(db_session).building_ids() == [building.id]
 
 
 async def test_the_defaults_and_no_registry_code(db_session: AsyncSession) -> None:

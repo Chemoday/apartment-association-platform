@@ -359,14 +359,14 @@ async def test_the_answer_does_not_wait_for_the_lookup(
 ) -> None:
     answered = asyncio.Event()
     looked_up = asyncio.Event()
-    original = links_module.PropertyService.find_active_user_by_email
+    original = links_module.AudienceService.find_active_user_by_email
 
     async def slow_lookup(self, email: str):
         await asyncio.wait_for(answered.wait(), timeout=5)  # only after the 202 went out
         looked_up.set()
         return await original(self, email)
 
-    monkeypatch.setattr(links_module.PropertyService, "find_active_user_by_email", slow_lookup)
+    monkeypatch.setattr(links_module.AudienceService, "find_active_user_by_email", slow_lookup)
 
     response = await client.post(f"{API}/magic-link", json={"email": demo.owner_14.email})
     assert response.status_code == 202

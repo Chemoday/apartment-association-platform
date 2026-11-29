@@ -16,7 +16,7 @@ from src.modules.property.schemas import (
     object_sort_key,
     parse_object_ref,
 )
-from src.modules.property.service import PropertyService
+from src.modules.property.service import BuildingService
 from tests.factories import create_apartment, create_building, create_object, create_user
 
 
@@ -115,7 +115,7 @@ async def test_the_sql_order_of_objects_equals_the_sort_key(db_session: AsyncSes
     ]:
         await create_object(db_session, building, kind, number, floor=floor)
 
-    listed = await PropertyService(db_session).list_apartments(building.id)
+    listed = await BuildingService(db_session).list_apartments(building.id)
 
     assert listed == sorted(listed, key=lambda a: object_sort_key(a.kind, a.entrance, a.number))
     assert [(a.kind.value[0], a.number) for a in listed] == [
@@ -130,21 +130,21 @@ async def test_the_sql_order_of_objects_equals_the_sort_key(db_session: AsyncSes
 
 async def test_objects_are_created_and_found_by_kind_and_number(db_session: AsyncSession) -> None:
     building = await create_building(db_session)
-    properties = PropertyService(db_session)
+    buildings = BuildingService(db_session)
 
-    ids = await properties.create_apartments(
+    ids = await buildings.create_apartments(
         building.id,
         [NewApartment(number="1", entrance=1, floor=1, area_m2=Decimal("40.10"))],
     )
-    found = await properties.apartment_by_ref(building.id, ObjectKind.APARTMENT, "1")
+    found = await buildings.apartment_by_ref(building.id, ObjectKind.APARTMENT, "1")
 
     assert list(ids) == [ObjectRef(ObjectKind.APARTMENT, "1")]
     assert found is not None and found.apartment_id == ids[ObjectRef(ObjectKind.APARTMENT, "1")]
     garage = await create_object(db_session, building, ObjectKind.GARAGE, "1")
-    found_garage = await properties.apartment_by_ref(building.id, ObjectKind.GARAGE, "1")
+    found_garage = await buildings.apartment_by_ref(building.id, ObjectKind.GARAGE, "1")
     assert found_garage is not None and found_garage.apartment_id == garage.id
-    assert await properties.apartment_by_ref(building.id, ObjectKind.PARKING, "1") is None
-    assert await properties.apartment_by_ref(building.id, ObjectKind.APARTMENT, "2") is None
+    assert await buildings.apartment_by_ref(building.id, ObjectKind.PARKING, "1") is None
+    assert await buildings.apartment_by_ref(building.id, ObjectKind.APARTMENT, "2") is None
 
 
 async def test_the_building_counts_and_sums_its_apartments_only(

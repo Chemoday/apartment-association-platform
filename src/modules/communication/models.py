@@ -1,7 +1,7 @@
 """Private SQLAlchemy models of the communication module. NEVER import them from another module.
 
 Foreign keys to property_* and core_users exist in PostgreSQL, but there is no ORM relationship()
-across modules: authors are shown only through PropertyService.get_masked_author_badges().
+across modules: authors are shown only through AuthorBadgeService.get_masked_author_badges().
 """
 
 import uuid

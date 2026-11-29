@@ -31,7 +31,7 @@ from src.modules.auth.schemas import (
 )
 from src.modules.property.models import User
 from src.modules.property.schemas import BuildingRole, Locale, RelationType
-from src.modules.property.service import PropertyService
+from src.modules.property.service import MembershipService, ProfileService
 from tests.db_utils import MigratedDatabase
 from tests.factories import create_apartment, create_building, create_membership, create_user
 
@@ -66,7 +66,7 @@ async def outcome(engine: AsyncEngine, work: Callable[[AsyncSession], Awaitable[
 
 
 async def caller(session: AsyncSession, user_id: uuid.UUID):
-    current = await PropertyService(session).get_current_user(user_id)
+    current = await ProfileService(session).get_current_user(user_id)
     assert current is not None
     return current
 
@@ -99,7 +99,7 @@ async def test_two_chairmen_stepping_down_at_once(engine: AsyncEngine) -> None:
             second = await create_user(session, building, "B", role=BuildingRole.CHAIRMAN)
 
         async def step_down(user_id: uuid.UUID):
-            return lambda s: PropertyService(s).set_building_role(user_id, BuildingRole.BOARD)
+            return lambda s: MembershipService(s).set_building_role(user_id, BuildingRole.BOARD)
 
         results = await asyncio.gather(
             outcome(engine, await step_down(first.id)),
@@ -197,7 +197,7 @@ async def _accept_against_closing(engine: AsyncEngine, round_: int) -> None:
     token = mail.link.rpartition("#")[2]
 
     async def accept(session: AsyncSession) -> None:
-        current = await PropertyService(session).get_current_user(person.id)
+        current = await ProfileService(session).get_current_user(person.id)
         if current is not None:  # closed first: nobody is left to accept
             await InvitationService(session, get_settings()).accept(current, token)
 
@@ -209,7 +209,7 @@ async def _accept_against_closing(engine: AsyncEngine, round_: int) -> None:
     results = await asyncio.gather(outcome(engine, accept), outcome(engine, end))
     assert set(results) <= {"ok", "INVALID_LINK"}
     async with unit(engine) as session:
-        current = await PropertyService(session).get_current_user(person.id)
+        current = await ProfileService(session).get_current_user(person.id)
     # Accepted first: the person keeps flat 2. Closed first: the invitation went with it.
     assert current is None or [m.apartment_number for m in current.memberships] == ["2"]
 
@@ -261,14 +261,14 @@ _slow = contextvars.ContextVar("slow_people_lock", default=False)
 
 @pytest.fixture
 def slow_people_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = PropertyService.lock_people
+    original = MembershipService.lock_people
 
-    async def lock_people(self: PropertyService, building_id: uuid.UUID) -> None:
+    async def lock_people(self: MembershipService, building_id: uuid.UUID) -> None:
         if _slow.get():
             await asyncio.sleep(0.5)
         await original(self, building_id)
 
-    monkeypatch.setattr(PropertyService, "lock_people", lock_people)
+    monkeypatch.setattr(MembershipService, "lock_people", lock_people)
 
 
 async def test_closing_while_the_person_accepts(engine: AsyncEngine, slow_people_lock) -> None:
@@ -293,14 +293,14 @@ async def test_closing_while_the_person_accepts(engine: AsyncEngine, slow_people
 
     async def accept(session: AsyncSession) -> None:
         await asyncio.sleep(0.15)  # after the closing started
-        current = await PropertyService(session).get_current_user(person.id)
+        current = await ProfileService(session).get_current_user(person.id)
         if current is not None:
             await InvitationService(session, get_settings()).accept(current, token)
 
     results = await asyncio.gather(outcome(engine, close), outcome(engine, accept))
     assert set(results) <= {"ok", "INVALID_LINK"}
     async with unit(engine) as session:
-        assert await PropertyService(session).get_current_user(person.id) is None
+        assert await ProfileService(session).get_current_user(person.id) is None
 
 
 async def test_registering_while_the_inviter_resends(engine: AsyncEngine, slow_people_lock) -> None:

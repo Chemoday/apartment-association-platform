@@ -25,7 +25,12 @@ from src.modules.property.schemas import (
     RegistrySearchResponse,
     RegistryState,
 )
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import (
+    BuildingService,
+    ProfileService,
+    get_building_service,
+    get_profile_service,
+)
 
 router = APIRouter(
     prefix="/api/v1/property",
@@ -40,7 +45,7 @@ Registry = Annotated[BuildingRegistryService, Depends(get_building_registry_serv
 @router.get("/me", response_model=MeResponse)
 async def get_me(
     current_user: CurrentUserDTO = Depends(get_current_user),
-    service: PropertyService = Depends(get_property_service),
+    service: ProfileService = Depends(get_profile_service),
 ) -> MeResponse:
     return await service.get_me(current_user)
 
@@ -53,7 +58,7 @@ async def get_me(
 async def update_locale(
     body: LocaleUpdate,
     current_user: CurrentUserDTO = Depends(get_current_user),
-    service: PropertyService = Depends(get_property_service),
+    service: ProfileService = Depends(get_profile_service),
 ) -> LocaleUpdate:
     """Language of the caller's notifications sent outside the app; null = the instance default."""
     return await service.update_locale(current_user, body.locale)
@@ -63,7 +68,7 @@ async def update_locale(
 async def get_building(
     registry: Registry,
     current_user: CurrentUserDTO = Depends(get_current_user),
-    service: PropertyService = Depends(get_property_service),
+    service: BuildingService = Depends(get_building_service),
 ) -> BuildingResponse:
     building = await service.get_building(current_user)
     if building.registry_facts is not None and not registry.has_provider(building.country_code):
@@ -81,7 +86,7 @@ async def update_privacy(
     membership_id: uuid.UUID,
     body: PrivacyUpdateRequest,
     current_user: CurrentUserDTO = Depends(get_current_user),
-    service: PropertyService = Depends(get_property_service),
+    service: ProfileService = Depends(get_profile_service),
 ) -> PrivacyUpdateResponse:
     return await service.update_privacy_mode(current_user, membership_id, body.privacy_display_mode)
 
@@ -93,7 +98,7 @@ async def update_privacy(
 )
 async def list_apartment_cards(
     current_user: CurrentUserDTO = Depends(card_viewer),
-    service: PropertyService = Depends(get_property_service),
+    service: BuildingService = Depends(get_building_service),
 ) -> ApartmentListResponse:
     """The board's apartment cards (epic E8): relations and counts, never people."""
     return await service.list_apartment_cards(current_user)
@@ -109,7 +114,7 @@ async def list_apartment_cards(
 async def get_apartment_card(
     apartment_id: uuid.UUID,
     current_user: CurrentUserDTO = Depends(card_viewer),
-    service: PropertyService = Depends(get_property_service),
+    service: BuildingService = Depends(get_building_service),
 ) -> ApartmentCard:
     """One apartment card: the list fields plus residents as relation and start date."""
     return await service.get_apartment_card(current_user, apartment_id)

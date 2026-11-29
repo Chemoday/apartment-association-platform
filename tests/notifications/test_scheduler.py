@@ -506,10 +506,10 @@ async def test_one_broken_period_does_not_block_the_others(
     await db_session.flush()
     original = Scheduler._remind_period
 
-    async def broken_for_other(self, session, meters_service, properties, period, now):  # noqa: ANN001
+    async def broken_for_other(self, session, meters_service, audience, period, now):  # noqa: ANN001
         if period.period_id == other.id:
             raise RuntimeError("boom")
-        return await original(self, session, meters_service, properties, period, now)
+        return await original(self, session, meters_service, audience, period, now)
 
     monkeypatch.setattr(Scheduler, "_remind_period", broken_for_other)
 

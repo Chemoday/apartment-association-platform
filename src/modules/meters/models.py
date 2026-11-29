@@ -1,7 +1,7 @@
 """Private SQLAlchemy models of the meters module. NEVER import them from another module.
 
 Foreign keys to property_* and core_users tables exist in PostgreSQL, but there is no ORM
-relationship() across modules: property data is fetched through PropertyService DTOs.
+relationship() across modules: property data is fetched through DTOs of the property services.
 """
 
 import uuid

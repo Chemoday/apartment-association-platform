@@ -30,7 +30,7 @@ from src.core.database import transaction
 from src.core.domain_events import SessionFactory
 from src.core.exceptions import DomainError
 from src.modules.property.schemas import NewBuilding, RegistryLookup
-from src.modules.property.service import PropertyService
+from src.modules.property.service import BuildingService
 from src.plugins.registry import RegistryUnavailable, build_plugin_registry
 
 # The command's option for each field, so that an error names what the operator typed.
@@ -85,7 +85,7 @@ async def create_building(
         return 2
     try:
         async with session_factory() as session, transaction(session):
-            building_id = await PropertyService(session).create_first_building(building)
+            building_id = await BuildingService(session).create_first_building(building)
     except DomainError as refused:
         print(f"error: {_REFUSALS[refused.error_code]}", file=out)
         return 1

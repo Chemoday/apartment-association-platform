@@ -17,7 +17,7 @@ from src.modules.meters.models import MeterDevice
 from src.modules.meters.schemas import MeterUnit, PeriodStatus, ResourceType
 from src.modules.property.models import ApartmentMembership, User
 from src.modules.property.schemas import BuildingRole, DisplayMode, RelationType
-from src.modules.property.service import PropertyService
+from src.modules.property.service import MembershipService
 from tests.factories import (
     MixedBuilding,
     create_membership,
@@ -284,17 +284,17 @@ async def test_the_chairman_invites_an_owner_of_one_number_under_each_kind(
 async def test_a_family_member_lives_in_an_apartment_only(
     db_session: AsyncSession, mixed: MixedBuilding
 ) -> None:
-    properties = PropertyService(db_session)
+    memberships = MembershipService(db_session)
     relative = await create_user(db_session, mixed.building, "Rel Ative")
 
     with pytest.raises(ValueError, match="RESIDENT"):
-        await properties.open_membership(
+        await memberships.open_membership(
             relative.id, mixed.g_12.id, RelationType.RESIDENT, DisplayMode.APARTMENT_ONLY
         )
-    assert await properties.open_membership(
+    assert await memberships.open_membership(
         relative.id, mixed.apt_14.id, RelationType.RESIDENT, DisplayMode.APARTMENT_ONLY
     )
-    assert await properties.open_membership(
+    assert await memberships.open_membership(
         relative.id, mixed.g_7.id, RelationType.TENANT, DisplayMode.APARTMENT_ONLY
     )
 

@@ -83,7 +83,12 @@ from src.modules.property.schemas import (
     ObjectRef,
     RelationType,
 )
-from src.modules.property.service import PropertyService
+from src.modules.property.service import (
+    AudienceService,
+    BuildingService,
+    MembershipService,
+    PeopleService,
+)
 
 HOUR = timedelta(hours=1)
 DAY = timedelta(hours=24)
@@ -130,7 +135,8 @@ class QueuedMail:
 class _Applies:
     """Answers "does this invitation still apply?" with one query per apartment or building."""
 
-    properties: PropertyService
+    people: PeopleService
+    buildings: BuildingService
 
     async def __call__(self, invitation: AuthInvitation, cache: dict[object, bool]) -> bool:
         if invitation.invited_by_user_id is None:
@@ -139,18 +145,18 @@ class _Applies:
             assert invitation.apartment_id is not None
             key: object = ("owner", invitation.apartment_id)
             if key not in cache:
-                cache[key] = await self.properties.has_active_owner(invitation.apartment_id)
+                cache[key] = await self.people.has_active_owner(invitation.apartment_id)
             return cache[key]
         if invitation.apartment_id is not None:
             apartment_key = ("apartment", invitation.apartment_id)
             if apartment_key not in cache:
-                ref = await self.properties.apartment_ref(invitation.apartment_id)
+                ref = await self.buildings.apartment_ref(invitation.apartment_id)
                 cache[apartment_key] = ref is not None
             if not cache[apartment_key]:
                 return False
         key = ("chairman", invitation.building_id)
         if key not in cache:
-            cache[key] = await self.properties.active_chairman_count(invitation.building_id) > 0
+            cache[key] = await self.people.active_chairman_count(invitation.building_id) > 0
         return cache[key]
 
 
@@ -158,8 +164,11 @@ class InvitationService:
     def __init__(self, session: AsyncSession, settings: Settings) -> None:
         self.session = session
         self.settings = settings
-        self.properties = PropertyService(session)
-        self._applies = _Applies(self.properties)
+        self.audience = AudienceService(session)
+        self.buildings = BuildingService(session)
+        self.memberships = MembershipService(session)
+        self.people = PeopleService(session)
+        self._applies = _Applies(self.people, self.buildings)
 
     def _hash(self, value: str) -> str:
         return keyed_hash(self.settings.AUTH_HASH_SECRET.get_secret_value(), value)
@@ -179,17 +188,17 @@ class InvitationService:
             if caller.building_role != BuildingRole.CHAIRMAN:
                 raise forbidden()
         if isinstance(body, OwnerInvitationCreate):
-            apartment = await self.properties.apartment_by_ref(
+            apartment = await self.buildings.apartment_by_ref(
                 caller.building_id, body.apartment_kind, body.apartment_number
             )
             if apartment is None:
                 raise apartment_not_found()
             apartment_id = apartment.apartment_id
         elif isinstance(body, TenantInvitationCreate):
-            apartment = await self.properties.apartment_ref(body.apartment_id)
+            apartment = await self.buildings.apartment_ref(body.apartment_id)
             if apartment is None or apartment.building_id != caller.building_id:
                 raise apartment_not_found()
-            if not await self.properties.is_owner_of(caller.id, apartment.apartment_id):
+            if not await self.people.is_owner_of(caller.id, apartment.apartment_id):
                 raise forbidden()
             apartment_id = apartment.apartment_id
         if body.locale is not None and body.locale.value not in self.offered_locales():
@@ -230,7 +239,7 @@ class InvitationService:
         locale: Locale | None,
         now: datetime,
     ) -> InvitationView:
-        await self.properties.lock_people(caller.building_id)  # the one lock order, see there
+        await self.memberships.lock_people(caller.building_id)  # the one lock order, see there
         await self._check_limit(caller.id, now)
         invitation = await self._open(
             caller,
@@ -259,7 +268,7 @@ class InvitationService:
         """A new invitation with its e-mail queued, under the people lock the caller holds; an
         expired or no longer valid one of the same target is replaced."""
         if apartment_id is not None:
-            await self.properties.lock_apartment(apartment_id)
+            await self.buildings.lock_apartment(apartment_id)
         # One request per target at a time (a double click, two chairmen), so the second one
         # finds the first instead of failing on the unique index.
         target = f"{kind}|{email}|{apartment_id}|{building_role}"
@@ -318,7 +327,7 @@ class InvitationService:
         """Queue a pending or expired invitation again: a new link when it goes out, and the 7
         days start again."""
         now = _now()
-        await self.properties.lock_people(caller.building_id)
+        await self.memberships.lock_people(caller.building_id)
         invitation = await self._visible_for_update(caller, invitation_id)
         if invitation.accepted_at is not None:
             raise self._accepted()
@@ -331,7 +340,7 @@ class InvitationService:
         if invitation.kind == InvitationKind.TENANT and invitation.expires_at <= now:
             assert invitation.apartment_id is not None
             # An expired invitation does not count toward the limit; a resent one does again.
-            await self.properties.lock_apartment(invitation.apartment_id)
+            await self.buildings.lock_apartment(invitation.apartment_id)
             await self._check_tenant_limit(invitation.apartment_id, now)
         await self._drop_links(invitation.id)  # the old link stops working at once
         self._queue(invitation, now)
@@ -349,7 +358,7 @@ class InvitationService:
         invitation.send_failures = 0
 
     async def delete(self, caller: CurrentUserDTO, invitation_id: uuid.UUID) -> None:
-        await self.properties.lock_people(caller.building_id)
+        await self.memberships.lock_people(caller.building_id)
         invitation = await self._visible_for_update(caller, invitation_id)
         if invitation.accepted_at is not None:
             raise self._accepted()
@@ -368,8 +377,8 @@ class InvitationService:
             raise forbidden()
         now = _now()
         if send:
-            await self.properties.lock_people(caller.building_id)  # rows and limit stay put
-        objects = await self.properties.list_apartments(caller.building_id)
+            await self.memberships.lock_people(caller.building_id)  # rows and limit stay put
+        objects = await self.buildings.list_apartments(caller.building_id)
         # A number names an object only with its kind (epic E14); the limit counts every object.
         apartments = {ObjectRef(a.kind, a.number): a.id for a in objects}
         limit = BULK_INVITATIONS_PER_APARTMENT_PER_DAY * len(objects)
@@ -472,7 +481,7 @@ class InvitationService:
         if caller.building_role != BuildingRole.CHAIRMAN:
             raise forbidden()
         now = _now()
-        await self.properties.lock_people(caller.building_id)
+        await self.memberships.lock_people(caller.building_id)
         rows = list(
             await self.session.scalars(
                 select(AuthInvitation)
@@ -488,7 +497,7 @@ class InvitationService:
         )
         cache: dict[object, bool] = {}
         expired = [row for row in rows if await self._applies(row, cache)]
-        apartments = len(await self.properties.list_apartments(caller.building_id))
+        apartments = len(await self.buildings.list_apartments(caller.building_id))
         limit = BULK_INVITATIONS_PER_APARTMENT_PER_DAY * apartments
         used = await self._bulk_used(caller.building_id, now)
         remaining = max(limit - len(used), 0)
@@ -514,8 +523,8 @@ class InvitationService:
         OWNER invitation of that e-mail and apartment is resent instead: it keeps its inviter and
         takes the request's language."""
         now = _now()
-        await self.properties.lock_people(caller.building_id)  # the caller's lock is re-entrant
-        apartments = len(await self.properties.list_apartments(caller.building_id))
+        await self.memberships.lock_people(caller.building_id)  # the caller's lock is re-entrant
+        apartments = len(await self.buildings.list_apartments(caller.building_id))
         limit = BULK_INVITATIONS_PER_APARTMENT_PER_DAY * apartments
         self._check_bulk_limit(await self._bulk_used(caller.building_id, now), 1, limit, now)
         existing = await self.session.scalar(
@@ -729,7 +738,7 @@ class InvitationService:
         if invitation is None:
             return None
         preview = await self._preview(invitation)
-        account = await self.properties.find_active_user_by_email(invitation.email)
+        account = await self.audience.find_active_user_by_email(invitation.email)
         if account is not None:
             if account.building_id != invitation.building_id:
                 return None
@@ -765,7 +774,7 @@ class InvitationService:
         """Create the invited person's account with its membership or role, and sign them in."""
         now = _now()
         token_hash = self._hash(body.registration_token)
-        # The people lock before any row lock (the one order of PropertyService.lock_people):
+        # The people lock before any row lock (the one order of MembershipService.lock_people):
         # find the building without a lock, then lock in order.
         building_id = await self.session.scalar(
             select(AuthInvitation.building_id)
@@ -776,7 +785,7 @@ class InvitationService:
         )
         if building_id is None:
             raise invalid_link()
-        await self.properties.lock_people(building_id)
+        await self.memberships.lock_people(building_id)
         await self.lock_invitation_of(token_hash)  # the invitation before its token rows
         token_row = await self.session.scalar(
             select(AuthToken)
@@ -800,7 +809,7 @@ class InvitationService:
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": f"auth:register:{self._hash('email:' + invitation.email)}"},
         )
-        if await self.properties.find_active_user_by_email(invitation.email) is not None:
+        if await self.audience.find_active_user_by_email(invitation.email) is not None:
             raise conflict(
                 "EMAIL_ALREADY_REGISTERED",
                 "An account with this e-mail exists; sign in and accept the invitation.",
@@ -810,7 +819,7 @@ class InvitationService:
             if invitation.kind == InvitationKind.STAFF and invitation.building_role
             else BuildingRole.USER
         )
-        user_id = await self.properties.create_user(
+        user_id = await self.memberships.create_user(
             invitation.building_id,
             email=invitation.email,
             full_name=body.full_name,
@@ -821,7 +830,7 @@ class InvitationService:
         membership_id = None
         if invitation.kind in _RELATION:
             assert invitation.apartment_id is not None
-            membership_id = await self.properties.open_membership(
+            membership_id = await self.memberships.open_membership(
                 user_id,
                 invitation.apartment_id,
                 _RELATION[invitation.kind],
@@ -838,7 +847,7 @@ class InvitationService:
         lowers anything: an existing membership stays, a staff role is not replaced."""
         now = _now()
         # Before any invitation row: closing an account takes this lock, then deletes rows.
-        await self.properties.lock_people(caller.building_id)
+        await self.memberships.lock_people(caller.building_id)
         await self.lock_invitation_of(self._hash(token))
         token_row = await self.session.scalar(
             select(AuthToken)
@@ -853,13 +862,13 @@ class InvitationService:
         invitation = await self._usable_invitation(token_row, now)
         if invitation is None or invitation.building_id != caller.building_id:
             raise invalid_link()
-        account = await self.properties.find_active_user_by_email(invitation.email)
+        account = await self.audience.find_active_user_by_email(invitation.email)
         if account is None or account.user_id != caller.id:
             raise invalid_link()  # another person's invitation: no hint why
         membership_id = None
         if invitation.kind in _RELATION:
             assert invitation.apartment_id is not None
-            membership_id = await self.properties.open_membership(
+            membership_id = await self.memberships.open_membership(
                 caller.id,
                 invitation.apartment_id,
                 _RELATION[invitation.kind],
@@ -868,10 +877,8 @@ class InvitationService:
             applied = membership_id is not None
             if not applied and invitation.kind == InvitationKind.OWNER:
                 # Raising is not lowering: a tenant (or family member) who bought the flat.
-                current = await self.properties.active_membership(
-                    caller.id, invitation.apartment_id
-                )
-                if current is not None and await self.properties.raise_to_owner(
+                current = await self.people.active_membership(caller.id, invitation.apartment_id)
+                if current is not None and await self.memberships.raise_to_owner(
                     current.membership_id
                 ):
                     applied, membership_id = True, current.membership_id
@@ -879,7 +886,7 @@ class InvitationService:
             assert invitation.building_role is not None
             applied = staff_invitation_applies(account.building_role, invitation.building_role)
             if applied:
-                await self.properties.set_building_role(
+                await self.memberships.set_building_role(
                     caller.id, BuildingRole(invitation.building_role)
                 )
         self._mark_accepted(invitation, caller.id, membership_id, applied=applied, now=now)
@@ -1003,7 +1010,7 @@ class InvitationService:
                 )
             )
         )
-        owners = await self.properties.active_users_by_emails(emails)
+        owners = await self.memberships.active_users_by_emails(emails)
         own = [email for email, owner in owners.items() if owner == user_id]
         conditions = [AuthInvitation.accepted_user_id == user_id]
         if own:
@@ -1057,7 +1064,7 @@ class InvitationService:
     async def _invitation_for_update(
         self, invitation_id: uuid.UUID | None
     ) -> AuthInvitation | None:
-        # A path that later changes people must hold PropertyService.lock_people already, or
+        # A path that later changes people must hold MembershipService.lock_people already, or
         # it can deadlock with one that took the people lock first.
         if invitation_id is None:
             return None
@@ -1117,7 +1124,7 @@ class InvitationService:
                 AuthInvitation.expires_at > now,
             )
         )
-        tenants = await self.properties.active_tenant_count(apartment_id)
+        tenants = await self.people.active_tenant_count(apartment_id)
         if tenants + int(pending or 0) >= self.settings.MAX_TENANTS_PER_APARTMENT:
             raise conflict(
                 "TENANT_LIMIT_REACHED",
@@ -1179,7 +1186,7 @@ class InvitationService:
     async def _apartment_of(self, invitation: AuthInvitation) -> ObjectRef | None:
         if invitation.apartment_id is None:
             return None
-        ref = await self.properties.apartment_ref(invitation.apartment_id)
+        ref = await self.buildings.apartment_ref(invitation.apartment_id)
         return ObjectRef(ref.kind, ref.number) if ref else None
 
     async def _preview(self, invitation: AuthInvitation) -> InvitationPreview:
@@ -1189,7 +1196,7 @@ class InvitationService:
             apartment_number=place.number if place else None,
             apartment_kind=place.kind if place else None,
             building_role=invitation.building_role,
-            country_code=await self.properties.building_country(invitation.building_id),
+            country_code=await self.buildings.building_country(invitation.building_id),
         )
 
     async def _views(
@@ -1227,7 +1234,7 @@ class InvitationService:
     ) -> AuthMail:
         """The invitation e-mail, in the language of the account if the e-mail has one (only the
         mailbox owner sees which), else the invitation's language, else the instance default."""
-        account = await self.properties.find_active_user_by_email(invitation.email)
+        account = await self.audience.find_active_user_by_email(invitation.email)
         locale = (
             (account.locale if account else None)
             or invitation.locale
@@ -1254,7 +1261,7 @@ async def delete_old_invitations(session: AsyncSession, now: datetime) -> int:
     - any other accepted one: 30 days after acceptance.
     """
     cutoff = now - INVITATION_RETENTION
-    properties = PropertyService(session)
+    people = PeopleService(session)
     doomed: list[uuid.UUID] = list(
         await session.scalars(
             select(AuthInvitation.id).where(
@@ -1275,7 +1282,7 @@ async def delete_old_invitations(session: AsyncSession, now: datetime) -> int:
             ).where(AuthInvitation.accepted_at.is_not(None))
         )
     ).all()
-    ended = await properties.membership_end_times(
+    ended = await people.membership_end_times(
         row.membership_id for row in accepted if row.membership_id is not None
     )
     staff = [
@@ -1284,7 +1291,7 @@ async def delete_old_invitations(session: AsyncSession, now: datetime) -> int:
         if row.membership_id is None and row.kind == InvitationKind.STAFF and row.applied
     ]
     staff_ids = {row.id for row in staff}
-    roles = await properties.building_roles(
+    roles = await people.building_roles(
         row.accepted_user_id for row in staff if row.accepted_user_id is not None
     )
     for row in accepted:

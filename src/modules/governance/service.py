@@ -1,7 +1,7 @@
-"""Public facade of the governance module: informative polls (epic E3 part A, task V1).
+"""The public service of the governance module: informative polls (epic E3 part A, task V1).
 
 Rules: docs/API.md section 8 and docs/epics/E3_GOVERNANCE_VOTING.md section 3. Apartments and
-memberships come from PropertyService; property models are never imported or joined.
+memberships come from the property services; property models are never imported or joined.
 """
 
 import uuid
@@ -68,7 +68,7 @@ from src.modules.property.schemas import (
     TargetScope,
     chosen_object,
 )
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import AudienceService
 
 # Polls whose answers are never shown and which nobody answers.
 _NO_ANSWERS = frozenset({PollStatus.DRAFT, PollStatus.CANCELLED})
@@ -152,11 +152,10 @@ class GovernanceService:
     def __init__(
         self,
         session: AsyncSession,
-        property_service: PropertyService,
         outbox: EventOutbox | None = None,
     ):
         self.session = session
-        self.property_service = property_service
+        self.audience = AudienceService(session)
         # Events go out only after the request's transaction commits. None only for
         # system-level readers (the notifications module), which never write.
         self.outbox = outbox
@@ -212,7 +211,7 @@ class GovernanceService:
                 )
                 if apartment_id is not None
             ]
-            electors = await self.property_service.poll_electors(
+            electors = await self.audience.poll_electors(
                 poll.building_id,
                 TargetDTO.of(TargetScope.APARTMENT_LIST, None, apartments),
                 owners_only=poll.eligibility == Eligibility.OWNERS,
@@ -276,7 +275,7 @@ class GovernanceService:
             raise _invalid_deadline("The deadline must be in the future to open the poll.")
         if poll.closes_at > now + MAX_POLL_DURATION:
             raise _invalid_deadline("A poll stays open for at most a year.")
-        electors = await self.property_service.poll_electors(
+        electors = await self.audience.poll_electors(
             poll.building_id,
             TargetDTO.of(
                 poll.target_scope,
@@ -488,7 +487,7 @@ class GovernanceService:
         if is_board(user.building_role):
             return in_building
         # A poll is seen only through a membership, also a whole-building one.
-        targeted = PropertyService.targeting_clause(
+        targeted = AudienceService.targeting_clause(
             user,
             scope=Poll.target_scope,
             entrance=Poll.target_entrance,
@@ -541,7 +540,7 @@ class GovernanceService:
                 status_code=422, error_code="INVALID_TARGET", message=message, extra=extra
             )
 
-        if problem := await self.property_service.target_problem_in_building(
+        if problem := await self.audience.target_problem_in_building(
             user.building_id,
             TargetDTO.of(
                 request.target_scope,
@@ -919,7 +918,6 @@ class GovernanceService:
 
 def get_governance_service(
     session: DbSession,
-    property_service: PropertyService = Depends(get_property_service),
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> GovernanceService:
-    return GovernanceService(session, property_service, outbox)
+    return GovernanceService(session, outbox)

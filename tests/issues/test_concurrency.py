@@ -25,7 +25,7 @@ from src.modules.files.service import FileStore, LocalDisk, Reservations, Upload
 from src.modules.issues.models import Issue
 from src.modules.issues.schemas import IssueCategory, IssueReport
 from src.modules.issues.service import IssuesService
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 from tests.db_utils import MigratedDatabase
 from tests.issues.conftest import IssueWorld, build_issue_world
 
@@ -65,10 +65,10 @@ _GATE, _RESERVATIONS = UploadGate(), Reservations()
 
 
 async def service_for(session: AsyncSession, user_id):
-    properties = PropertyService(session)
+    profile = ProfileService(session)
     files = FileStore(session, _FILE_SETTINGS, _DISK, _GATE, _RESERVATIONS)
-    service = IssuesService(session, properties, EventOutbox(InMemoryEventBus()), files)
-    return service, await properties.get_current_user(user_id)
+    service = IssuesService(session, EventOutbox(InMemoryEventBus()), files)
+    return service, await profile.get_current_user(user_id)
 
 
 REPORT = IssueReport(category=IssueCategory.LIGHTING, entrance=2, place="Landing", title="Dark")

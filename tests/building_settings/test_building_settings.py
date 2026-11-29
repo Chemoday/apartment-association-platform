@@ -27,7 +27,7 @@ from src.modules.issues.settings import (
 )
 from src.modules.property.models import Building, User
 from src.modules.property.schemas import BuildingRole
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 from tests.db_utils import MigratedDatabase
 from tests.factories import create_building, create_demo_building, create_membership, create_user
 
@@ -331,8 +331,8 @@ async def test_two_chairman_changes_at_once_are_logged_in_order(
                 demo = await create_demo_building(session)
                 await session.commit()
             async with AsyncSession(engine) as first, AsyncSession(engine) as second:
-                one = await PropertyService(first).get_current_user(demo.chairman.id)
-                two = await PropertyService(second).get_current_user(demo.chairman.id)
+                one = await ProfileService(first).get_current_user(demo.chairman.id)
+                two = await ProfileService(second).get_current_user(demo.chairman.id)
                 await BuildingSettings(first).update(one, SettingsUpdate(values={REPORTS: 5}))
                 waiting = asyncio.create_task(
                     BuildingSettings(second).update(two, SettingsUpdate(values={REPORTS: 7}))

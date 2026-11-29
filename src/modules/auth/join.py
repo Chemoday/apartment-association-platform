@@ -59,7 +59,7 @@ from src.modules.property.schemas import (
     ObjectKind,
     ObjectRef,
 )
-from src.modules.property.service import PropertyService
+from src.modules.property.service import BuildingService, MembershipService
 
 logger = structlog.get_logger(__name__)
 HOUR = timedelta(hours=1)
@@ -112,7 +112,8 @@ class JoinService:
         self.session = session
         self.settings = settings
         self.outbox = outbox
-        self.properties = PropertyService(session)
+        self.buildings = BuildingService(session)
+        self.memberships = MembershipService(session)
 
     def _hash(self, value: str) -> str:
         return keyed_hash(self.settings.AUTH_HASH_SECRET.get_secret_value(), value)
@@ -126,7 +127,7 @@ class JoinService:
         """Every object of the building by id, with its kind (numbers repeat across kinds)."""
         return {
             a.id: ObjectRef(a.kind, a.number)
-            for a in await self.properties.list_apartments(building_id)
+            for a in await self.buildings.list_apartments(building_id)
         }
 
     # --- The chairman: codes ------------------------------------------------------------------
@@ -136,7 +137,7 @@ class JoinService:
     ) -> JoinCodesIssued:
         self._chairman(caller)
         now = _now()
-        await self.properties.lock_people(caller.building_id)
+        await self.memberships.lock_people(caller.building_id)
         objects = await self._objects(caller.building_id)
         if apartment_ids is None:
             items = await ConnectionService(self.session).items(caller.building_id)
@@ -186,7 +187,7 @@ class JoinService:
             )
         logger.info("auth_join_codes_issued", count=len(issued))
         return JoinCodesIssued(
-            association_name=await self.properties.building_name(caller.building_id) or "",
+            association_name=await self.buildings.building_name(caller.building_id) or "",
             join_url=self.settings.PUBLIC_BASE_URL.rstrip("/") + JOIN_PATH,
             codes=issued,
         )
@@ -239,7 +240,7 @@ class JoinService:
 
     async def _building(self) -> uuid.UUID:
         """The installation's building (one per installation today, BACKLOG B-1)."""
-        ids = await self.properties.building_ids()
+        ids = await self.buildings.building_ids()
         if not ids:
             raise demo_not_found()
         return ids[0]
@@ -250,7 +251,7 @@ class JoinService:
         shown = Locale(locale) if locale in {item.value for item in NOTICE_LOCALES} else Locale.EN
         if custom:
             return PrivacyNotice(custom_url=custom, locale=shown, text=None)
-        name = await self.properties.building_name(building_id) or ""
+        name = await self.buildings.building_name(building_id) or ""
         text = notice_template(shown).replace("{association_name}", name)
         text = text.replace("{site_url}", self.settings.PUBLIC_BASE_URL.rstrip("/"))
         return PrivacyNotice(custom_url=None, locale=shown, text=text)
@@ -301,10 +302,10 @@ class JoinService:
             raise invalid_join_code()
         objects = await self._objects(row.building_id)
         return JoinTarget(
-            association_name=await self.properties.building_name(row.building_id) or "",
+            association_name=await self.buildings.building_name(row.building_id) or "",
             apartment_number=objects.get(row.apartment_id, _GONE).number,
             apartment_kind=objects.get(row.apartment_id, _GONE).kind,
-            country_code=await self.properties.building_country(row.building_id),
+            country_code=await self.buildings.building_country(row.building_id),
         )
 
     async def submit(self, body: JoinSubmit, address: str) -> None:
@@ -391,7 +392,7 @@ class JoinService:
         self, caller: CurrentUserDTO, request_id: uuid.UUID
     ) -> AuthJoinRequest:
         self._chairman(caller)
-        await self.properties.lock_people(caller.building_id)
+        await self.memberships.lock_people(caller.building_id)
         row = await self.session.scalar(
             select(AuthJoinRequest)
             .where(

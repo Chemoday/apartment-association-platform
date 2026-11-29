@@ -1,7 +1,7 @@
-"""Public facade of the meters module: readings, the chairman matrix, estimates and export.
+"""The public service of the meters module: readings, the chairman matrix, estimates and export.
 
 Rules live in docs/API.md (sections 2 and 3) and docs/ROADMAP_MVP.md (sections B and C).
-Apartments and author badges come from PropertyService; property models are never imported.
+Apartments and author badges come from the property services; property models are never imported.
 """
 
 import uuid
@@ -92,7 +92,7 @@ from src.modules.property.schemas import (
     CurrentUserDTO,
     ObjectKind,
 )
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import AuthorBadgeService, BuildingService
 from src.plugins.registry import ReadingExporter, ReadingExportRow
 
 STAFF_VIEW_ROLES = STAFF_ROLES
@@ -179,11 +179,11 @@ class MetersService:
     def __init__(
         self,
         session: AsyncSession,
-        property_service: PropertyService,
         outbox: EventOutbox | None = None,
     ):
         self.session = session
-        self.property_service = property_service
+        self.badges = AuthorBadgeService(session)
+        self.buildings = BuildingService(session)
         # Events go out only after the request's transaction commits (docs/BACKEND_CONVENTIONS.md).
         # None only for system-level readers (e.g. notifications), which never write.
         self.outbox = outbox
@@ -834,7 +834,7 @@ class MetersService:
         self, user: CurrentUserDTO, apartment_id: uuid.UUID
     ) -> ApartmentRefDTO:
         """Staff see every apartment of the building, a resident only their own; else 404."""
-        apartment = await self.property_service.apartment_ref(apartment_id)
+        apartment = await self.buildings.apartment_ref(apartment_id)
         visible = (
             apartment is not None
             and apartment.building_id == user.building_id
@@ -951,7 +951,7 @@ class MetersService:
                 )
             )
         ).all()
-        areas = await self.property_service.apartment_areas(user.building_id)
+        areas = await self.buildings.apartment_areas(user.building_id)
         deltas: dict[tuple[ResourceType, MeterUnit, uuid.UUID], list[Decimal]] = {}
         # Only objects with an area count per m2, in the consumption and the area alike.
         area_deltas: dict[tuple[ResourceType, MeterUnit, uuid.UUID], list[Decimal]] = {}
@@ -1023,7 +1023,7 @@ class MetersService:
                 .order_by(MeterDevice.resource_type, MeterDevice.location_label)
             )
         )
-        apartments = await self.property_service.list_apartments(user.building_id)
+        apartments = await self.buildings.list_apartments(user.building_id)
         # One query for every meter's history: the previous value and whether it has a start.
         histories = await self._meter_histories([meter.id for meter in meters])
 
@@ -1302,7 +1302,7 @@ class MetersService:
             context = row.apartment_id if log.source == ReadingSource.RESIDENT else None
             return (log.changed_by_user_id, context)
 
-        badges = await self.property_service.get_masked_author_badges(
+        badges = await self.badges.get_masked_author_badges(
             author_key(log) for log in logs if log.changed_by_user_id is not None
         )
         return ReadingHistoryResponse(
@@ -1334,9 +1334,7 @@ class MetersService:
                 .where(MeterReading.period_id == period.id)
             )
         ).all()
-        apartments = {
-            a.id: a for a in await self.property_service.list_apartments(user.building_id)
-        }
+        apartments = {a.id: a for a in await self.buildings.list_apartments(user.building_id)}
         order = {apartment_id: index for index, apartment_id in enumerate(apartments)}
 
         def sort_key(item):
@@ -1595,7 +1593,6 @@ class MetersService:
 
 def get_meters_service(
     session: DbSession,
-    property_service: PropertyService = Depends(get_property_service),
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> MetersService:
-    return MetersService(session, property_service, outbox)
+    return MetersService(session, outbox)

@@ -264,7 +264,7 @@ def object_sort_key(kind: ObjectKind, entrance: int | None, number: str) -> tupl
 
 def target_consistency_problem(target: TargetDTO) -> str | None:
     """Why the fields of a target do not fit its scope, or None when they do. Whether the
-    entrance or the apartments exist is `PropertyService.target_problem_in_building`."""
+    entrance or the apartments exist is `AudienceService.target_problem_in_building`."""
     if target.kinds and target.scope != TargetScope.KINDS:
         return f"{target.scope.value} does not take target_kinds."
     if target.scope in (TargetScope.ALL_BUILDING, TargetScope.ALL_OBJECTS):
@@ -326,7 +326,7 @@ def apartment_in_target(
 ) -> bool:
     """Whether an object is in a target: the one rule of who is reached, per object (a person is
     reached through each of their objects that the target holds). Recipients and electors use
-    it directly; the SQL of `PropertyService.targeting_clause` is kept equal to it by tests.
+    it directly; the SQL of `AudienceService.targeting_clause` is kept equal to it by tests.
 
     The whole building is the apartments: a parking space or a garage is reached by
     ALL_OBJECTS, by its kind, or by its own id."""

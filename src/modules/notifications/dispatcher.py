@@ -62,7 +62,7 @@ from src.modules.notifications.schemas import (
     SubjectType,
 )
 from src.modules.notifications.service import stored_preferences
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService
 from src.plugins.registry import DeliveryResult, OutgoingMessage, PluginRegistry
 
 logger = structlog.get_logger(__name__)
@@ -316,8 +316,8 @@ class Dispatcher:
                 row=row,
                 outcome=Outcome("DEFER", defer_until=next_reminder_hours(now, self._timezone)),
             )
-        properties = PropertyService(session)
-        if not await properties.is_user_active(row.user_id):
+        audience = AudienceService(session)
+        if not await audience.is_user_active(row.user_id):
             return skip("USER_INACTIVE")
         if not is_mandatory(row.event_type):
             stored = (await stored_preferences(session, [row.user_id]))[row.user_id]
@@ -330,7 +330,6 @@ class Dispatcher:
         if (check := CHECKS.get(row.event_type)) is not None:
             context = SendContext(
                 session=session,
-                properties=properties,
                 user_id=row.user_id,
                 event_type=row.event_type,
                 subject_id=row.subject_id,
@@ -342,7 +341,7 @@ class Dispatcher:
             params = row.params if result.params is None else result.params
             title, body = result.title, result.body
 
-        address = await self._address(session, properties, row)
+        address = await self._address(session, audience, row)
         if isinstance(address, str):
             return skip(address)
 
@@ -388,11 +387,11 @@ class Dispatcher:
         return _Prepared(row=row, message=message)
 
     async def _address(
-        self, session: AsyncSession, properties: PropertyService, row: Claimed
+        self, session: AsyncSession, audience: AudienceService, row: Claimed
     ) -> dict[str, object] | str:
         """Where to send, read right before sending; a skip code when it is gone."""
         if row.channel == Channel.EMAIL:
-            contact = await properties.get_delivery_contact(row.user_id)
+            contact = await audience.get_delivery_contact(row.user_id)
             return {"email": contact.email} if contact else "NO_EMAIL"
         binding = await session.scalar(
             select(ChannelBinding).where(
