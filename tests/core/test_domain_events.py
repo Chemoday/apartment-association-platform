@@ -27,7 +27,6 @@ from src.core.domain_events import (
 )
 from src.core.event_bus import DomainEvent, EventOutbox, InMemoryEventBus
 from src.core.events_registry import EventRegistry, UnknownEventTypeError, get_event_registry
-from src.core.file_events import StorageUsageHigh
 from src.modules.auth.events import JoinRequestSubmitted, UserAccountClosed
 from src.modules.communication.events import (
     ApartmentMessagePosted,
@@ -41,6 +40,7 @@ from src.modules.communication.events import (
     PostUnhidden,
 )
 from src.modules.communication.schemas import PostCategory, PostType, TargetScope
+from src.modules.files.events import StorageUsageHigh
 from src.modules.governance.events import PollOpened
 from src.modules.issues.events import IssueMerged, IssueReported, IssueStatusChanged
 from src.modules.maintenance.events import MaintenanceTaskDue

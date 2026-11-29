@@ -8,7 +8,7 @@ Renaming a field is not supported (old rows would fail as PAYLOAD_INVALID): add 
 default instead. Unknown keys in a stored payload are ignored.
 
 Module event classes are listed in `_MODULE_EVENT_MODULES` and imported lazily, the same way
-src/core/models_registry.py lists the models: core never imports a module at import time.
+src/app/models_registry.py lists the models: core never imports a module at import time.
 """
 
 import importlib
@@ -22,7 +22,7 @@ from pydantic import TypeAdapter
 from src.core.event_bus import DomainEvent
 
 _MODULE_EVENT_MODULES = (
-    "src.core.file_events",
+    "src.modules.files.events",
     "src.modules.auth.events",
     "src.modules.communication.events",
     "src.modules.governance.events",

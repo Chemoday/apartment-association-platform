@@ -13,8 +13,8 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from src.app.filling.layout import COLUMNS, REQUIRED_COLUMNS, RowInput
 from src.core.csv_safety import BOM, neutralize_formula
-from src.core.filling.layout import COLUMNS, REQUIRED_COLUMNS, RowInput
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_SHOWN = 10  # header names shown in one message

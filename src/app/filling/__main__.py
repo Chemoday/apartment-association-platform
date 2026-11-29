@@ -1,9 +1,9 @@
 """Operator commands that fill a new building (docs/API.md section 1, epic E13 R3).
 
-    uv run python -m src.core.filling building-template --out <file.csv>
+    uv run python -m src.app.filling building-template --out <file.csv>
         (--from-register [<building code>] | --apartments <N>)
         [--entrances <ranges>] [--meters <types>] [--no-building-meters]
-    uv run python -m src.core.filling import-building --file <file.csv> [--dry-run]
+    uv run python -m src.app.filling import-building --file <file.csv> [--dry-run]
 
 Output and logs carry row numbers, counts, apartment numbers, areas and header names (printable
 only, shortened), never cell values of persons: the template holds no personal data.
@@ -16,11 +16,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
-from src.core.config import Settings, get_settings
-from src.core.database import transaction
-from src.core.domain_events import SessionFactory
-from src.core.filling.compare import register_warnings
-from src.core.filling.draft import (
+from src.app.filling.compare import register_warnings
+from src.app.filling.draft import (
     DEFAULT_METERS,
     DraftApartmentRow,
     DraftError,
@@ -31,9 +28,9 @@ from src.core.filling.draft import (
     parse_meters,
     template_rows,
 )
-from src.core.filling.layout import check_layout
-from src.core.filling.service import FillingRefused, filling_target, lay_out
-from src.core.filling.template import (
+from src.app.filling.layout import check_layout
+from src.app.filling.service import FillingRefused, filling_target, lay_out
+from src.app.filling.template import (
     MAX_FILE_BYTES,
     MAX_SHOWN,
     TemplateError,
@@ -41,6 +38,9 @@ from src.core.filling.template import (
     shown,
     write_template,
 )
+from src.core.config import Settings, get_settings
+from src.core.database import transaction
+from src.core.domain_events import SessionFactory
 from src.core.telemetry import configure_logging
 from src.modules.property.registry import BuildingRegistryService
 from src.modules.property.schemas import ObjectKind
@@ -274,7 +274,7 @@ def main(
     argv: list[str] | None = None,
     session_factory: Callable[[], SessionFactory] | None = None,
 ) -> int:
-    parser = argparse.ArgumentParser(prog="python -m src.core.filling")
+    parser = argparse.ArgumentParser(prog="python -m src.app.filling")
     commands = parser.add_subparsers(dest="command", required=True)
     template = commands.add_parser("building-template", help="write the building template")
     template.add_argument("--out", required=True, help="a new file, or - for standard output")

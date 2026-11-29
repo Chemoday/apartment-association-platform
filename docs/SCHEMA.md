@@ -4,7 +4,7 @@ All tables use `UUID` primary keys (`uuid4`), UTC timestamps (`TIMESTAMPTZ`), an
 
 ## 1. Users & Identity Providers (tables `core_*`: `core_users` owned by module `property`, `core_user_identities` by `auth`)
 
-> **Ownership rule:** the `core_users` and `core_user_identities` tables keep the `core_` prefix because every module references users by FK, but their SQLAlchemy models live in their owning modules (`User` in `src/modules/property/models.py`, `UserIdentity` in `src/modules/auth/models.py` since A5), as listed in `src/core/models_registry.py`. `src/core/` holds no domain models. Other modules never import these models: they read users only through DTOs: `CurrentUserDTO` from `get_current_user` (`src/core/security.py`) or `PropertyService` methods such as `get_masked_author_badge`.
+> **Ownership rule:** the `core_users` and `core_user_identities` tables keep the `core_` prefix because every module references users by FK, but their SQLAlchemy models live in their owning modules (`User` in `src/modules/property/models.py`, `UserIdentity` in `src/modules/auth/models.py` since A5), as listed in `src/app/models_registry.py`. `src/core/` holds no domain models. Other modules never import these models: they read users only through DTOs: `CurrentUserDTO` from `get_current_user` (`src/core/security.py`) or `PropertyService` methods such as `get_masked_author_badge`.
 
 ### Table: `core_users`
 | Column | Type | Constraints | Description |
@@ -367,7 +367,7 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
 
 ## 6. Core infrastructure (`src/core`): durable domain events and the installation marker
 
-*`src/core/` holds no domain models, but it owns these infrastructure tables: the persistent part of the event outbox (docs/BACKEND_CONVENTIONS.md 2.B) and the installation marker (epic E13, task R1). Their models live in `src/core/` and are listed in `src/core/models_registry.py`.*
+*`src/core/` holds no domain models, but it owns these infrastructure tables: the persistent part of the event outbox (docs/BACKEND_CONVENTIONS.md 2.B) and the installation marker (epic E13, task R1). Their models live in `src/core/` and are listed in `src/app/models_registry.py`.*
 
 ### Table: `core_domain_events`
 *(Every domain event, written in the same transaction as the change that caused it. Payloads carry ids, codes and values only, never names, e-mails, phones, titles or bodies.)*
@@ -388,7 +388,7 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
 - `ix_core_domain_events_unpublished`: partial index `(next_attempt_at) WHERE published_at IS NULL AND failed_at IS NULL`, for the relay.
 - `ix_core_domain_events_building_time`: `(building_id, occurred_at)`, for statistics.
 - **Retention:** the relay deletes published rows older than `DOMAIN_EVENTS_RETENTION_DAYS` (default 365; `0` keeps them forever). Unpublished and failed rows are kept for investigation.
-- Seeding (`src/core/seed.py`) writes no events.
+- Seeding (`src/app/seed.py`) writes no events.
 
 ### Table: `core_instance` (epic E13, task R1; migration 030)
 *(Which installation the database belongs to (docs/BACKLOG.md B-4). At most one row, written by the startup check `python -m src.core.instance` (docs/ARCHITECTURE.md section 14) when it first meets the database, never changed by the application afterwards. Holds no personal data.)*
@@ -661,12 +661,12 @@ Every version of a ballot, for official decisions later; never returned in part 
 
 ---
 
-## 9. Core infrastructure (`src/core`): building settings (epic E9, task I0)
+## 9. Module `building_settings`: building settings (epic E9, task I0)
 
 *Settings of the association, changed by the chairman in the app (docs/API.md section 9). Like
-`core_domain_events`, these tables are infrastructure owned by `src/core/building_settings.py`;
+`core_domain_events`, these tables belong to the module `building_settings` (`src/modules/building_settings/`, in `src/core` until issue #205, so the `core_` prefix);
 each module declares its own settings in code (key, type, default, bounds), so a new setting
-needs no migration and core never knows a module's rules. Migration 017.*
+needs no migration and the settings module never knows another module's rules. Migration 017.*
 
 ### Table: `core_building_settings`
 *(Only the settings the chairman changed; a missing row means the default.)*
@@ -694,7 +694,7 @@ needs no migration and core never knows a module's rules. Migration 017.*
 - A `PUT` writes its rows and their log entries in one transaction, under a transaction-scoped
   advisory lock on the building (`core:settings:<building_id>`), so two changes of the same
   setting, also its first ones, are logged in order with their real old values.
-- Seeding (`src/core/seed.py`) writes no settings: the demo uses the defaults.
+- Seeding (`src/app/seed.py`) writes no settings: the demo uses the defaults.
 
 ---
 
@@ -753,7 +753,7 @@ and per cleared urgent flag.)*
 - Migration 019 (task I3) adds `ISSUE_REPORTED`, `ISSUE_URGENT` and `ISSUE_STATUS_CHANGED` to
   the `event_type` checks of `notif_preferences` and `notif_deliveries`, and `issue` to
   `subject_type` (section 5).
-- Seeding (`src/core/seed.py`) adds two demo issues (task I1): an open one with a "+1" and a
+- Seeding (`src/app/seed.py`) adds two demo issues (task I1): an open one with a "+1" and a
   withdrawn one.
 - A status change locks the issue (`FOR UPDATE`); marking a duplicate also locks the original, the
   two rows in id order, so two board members merging in opposite directions cannot deadlock or
@@ -858,10 +858,10 @@ Users are referenced by id only; names come from `PropertyService`.*
 
 ---
 
-## 12. Core infrastructure (`src/core`): file storage (epic E11, task F1)
+## 12. Module `files`: file storage (epic E11, task F1)
 
 *Uploaded files of every module (docs/epics/E11_FILE_STORAGE.md). Like the building settings,
-the table is infrastructure owned by `src/core/files.py`; a module keeps no copy of it and
+the table belongs to the module `files` (`src/modules/files/`, in `src/core` until issue #205, so the `core_` prefix); a module keeps no copy of it and
 reaches its files only through the `FileStore` port with the `purpose` and the `owner_ref` it
 expects. The bytes live on disk, never in the database. Migration 022.*
 

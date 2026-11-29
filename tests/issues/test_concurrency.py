@@ -16,13 +16,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from starlette.requests import Request
 
-from src.core.building_settings import BuildingSettingRecord
 from src.core.config import get_settings
 from src.core.database import build_engine
 from src.core.event_bus import EventOutbox, InMemoryEventBus
 from src.core.exceptions import DomainError
-from src.core.files import FileStore, LocalDisk, Reservations, StoredFile, UploadGate
 from src.core.migrations import alembic_config
+from src.modules.building_settings.models import BuildingSettingRecord
+from src.modules.files.models import StoredFile
+from src.modules.files.service import FileStore, LocalDisk, Reservations, UploadGate
 from src.modules.issues.models import Issue
 from src.modules.issues.schemas import IssueCategory, IssueReport
 from src.modules.issues.service import IssuesService

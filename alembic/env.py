@@ -10,8 +10,8 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from src.app.models_registry import Base
 from src.core.config import settings
-from src.core.models_registry import Base
 from src.core.telemetry import configure_logging
 
 configure_logging(level=settings.LOG_LEVEL, json_logs=settings.LOG_JSON)

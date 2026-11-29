@@ -12,8 +12,8 @@ from datetime import UTC, datetime, timedelta
 import structlog
 from sqlalchemy import delete, not_, or_, text
 
-from src.core.building_settings import BuildingSettings
 from src.core.domain_events import SessionFactory
+from src.modules.building_settings.service import BuildingSettings
 from src.modules.chat.models import ChatMessage
 from src.modules.chat.policies import HISTORY
 from src.modules.chat.settings import CHAT_ENABLED

@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 
 from src.core.exceptions import AUTH_ERRORS, error_responses
 from src.core.security import get_current_user, require_building_roles
+from src.core.validation import Offset
 from src.modules.communication.policies import PUBLISHER_ROLES
 from src.modules.communication.schemas import (
     COMMENTS_PAGE_DEFAULT,
@@ -82,7 +83,7 @@ async def list_posts(
     post_type: PostType | None = None,
     category: PostCategory | None = None,
     limit: Annotated[int, Query(ge=1, le=FEED_PAGE_MAX)] = 50,
-    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    offset: Offset = 0,
     apartment_id: uuid.UUID | None = None,
     user: CurrentUserDTO = Depends(get_current_user),
     service: CommunicationService = Depends(get_communication_service),
@@ -135,7 +136,7 @@ async def create_post(
 async def get_post(
     post_id: uuid.UUID,
     comments_limit: Annotated[int, Query(ge=1, le=COMMENTS_PAGE_MAX)] = COMMENTS_PAGE_DEFAULT,
-    comments_offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    comments_offset: Offset = 0,
     user: CurrentUserDTO = Depends(get_current_user),
     service: CommunicationService = Depends(get_communication_service),
 ) -> PostDetail:

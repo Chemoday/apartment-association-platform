@@ -34,6 +34,12 @@ class DomainError(Exception):
         self.headers = headers
 
 
+def not_found(error_code: str, message: str) -> DomainError:
+    """A 404 (docs/BACKEND_CONVENTIONS.md 3). Give "does not exist" and "not yours" the same
+    answer, so ids cannot be probed."""
+    return DomainError(status_code=404, error_code=error_code, message=message)
+
+
 async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
     payload = {
         "error_code": exc.error_code,

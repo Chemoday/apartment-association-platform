@@ -15,12 +15,12 @@ from fastapi import Depends
 from sqlalchemy import ColumnElement, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.building_settings import BuildingSettings
 from src.core.config import get_settings
 from src.core.csv_safety import neutralize_formula
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
+from src.modules.building_settings.service import BuildingSettings
 from src.modules.communication.schemas import (
     CommentCreateRequest,
     PostCategory,
@@ -104,15 +104,11 @@ def _in_year(year: int) -> ColumnElement[bool]:
 
 
 def _task_not_found() -> DomainError:
-    return DomainError(
-        status_code=404, error_code="MAINTENANCE_TASK_NOT_FOUND", message="Task not found."
-    )
+    return not_found("MAINTENANCE_TASK_NOT_FOUND", "Task not found.")
 
 
 def _entry_not_found() -> DomainError:
-    return DomainError(
-        status_code=404, error_code="LOG_ENTRY_NOT_FOUND", message="Log entry not found."
-    )
+    return not_found("LOG_ENTRY_NOT_FOUND", "Log entry not found.")
 
 
 def _archived() -> DomainError:
@@ -159,6 +155,8 @@ class MaintenanceService:
         # Posts and events go out only after the transaction commits. None only where nothing
         # is published.
         self.outbox = outbox
+        # Publishes the notices and checks their targets (docs/ARCHITECTURE.md 8).
+        self.communication = CommunicationService(session, property_service, outbox)
         settings = get_settings()
         self.timezone = ZoneInfo(settings.INSTANCE_TIMEZONE)
         self.locale = settings.DEFAULT_LOCALE
@@ -624,12 +622,11 @@ class MaintenanceService:
     async def _publish(
         self, task: Task, occurrence: Occurrence, author: CurrentUserDTO, today: date, now: datetime
     ) -> None:
-        communication = CommunicationService(self.session, self.property_service, self.outbox)
         if task.notice_title is not None:
             scope = TargetScope(task.notice_target_scope)
             apartments = self._notice_apartments(task)
             kinds = [ObjectKind(kind) for kind in task.notice_target_kinds or ()] or None
-            problem = await communication.notice_target_problem(
+            problem = await self.communication.notice_target_problem(
                 task.building_id,
                 TargetDTO.of(scope, task.notice_target_entrance, apartments, kinds),
             )
@@ -637,7 +634,7 @@ class MaintenanceService:
                 planned = render(
                     "notice.planned", self.locale, date=local_date(occurrence.due_date)
                 )
-                notice = await communication.create_post(
+                notice = await self.communication.create_post(
                     author,
                     PostCreateRequest(
                         post_type=PostType.OFFICIAL_NOTICE,
@@ -695,8 +692,7 @@ class MaintenanceService:
         if occurrence.notice_failed:
             lines.append(render("board.notice_failed", self.locale))
         lines.append(render("board.footer", self.locale))
-        communication = CommunicationService(self.session, self.property_service, self.outbox)
-        topic = await communication.create_post(
+        topic = await self.communication.create_post(
             author,
             PostCreateRequest(
                 post_type=PostType.BOARD_TOPIC,
@@ -713,9 +709,8 @@ class MaintenanceService:
         """A comment on the occurrence's board topic; False when the topic is gone."""
         if occurrence.board_post_id is None:
             return False
-        communication = CommunicationService(self.session, self.property_service, self.outbox)
         try:
-            await communication.add_comment(
+            await self.communication.add_comment(
                 author, occurrence.board_post_id, CommentCreateRequest(body=text)
             )
         except DomainError as error:
@@ -778,8 +773,7 @@ class MaintenanceService:
     async def _check_notice(self, user: CurrentUserDTO, notice: NoticeDraft | None) -> None:
         if notice is None:
             return
-        communication = CommunicationService(self.session, self.property_service)
-        if problem := await communication.notice_target_problem(
+        if problem := await self.communication.notice_target_problem(
             user.building_id,
             TargetDTO.of(
                 notice.target_scope,

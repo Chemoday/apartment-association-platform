@@ -10,7 +10,7 @@ segments, too much metadata or too many scans is refused, because each of them c
 memory before the first pixel (a progressive JPEG with thousands of repeated scans decodes for
 minutes).
 
-These functions are CPU work: call them through `UploadGate.reencode` (src/core/files.py), which
+These functions are CPU work: call them through `UploadGate.reencode` (src/modules/files/), which
 runs them in a worker thread behind a semaphore.
 """
 

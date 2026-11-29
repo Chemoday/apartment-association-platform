@@ -345,7 +345,7 @@ def test_the_next_steps_move_the_template_through_stdin_and_stdout_of_the_contai
     assert result.returncode == 0, result.stderr
     template = root / TEMPLATE_FILE
     assert template.exists() is found
-    tool = "python -m src.core.filling"
+    tool = "python -m src.app.filling"
     assert (
         f"docker exec -i aap-site-backend-1 {tool} import-building --file - --dry-run < {template}"
     ) in result.stdout

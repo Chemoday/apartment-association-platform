@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from src.core.openapi import CONTRACT_PATH, build_contract, render_contract
+from src.app.openapi import CONTRACT_PATH, build_contract, render_contract
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 
@@ -25,7 +25,7 @@ def test_committed_contract_is_up_to_date(contract: dict) -> None:
     committed = CONTRACT_PATH.read_text(encoding="utf-8") if CONTRACT_PATH.exists() else ""
 
     assert committed == render_contract(contract), (
-        "docs/openapi.json is out of date: run `uv run python -m src.core.openapi` and commit it"
+        "docs/openapi.json is out of date: run `uv run python -m src.app.openapi` and commit it"
     )
 
 

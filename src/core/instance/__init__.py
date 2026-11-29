@@ -9,7 +9,8 @@ The rules and the reason codes are in docs/DEPLOYMENT.md "Demo mode and the inst
 
 `python -m src.core.instance show` prints the marker as JSON, for the installer.
 
-Like seed.py this is infrastructure of src/core: it reads only whether core_files has a row.
+Infrastructure of src/core, which imports no module: it reads only whether core_files (the
+table of the module files) has a row, with plain SQL.
 """
 
 import asyncio
@@ -21,7 +22,7 @@ from enum import StrEnum
 from pathlib import Path
 
 import structlog
-from sqlalchemy import Boolean, CheckConstraint, DateTime, SmallInteger, String, func, select
+from sqlalchemy import Boolean, CheckConstraint, DateTime, SmallInteger, String, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -129,10 +130,9 @@ async def check_instance(
             )
         if config.DEMO_MODE_ENABLED and not record.demo:
             raise InstanceRefused(RefusalReason.DEMO_ON_REAL_DATA)
-        # Imported here: module property reads the marker, and src.core.files imports it back.
-        from src.core.files import StoredFile
-
-        if on_file is None and await session.scalar(select(StoredFile.id).limit(1)) is not None:
+        # Plain SQL: core imports no module (docs/ARCHITECTURE.md section 1), and the table is
+        # the files module's.
+        if on_file is None and await session.scalar(text("SELECT 1 FROM core_files LIMIT 1")):
             # The files directory of another installation, or an empty one: the files are gone.
             raise InstanceRefused(RefusalReason.FILES_MARKER_MISSING)
 

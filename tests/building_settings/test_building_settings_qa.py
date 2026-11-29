@@ -6,11 +6,10 @@ from httpx import AsyncClient
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.building_settings import BuildingSettingChange, BuildingSettingRecord
+from src.modules.building_settings.models import BuildingSettingChange, BuildingSettingRecord
 from src.modules.property.models import User
 from src.modules.property.schemas import BuildingRole
-from tests.conftest import LogCapture
-from tests.core.test_building_settings import (
+from tests.building_settings.test_building_settings import (
     API,
     REPORTS,
     URGENT,
@@ -22,6 +21,7 @@ from tests.core.test_building_settings import (
     put,
     world,  # noqa: F401
 )
+from tests.conftest import LogCapture
 
 
 async def _stored_rows(session: AsyncSession) -> int:

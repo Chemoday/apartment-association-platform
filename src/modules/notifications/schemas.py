@@ -19,7 +19,6 @@ from src.core.validation import safe_text
 
 FEED_PAGE_DEFAULT = 50
 FEED_PAGE_MAX = 100
-FEED_OFFSET_MAX = 100_000
 
 
 class Channel(StrEnum):

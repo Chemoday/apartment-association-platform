@@ -8,23 +8,12 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
-from src.core.building_settings import get_settings_registry
-from src.core.building_settings import router as settings_router
+from src.app.demo import router as demo_router
 from src.core.config import Settings, get_settings
 from src.core.database import async_session_factory, engine
-from src.core.demo import router as demo_router
 from src.core.domain_events import run_relay_loop
 from src.core.event_bus import InMemoryEventBus
 from src.core.exceptions import register_exception_handlers
-from src.core.files import (
-    LocalDisk,
-    Reservations,
-    UploadGate,
-    file_limits,
-    run_janitor_loop,
-    validate_files_settings,
-)
-from src.core.files import usage_router as files_usage_router
 from src.core.frontend import mount_frontend
 from src.core.headers import SecurityHeadersMiddleware
 from src.core.health import router as health_router
@@ -36,10 +25,21 @@ from src.modules.auth.passwords import PasswordHashing
 from src.modules.auth.policies import validate_auth_settings
 from src.modules.auth.queue import InvitationQueue
 from src.modules.auth.router import router as auth_router
+from src.modules.building_settings.router import router as settings_router
+from src.modules.building_settings.service import get_settings_registry
 from src.modules.chat.purge import run_purge_loop as run_chat_purge_loop
 from src.modules.chat.router import router as chat_router
 from src.modules.communication.router import router as communication_router
 from src.modules.documents.router import router as documents_router
+from src.modules.files.router import router as files_router
+from src.modules.files.service import (
+    LocalDisk,
+    Reservations,
+    UploadGate,
+    file_limits,
+    run_janitor_loop,
+    validate_files_settings,
+)
 from src.modules.governance.router import router as governance_router
 from src.modules.issues.router import router as issues_router
 from src.modules.maintenance.publisher import Publisher, run_publisher_loop
@@ -170,7 +170,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(communication_router)
     app.include_router(governance_router)
     app.include_router(settings_router)
-    app.include_router(files_usage_router)
+    app.include_router(files_router)
     app.include_router(issues_router)
     app.include_router(maintenance_router)
     app.include_router(documents_router)

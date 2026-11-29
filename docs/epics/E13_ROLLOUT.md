@@ -20,7 +20,7 @@ commit; where they differ, the contract wins.
 ## 1. Why
 
 Today a building, its apartments, meters and memberships exist only when the demo seed creates
-them (`src/core/seed.py`). The operator command `create-chairman` needs exactly one building in
+them (`src/app/seed.py`). The operator command `create-chairman` needs exactly one building in
 the database, so a new installation without the seed cannot even get its first chairman. Dev and
 prod both run in demo mode, where anyone can act as the chairman. And `deploy/` is written for the
 project's own VPS (dev and prod side by side, deploys from GitHub), not for an association that
@@ -223,7 +223,7 @@ Planning record: docs/cli_planning/2026-11-21-building-and-residents.md.
   location label, initial value and limit), checks all of it first and writes it in one
   transaction through new creating methods of the `property` and `meters` services on one shared
   session, or writes nothing.
-- **Where it lives:** outside the modules, in `src/core` (like `src/core/seed.py`), because it
+- **Where it lives:** outside the modules, in `src/app` since issue #205 (like `src/app/seed.py`), because it
   calls both services; R7's chairman endpoints get their router next to it. The exact module is
   R3's contract.
 - **First filling only:** the import refuses as a whole when the building already has any

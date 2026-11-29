@@ -24,15 +24,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.building_settings import BuildingSettings
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError
-from src.core.files import (
-    FileDTO,
-    FilePurpose,
+from src.core.exceptions import DomainError, not_found
+from src.modules.building_settings.service import BuildingSettings
+from src.modules.files.schemas import FileDTO, FilePurpose, PhotoVariant
+from src.modules.files.service import (
     FileStore,
-    PhotoVariant,
     declared_length,
     get_file_store_factory,
     read_body,
@@ -102,7 +100,7 @@ def _forbidden(message: str = "You cannot use the issue tracker.") -> DomainErro
 
 def _not_found() -> DomainError:
     # The same answer for "does not exist", "another building" and "not visible to you".
-    return DomainError(status_code=404, error_code="ISSUE_NOT_FOUND", message="Issue not found.")
+    return not_found("ISSUE_NOT_FOUND", "Issue not found.")
 
 
 def _not_editable(status: IssueStatus) -> DomainError:
@@ -151,7 +149,7 @@ def _validation_error(field: str, message: str) -> DomainError:
 
 
 def _photo_not_found() -> DomainError:
-    return DomainError(status_code=404, error_code="PHOTO_NOT_FOUND", message="Photo not found.")
+    return not_found("PHOTO_NOT_FOUND", "Photo not found.")
 
 
 def _photo_limit() -> DomainError:

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from src.core.exceptions import AUTH_ERRORS, error_responses
 from src.core.security import get_current_user
+from src.core.validation import Offset
 from src.modules.governance.schemas import (
     POLLS_PAGE_MAX,
     BallotRequest,
@@ -40,7 +41,7 @@ async def list_polls(
     service: Service,
     status: PollStatus | None = None,
     limit: Annotated[int, Query(ge=1, le=POLLS_PAGE_MAX)] = 50,
-    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    offset: Offset = 0,
 ) -> list[PollSummary]:
     """The polls the caller sees: open ones first (nearest deadline first), then the newest."""
     return await service.list_polls(user, status, limit, offset)

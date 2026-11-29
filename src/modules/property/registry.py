@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.modules.property.models import Building, BuildingRegistryRecord, RegistryCallDay
 from src.modules.property.schemas import (
     CurrentUserDTO,
@@ -60,10 +60,9 @@ def load_block(stored: dict[str, Any] | None) -> RegistryFacts | None:
 
 
 def _not_enabled() -> DomainError:
-    return DomainError(
-        status_code=404,
-        error_code="REGISTRY_NOT_ENABLED",
-        message="No building register is available for the country of this building.",
+    return not_found(
+        "REGISTRY_NOT_ENABLED",
+        "No building register is available for the country of this building.",
     )
 
 
@@ -76,11 +75,7 @@ def _unavailable() -> DomainError:
 
 
 def _not_found() -> DomainError:
-    return DomainError(
-        status_code=404,
-        error_code="REGISTRY_BUILDING_NOT_FOUND",
-        message="The register does not know this building.",
-    )
+    return not_found("REGISTRY_BUILDING_NOT_FOUND", "The register does not know this building.")
 
 
 def _invalid_code() -> DomainError:
@@ -191,7 +186,7 @@ class BuildingRegistryService:
             await self.session.flush()
             logger.info("registry_block_removed")
 
-    # --- The operator's building template (src/core/filling, epic E13 R3); system-level -------
+    # --- The operator's building template (src/app/filling, epic E13 R3); system-level -------
 
     def provider_for(self, country_code: str) -> BuildingRegistryProvider | None:
         return self.plugins.building_registry(country_code)

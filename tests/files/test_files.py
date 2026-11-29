@@ -1,4 +1,4 @@
-"""The shared file storage (src/core/files.py): admission, storing, serving, deleting, the janitor.
+"""The shared file storage (src/modules/files/): admission, storing, serving, deleting, the janitor.
 
 The store runs against the test database and a temporary directory; the routes that use it are
 tested in tests/issues/test_photos.py.
@@ -23,15 +23,15 @@ from starlette.requests import Request
 
 from src.core.config import Settings, get_settings
 from src.core.exceptions import DomainError
-from src.core.files import (
+from src.core.images import EncodedPhoto
+from src.modules.files.models import StoredFile
+from src.modules.files.schemas import FilePurpose, PhotoVariant
+from src.modules.files.service import (
     MB,
     PURGE_DELAY,
-    FilePurpose,
     FileStore,
     LocalDisk,
-    PhotoVariant,
     Reservations,
-    StoredFile,
     UploadGate,
     declared_length,
     file_response,
@@ -39,7 +39,6 @@ from src.core.files import (
     read_body,
     validate_files_settings,
 )
-from src.core.images import EncodedPhoto
 from src.modules.property.models import Building, User
 from tests.factories import create_building, create_user
 
@@ -401,7 +400,7 @@ async def test_the_gate_answers_busy_instead_of_queueing_without_end() -> None:
             time.sleep(0.01)
         return PHOTO
 
-    import src.core.files as files_module
+    import src.modules.files.service as files_module
 
     original = files_module.reencode_photo
     files_module.reencode_photo = slow
@@ -543,7 +542,8 @@ async def test_all_files_of_an_owner_are_deleted_at_once(
 
 
 def test_documents_keep_off_the_reserve_for_official_votes() -> None:
-    from src.core.files import QuotaClass, class_limit, votes_reserve
+    from src.modules.files.schemas import QuotaClass
+    from src.modules.files.service import class_limit, votes_reserve
 
     assert votes_reserve(2048 * MB) == 102 * MB + int(0.4 * MB)  # 5% of 2 GB
     assert votes_reserve(1000 * MB) == 100 * MB  # at least 100 MB
@@ -576,7 +576,7 @@ async def test_the_daily_limit_is_for_photos_only(
 async def test_the_file_signature_is_checked_across_chunks(
     disk: LocalDisk, chunks: list[bytes], ok: bool
 ) -> None:
-    from src.core.files import receive_to_disk
+    from src.modules.files.service import receive_to_disk
 
     length = sum(len(chunk) for chunk in chunks)
     request = _request({"Content-Length": str(length)}, chunks)
@@ -597,7 +597,7 @@ async def test_a_full_disk_while_receiving_answers_507_and_leaves_nothing(
 ) -> None:
     import errno as errno_codes
 
-    import src.core.files as files_module
+    import src.modules.files.service as files_module
 
     def full(_handle) -> None:
         raise OSError(errno_codes.ENOSPC, "No space left on device")
@@ -618,7 +618,7 @@ async def test_a_foreign_key_failure_is_not_mistaken_for_a_repeated_key(
 ) -> None:
     from sqlalchemy.exc import IntegrityError
 
-    from src.core.files import receive_to_disk
+    from src.modules.files.service import receive_to_disk
 
     _, user = owner
     files = make_store(db_session, disk)
@@ -642,7 +642,7 @@ async def test_a_foreign_key_failure_is_not_mistaken_for_a_repeated_key(
 
 
 def test_one_account_cannot_hold_the_whole_upload_pool() -> None:
-    from src.core.files import MAX_BODIES_IN_FLIGHT, MAX_BODIES_PER_USER
+    from src.modules.files.service import MAX_BODIES_IN_FLIGHT, MAX_BODIES_PER_USER
 
     gate = UploadGate()
     attacker, neighbour = uuid.uuid4(), uuid.uuid4()
@@ -665,8 +665,8 @@ def test_one_account_cannot_hold_the_whole_upload_pool() -> None:
 async def test_a_stalled_body_times_out_and_leaves_nothing(
     disk: LocalDisk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import src.core.files as files_module
-    from src.core.files import receive_to_disk
+    import src.modules.files.service as files_module
+    from src.modules.files.service import receive_to_disk
 
     monkeypatch.setattr(files_module, "UPLOAD_READ_SECONDS", 0.2)
     sent = False

@@ -7,8 +7,8 @@ Numbers and areas of a building are no personal data.
 
 from decimal import Decimal
 
-from src.core.filling.draft import DraftApartmentRow
-from src.core.filling.layout import BuildingLayout, round_area, same_number
+from src.app.filling.draft import DraftApartmentRow
+from src.app.filling.layout import BuildingLayout, round_area, same_number
 from src.modules.property.schemas import ObjectKind
 
 MAX_NUMBERS = 10

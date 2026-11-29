@@ -25,7 +25,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.core.instance import is_real_installation
 from src.core.validation import canonical_email
 from src.modules.property.models import (
@@ -218,11 +218,7 @@ class PropertyService:
         )
         if membership is None:
             # Same answer for "does not exist" and "not yours", so IDs cannot be probed.
-            raise DomainError(
-                status_code=404,
-                error_code="MEMBERSHIP_NOT_FOUND",
-                message="Membership not found.",
-            )
+            raise not_found("MEMBERSHIP_NOT_FOUND", "Membership not found.")
         membership.privacy_display_mode = mode
         await self.session.flush()
 
@@ -496,9 +492,7 @@ class PropertyService:
             )
         )
         if apartment is None:
-            raise DomainError(
-                status_code=404, error_code="APARTMENT_NOT_FOUND", message="No such apartment."
-            )
+            raise not_found("APARTMENT_NOT_FOUND", "No such apartment.")
         residents = (await self._card_residents([apartment.id])).get(apartment.id, [])
         summary = _apartment_summary(apartment, residents)
         return ApartmentCard(**summary.model_dump(), residents=residents)
@@ -799,7 +793,7 @@ class PropertyService:
     async def create_apartments(
         self, building_id: uuid.UUID, apartments: Iterable[NewApartment]
     ) -> dict[ObjectRef, uuid.UUID]:
-        """Apartments of a new building, checked by the filling core (src/core/filling, epic
+        """Apartments of a new building, checked by the filling core (src/app/filling, epic
         E13 R3); returns their ids by kind and number (a number repeats across kinds). The
         caller commits."""
         rows = [

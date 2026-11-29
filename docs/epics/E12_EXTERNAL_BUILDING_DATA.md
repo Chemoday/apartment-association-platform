@@ -155,7 +155,7 @@ and is changed when a second one is really built (not before, as long as nobody 
 - **The default country.** `"EE"` is the default in `property/schemas.py` (`NewBuilding`, the
   register search), `property/models.py` (`country_code`, also the server default),
   `property/__main__.py` (`--country` of `create-building` and `find-building`) and the demo
-  data (`core/seed.py`). It comes from a setting of the installation instead; the demo stays
+  data (`app/seed.py`). It comes from a setting of the installation instead; the demo stays
   Estonian.
 - **A country page** in `docs/external_providers/<cc>/` and a row in the table above, as for
   Estonia.

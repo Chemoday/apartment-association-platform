@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.modules.governance.events import PollOpened
 from src.modules.governance.models import (
     Ballot,
@@ -80,7 +80,7 @@ def _now() -> datetime:
 
 def _poll_not_found() -> DomainError:
     # The same answer for "does not exist", "another building" and "not visible to you".
-    return DomainError(status_code=404, error_code="POLL_NOT_FOUND", message="Poll not found.")
+    return not_found("POLL_NOT_FOUND", "Poll not found.")
 
 
 def _forbidden() -> DomainError:

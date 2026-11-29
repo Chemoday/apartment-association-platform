@@ -9,6 +9,7 @@ import unicodedata
 from typing import Annotated
 
 import phonenumbers
+from fastapi import Query
 from pydantic import AfterValidator, BeforeValidator, Field
 
 # C0 control characters except tab, line feed and carriage return, plus DEL.
@@ -124,3 +125,10 @@ def _optional_phone(value: str | None) -> str | None:
 OptionalPhoneNumber = Annotated[
     _PhoneText | None, BeforeValidator(_blank_to_no_phone), AfterValidator(_optional_phone)
 ]
+
+
+# The offset of a page of any list (docs/BACKEND_CONVENTIONS.md 3): far enough for every real
+# list, bounded so that a client cannot ask the database to skip without end. The page size stays
+# with each endpoint.
+OFFSET_MAX = 100_000
+Offset = Annotated[int, Query(ge=0, le=OFFSET_MAX)]

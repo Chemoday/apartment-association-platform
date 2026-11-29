@@ -4,13 +4,13 @@ from alembic import command
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from src.app.models_registry import Base
 from src.core.migrations import (
     MigrationAction,
     alembic_config,
     plan_migration,
     run_startup_migrations,
 )
-from src.core.models_registry import Base
 from tests.db_utils import scratch_database
 
 

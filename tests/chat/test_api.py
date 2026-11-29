@@ -8,8 +8,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.building_settings import BuildingSettingRecord
 from src.core.security import DEMO_USER_HEADER
+from src.modules.building_settings.models import BuildingSettingRecord
 from src.modules.chat.models import ChatMessage
 from src.modules.chat.purge import PURGE_LOCK_KEY, purge_tick
 from src.modules.property.models import Building, User

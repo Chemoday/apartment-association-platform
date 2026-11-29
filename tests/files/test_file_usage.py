@@ -11,20 +11,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import get_settings
 from src.core.database import session_outbox
 from src.core.event_bus import InMemoryEventBus
-from src.core.file_events import StorageUsageHigh
-from src.core.files import (
+from src.core.images import EncodedPhoto
+from src.modules.files.events import StorageUsageHigh
+from src.modules.files.models import FileAlert
+from src.modules.files.schemas import FilePurpose
+from src.modules.files.service import (
     MB,
-    FileAlert,
-    FilePurpose,
     FileStore,
     LocalDisk,
     Reservations,
     UploadGate,
     janitor_tick,
 )
-from src.core.images import EncodedPhoto
-from tests.core.test_files import factory_of
 from tests.factories import create_building, create_user
+from tests.files.test_files import factory_of
 from tests.issues.conftest import IssueWorld, build_issue_world
 from tests.issues.test_api import as_user
 from tests.issues.test_photos import PHOTO
@@ -206,7 +206,8 @@ async def test_one_upload_past_both_thresholds_tells_the_board_once(
 async def test_photos_near_their_own_limit_alert_before_they_are_refused(
     db_session: AsyncSession, disk: LocalDisk
 ) -> None:
-    from src.core.files import QuotaClass, class_limit, room_for_files, votes_reserve
+    from src.modules.files.schemas import QuotaClass
+    from src.modules.files.service import class_limit, room_for_files, votes_reserve
 
     # A large quota: the room for files is 95%, photos stop at 80%; 72% of the quota in photos is
     # only 75% of the room but 90% of the room for photos.
@@ -232,7 +233,8 @@ async def test_photos_near_their_own_limit_alert_before_they_are_refused(
 async def test_the_janitor_keeps_an_alert_that_the_photos_reached_while_they_stay_near_it(
     db_session: AsyncSession, disk: LocalDisk
 ) -> None:
-    from src.core.files import QuotaClass, class_limit
+    from src.modules.files.schemas import QuotaClass
+    from src.modules.files.service import class_limit
 
     quota_mb = 2048
     building = await create_building(db_session)

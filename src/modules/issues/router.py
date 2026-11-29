@@ -6,8 +6,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
 from src.core.exceptions import AUTH_ERRORS, error_responses
-from src.core.files import PhotoVariant, file_response
 from src.core.security import get_current_user
+from src.core.validation import Offset
+from src.modules.files.schemas import PhotoVariant
+from src.modules.files.service import file_response
 from src.modules.issues.schemas import (
     ISSUES_PAGE_MAX,
     IssueCategory,
@@ -73,7 +75,7 @@ async def list_issues(
     entrance: Annotated[int | None, Query(ge=0, le=1000)] = None,
     include_old: bool = False,
     limit: Annotated[int, Query(ge=1, le=ISSUES_PAGE_MAX)] = 50,
-    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    offset: Offset = 0,
 ) -> list[IssueSummary]:
     """The issues the caller sees: open ones first, then recently ended ones."""
     return await service.list_issues(

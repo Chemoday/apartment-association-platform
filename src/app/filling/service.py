@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.filling.layout import BuildingLayout
+from src.app.filling.layout import BuildingLayout
 from src.core.instance import is_real_installation
 from src.modules.meters.schemas import NewMeter
 from src.modules.meters.service import MetersService

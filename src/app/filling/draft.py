@@ -5,8 +5,8 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from src.core.filling.layout import NUMBER_MAX_LENGTH, UNITS, one_line, round_area
-from src.core.filling.template import TemplateRow
+from src.app.filling.layout import NUMBER_MAX_LENGTH, UNITS, one_line, round_area
+from src.app.filling.template import TemplateRow
 from src.modules.meters.schemas import ResourceType
 from src.plugins.registry import ApartmentDraft
 

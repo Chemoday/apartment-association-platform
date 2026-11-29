@@ -22,7 +22,7 @@ from src.core.config import Settings
 from src.core.database import DbSession
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import DomainEvent, EventBus
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.modules.auth.events import UserAccountClosed
 from src.modules.communication.events import (
     EmergencyAlertPublished,
@@ -80,9 +80,7 @@ def _now() -> datetime:
 
 def _notification_not_found() -> DomainError:
     # The same answer for "unknown" and "someone else's", so ids cannot be probed.
-    return DomainError(
-        status_code=404, error_code="NOTIFICATION_NOT_FOUND", message="Notification not found."
-    )
+    return not_found("NOTIFICATION_NOT_FOUND", "Notification not found.")
 
 
 async def stored_preferences(

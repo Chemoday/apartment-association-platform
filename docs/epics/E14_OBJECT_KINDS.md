@@ -101,7 +101,7 @@ the contract wins. Section 10 collects the work this epic gives the frontend.
   Every existing row passes it (all three columns are `NOT NULL` today).
 - `entrance` and `floor` lose their default of 1 (ORM and server), so an object written without
   them never becomes "entrance 1, floor 1" and is never reached by an entrance target. The
-  building template's own default floor of 1 (`src/core/filling/layout.py`) applies to apartments
+  building template's own default floor of 1 (`src/app/filling/layout.py`) applies to apartments
   only; an empty floor of another kind stays empty.
 - **Nullable in every DTO:** `entrance`, `floor` and `area_m2` are nullable wherever an object is
   returned (`ApartmentDTO`, `NewApartment`, `ApartmentSummary`, `MatrixApartment`, the auth and
@@ -121,7 +121,7 @@ the contract wins. Section 10 collects the work this epic gives the frontend.
   it.
 - **Area and counts are of apartments only:** the heated area and the number of apartments of
   `GET /property/building`, and the register cross-check of the building template
-  (`src/core/filling/compare.py`). The building view adds the number of objects per kind.
+  (`src/app/filling/compare.py`). The building view adds the number of objects per kind.
 - **Consumption per m2** (meters dashboard) counts only objects with an area, in the consumption
   and in the area alike, so a garage meter does not inflate the figure. `apartments_counted` and
   the average per apartment mean "objects with this meter" (written in docs/API.md).
@@ -356,7 +356,7 @@ would silently replace Apt. 1:
   third cell stays `INVALID_LOCALE`. The daily limit is computed from the list of objects, not from
   a table keyed by number (today Apt. 1 and `P1` would count once). Until K4 the bulk invitations
   take apartments only;
-- the building template (E13 R3, `src/core/filling/layout.py`, an operator command line tool): a
+- the building template (E13 R3, `src/app/filling/layout.py`, an operator command line tool): a
   `kind` column for objects and for the meters' objects, added after the existing meter columns
   (the meter columns are taken by position today); rows of another kind need no entrance, and an
   entrance on them is a row problem, not a database error; the default floor applies to apartments
@@ -364,7 +364,7 @@ would silently replace Apt. 1:
   spellings of a number are one object only within one kind; colliding labels are refused,
   compared case-insensitively (`P1` and `p1`); the command prints the objects per kind;
   `create_apartments` returns ids keyed by kind and number; the building data
-  (`src/core/filling/service.py`) and the register cross-check (`compare.py`) look up by kind too.
+  (`src/app/filling/service.py`) and the register cross-check (`compare.py`) look up by kind too.
   The building meter's limit keeps scaling with every object, since the master meter measures them
   all;
 - the register draft (E12 X3) keeps drafting apartments only (section 7);

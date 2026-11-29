@@ -2,7 +2,7 @@
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.file_events import StorageUsageHigh
+from src.modules.files.events import StorageUsageHigh
 from src.modules.notifications.policies import storage_alert_key
 from src.modules.notifications.routing import Fanout, check, on_board, route
 from src.modules.notifications.schemas import NotificationEventType, SubjectType

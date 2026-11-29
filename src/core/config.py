@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     # Allows the X-Demo-User-Id header to impersonate any user. Off unless enabled explicitly:
     # docker-compose.yml, the test suite and the public demo deployment turn it on.
     DEMO_MODE_ENABLED: bool = False
-    # Seed the demo building "KÜ Sõpruse 12" into an EMPTY database at startup (src/core/seed.py).
+    # Seed the demo building "KÜ Sõpruse 12" into an EMPTY database at startup (src/app/seed.py).
     # Off unless enabled explicitly: a real association must never get fictitious residents.
     SEED_DEMO_DATA: bool = False
     # Which installation the database and the files belong to (epic E13 R1, src/core/instance/):

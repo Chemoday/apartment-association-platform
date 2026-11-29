@@ -2,7 +2,6 @@
 without a route, no notification type without a check (or an explicit reason for none)."""
 
 from src.core.event_bus import InMemoryEventBus
-from src.core.file_events import StorageUsageHigh
 from src.modules.auth.events import JoinRequestSubmitted, UserAccountClosed
 from src.modules.communication.events import (
     ApartmentMessagePosted,
@@ -10,6 +9,7 @@ from src.modules.communication.events import (
     EmergencyAlertResolved,
     OfficialNoticePublished,
 )
+from src.modules.files.events import StorageUsageHigh
 from src.modules.governance.events import PollOpened
 from src.modules.issues.events import IssueMerged, IssueReported, IssueStatusChanged
 from src.modules.maintenance.events import MaintenanceTaskDue

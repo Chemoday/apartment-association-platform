@@ -1,11 +1,11 @@
 """Demo building "KÜ Sõpruse 12" for local runs and the public demo (docs/TASKS.md, Task 7).
 
-Run by entrypoint.sh after the migrations:  python -m src.core.seed
+Run by entrypoint.sh after the migrations:  python -m src.app.seed
 It only seeds when SEED_DEMO_DATA is true, only into an EMPTY database (no building yet) and never
 into one whose installation marker says it is real (src/core/instance/), so it never mixes demo
 residents into a real association. Running it again, or from two containers at
 once (an advisory lock serializes them), seeds nothing twice. What was added to the demo later
-(the parking spaces and the garage of epic E14) comes from src/core/seed_completion.py on every
+(the parking spaces and the garage of epic E14) comes from src/app/seed_completion.py on every
 run: it adds only what is missing, also to a demo building seeded before it.
 
 Like models_registry.py this is a composition root: it writes the models of several modules
@@ -168,7 +168,7 @@ class DemoUser:
     """A seeded user for the demo role switcher. Fictitious people; the label has no name.
 
     `apartment_number` is the user's apartment, seeded with the building; `later_objects` are
-    added by the completion (src/core/seed_completion.py), and so is the whole user when
+    added by the completion (src/app/seed_completion.py), and so is the whole user when
     `added_later`."""
 
     key: DemoUserKey
@@ -363,7 +363,7 @@ class _Builder:
             self.add(apartment)
         for demo in DEMO_USERS:
             if demo.added_later:
-                continue  # src/core/seed_completion.py
+                continue  # src/app/seed_completion.py
             user = User(
                 id=demo.user_id,
                 building_id=building.id,
@@ -922,13 +922,13 @@ class _Builder:
 
 
 async def seed_demo_data(session: AsyncSession, now: datetime | None = None) -> bool:
-    """Add the demo building to an empty database, then complete it (src/core/seed_completion.py;
+    """Add the demo building to an empty database, then complete it (src/app/seed_completion.py;
     also an existing demo building). Returns False when the building was not seeded now.
 
     The caller commits (use `transaction(session)`).
     """
     # A function-level import: the completion builds on the specs of this module.
-    from src.core.seed_completion import complete_demo_building
+    from src.app.seed_completion import complete_demo_building
 
     await session.execute(select(func.pg_advisory_xact_lock(SEED_LOCK_KEY)))
     if await is_real_installation(session):

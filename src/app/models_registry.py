@@ -4,10 +4,8 @@ alembic/env.py imports this file before reading Base.metadata, so autogenerate s
 Each module that introduces models MUST add its import here (see docs/BACKEND_CONVENTIONS.md).
 """
 
-from src.core.building_settings import BuildingSettingChange, BuildingSettingRecord  # noqa: F401
 from src.core.database import Base
 from src.core.domain_events import DomainEventRecord  # noqa: F401
-from src.core.files import FileAlert, StoredFile  # noqa: F401
 from src.core.instance import InstanceRecord  # noqa: F401
 from src.modules.auth.models import (  # noqa: F401
     AuthAttempt,
@@ -17,9 +15,11 @@ from src.modules.auth.models import (  # noqa: F401
     RefreshToken,
     UserIdentity,
 )
+from src.modules.building_settings.models import BuildingSettingChange, BuildingSettingRecord  # noqa: F401
 from src.modules.chat.models import ChatMessage  # noqa: F401
 from src.modules.communication.models import Comment, EmergencyAck, Post  # noqa: F401
 from src.modules.documents.models import Document  # noqa: F401
+from src.modules.files.models import FileAlert, StoredFile  # noqa: F401
 from src.modules.governance.models import (  # noqa: F401
     Ballot,
     BallotAnswer,

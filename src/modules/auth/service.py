@@ -18,7 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.core.security import create_access_token
 from src.modules.auth.models import AuthSession, RefreshToken
 from src.modules.auth.policies import (
@@ -58,7 +58,7 @@ def session_expired() -> DomainError:
 
 
 def session_not_found() -> DomainError:
-    return DomainError(status_code=404, error_code="SESSION_NOT_FOUND", message="No such session.")
+    return not_found("SESSION_NOT_FOUND", "No such session.")
 
 
 async def session_is_active(
