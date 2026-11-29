@@ -62,9 +62,9 @@ builds the whole app. Tests over the imports keep the direction (`tests/core/tes
 | `ProfileService` | the current user (`get_current_user`), `/me`, the privacy mode and the language | `core/security.py`, the property router |
 | `AudienceService` | who a target, a poll or a notification reaches, and how to reach them (recipients, electors, people with roles, delivery contacts, `targeting_clause`, `target_problem_in_building`) | notifications, governance, communication, maintenance, auth |
 | `AuthorBadgeService` | the privacy badge masker: masked author badges, and the named badges of the board's exceptions | communication, chat, documents, issues, meters, maintenance |
-| `BuildingService` | buildings and objects: the building card, apartments, apartment cards, references, locks, reading deadlines, creating the first building and its apartments | meters, issues, auth, the filling of the building |
-| `MembershipService` | changes to people for `auth` (4.2): users, memberships, roles, closing accounts, the people lock | auth |
-| `PeopleService` | reads about residents for `auth` (4.2): memberships, owners and tenants, people of the building, connection rows | auth, communication |
+| `BuildingService` | buildings and objects: the building card, apartments, apartment cards, references, locks, the paper mark, reading deadlines, creating the first building and its apartments | meters, issues, auth, the filling of the building |
+| `MembershipService` | changes to people for `auth` (4.2): creating users, opening and ending memberships, roles, closing accounts, the people lock | auth |
+| `PeopleService` | reads about people for `auth` (4.2): active users by id or e-mail, memberships, owners and tenants, people of the building, connection rows | auth, communication |
 
 Module `auth` splits its invitations the same way (`auth/invitations/`, 4.1).
 
@@ -74,7 +74,7 @@ Module `auth` splits its invitations the same way (`auth/invitations/`, 4.1).
 
 **In-memory async event bus:** Side effects (e.g., sending notifications on emergency alerts, logging anomalies) are decoupled via domain events. Services add them to the request's `EventOutbox`; they are published on the event bus only after the request's transaction commits (see docs/BACKEND_CONVENTIONS.md, section 2.B). Events are also stored in `core_domain_events` in the same transaction (`src/core/domain_events.py`; docs/SCHEMA.md section 6), and a relay publishes any event that a crash or a failing handler left unpublished. Delivery is at least once and unordered, so every subscriber is idempotent and order-independent (details: docs/BACKEND_CONVENTIONS.md 2.B). The table doubles as the event history of the building.
 
-**Glossary: an apartment is an object of ownership of any kind** (epic E14). `property_apartments.kind` is `APARTMENT`, `PARKING` or `GARAGE`; the code, the tables and the API keep the name "apartment" (`apartment_id`, `ApartmentDTO`), and the screens and the texts say "apartment", "parking space" or "garage" by kind. "Unit" is not used for it: a unit is the voting unit of a poll and the unit of a meter. A number names an object only together with its kind (`ObjectRef`, `parse_object_ref`, `BuildingService.apartment_by_ref`); the order of objects is `object_sort_key` (its SQL form in the property service is kept equal by a test); the badge label is `object_label` (`Apt. 14`, `P14`, `G12`). Every text that names an object has a variant per kind in the catalogue (`<key>.PARKING`, `<key>.GARAGE`, falling back to the apartment text), because Russian and Estonian put the object in a case and agree the verb with it, so a name of the kind cannot be inserted into one sentence. The default object of a request: `first_object_in` for the badge of posts, comments and chat messages; `chosen_object` for issue reports and ballots (the only object; with several, the only apartment).
+**Glossary: an apartment is an object of ownership of any kind** (epic E14). `property_apartments.kind` is `APARTMENT`, `PARKING` or `GARAGE`; the code, the tables and the API keep the name "apartment" (`apartment_id`, `ApartmentDTO`), and the screens and the texts say "apartment", "parking space" or "garage" by kind. "Unit" is not used for it: a unit is the voting unit of a poll and the unit of a meter. A number names an object only together with its kind (`ObjectRef`, `parse_object_ref`, `BuildingService.apartment_by_ref`); the order of objects is `object_sort_key` (its SQL form, `APARTMENT_ORDER` in `property/service/common.py`, is kept equal by a test); the badge label is `object_label` (`Apt. 14`, `P14`, `G12`). Every text that names an object has a variant per kind in the catalogue (`<key>.PARKING`, `<key>.GARAGE`, falling back to the apartment text), because Russian and Estonian put the object in a case and agree the verb with it, so a name of the kind cannot be inserted into one sentence. The default object of a request: `first_object_in` for the badge of posts, comments and chat messages; `chosen_object` for issue reports and ballots (the only object; with several, the only apartment).
 
 **The shared spaces** (epic E14, section 3.5): a membership gives shared access (`ApartmentMembershipDTO.shared_access`) unless it is `TENANT` of a `PARKING` or `GARAGE`; `CurrentUserDTO.shared_access` is true when any active membership gives it. The documents and the issue tracker use it in place of "any active membership", each keeping its own clause for the staff (the role decides first). The chat follows its room's target instead: the building's room is `BUILDING_ROOM` = `ALL_BUILDING` (a constant of the chat module), so a person takes part through a membership inside that target, the board by its role, and a message is signed by the first object inside it.
 
@@ -215,7 +215,7 @@ Every notification event has three parts, each in one place (issues #197, #198):
   a session, the route, `notify` for each fan-out, a commit.
 - **Its send-time check** — whether it still matters right before the dispatcher sends it: a function
   registered with `@check(*notification types)` in the same file. It gets a `SendContext` (the session, the
-  property service, the claimed row, and the person as a `CurrentUserDTO`, loaded once) and returns a skip
+  claimed row, and the person as a `CurrentUserDTO`, loaded once) and returns a skip
   code (`SUBJECT_NOT_FOUND`, `POLL_NOT_OPEN`, `TASK_MOVED`, ...) or `Fresh(params, title, body)` for the
   rendering (the poll's current deadline, a renamed task's title, an emergency's own text). It is looked up
   by the notification type alone.
@@ -262,8 +262,8 @@ Design: [docs/epics/E7_LOGIN.md](epics/E7_LOGIN.md). Tables: docs/SCHEMA.md sect
 ### 4.2 Contracts with `property` (system-level, no `CurrentUserDTO`)
 | Method | Returns / does |
 | :--- | :--- |
-| `AudienceService.find_active_user_by_email(email)` | `UserRefDTO(user_id, building_id, building_role, locale)` or `None`; canonical match |
-| `MembershipService.user_ref(user_id)` | `UserRefDTO` of an active user, or `None` (closed or unknown) |
+| `PeopleService.find_active_user_by_email(email)` | `UserRefDTO(user_id, building_id, building_role, locale)` or `None`; canonical match |
+| `PeopleService.user_ref(user_id)` | `UserRefDTO` of an active user, or `None` (closed or unknown) |
 | `MembershipService.create_user(building_id, email, full_name, phone, locale, building_role)` | the new user id (registration) |
 | `MembershipService.open_membership(user_id, apartment_id, relation_type, privacy_display_mode)` | Creates the membership, or reopens an ended one (`ended_at = NULL`, `started_at = now()`, the given relation and mode, `can_vote` only for `OWNER`). Returns the membership id, or `None` without any change when an active membership already exists |
 | `MembershipService.raise_to_owner(membership_id)` | Turns an active `TENANT` or `RESIDENT` membership into `OWNER` (`can_vote = true`, the privacy mode stays), under the same locks as `set_building_role`; returns whether it changed anything (an `OWNER` invitation accepted by a tenant of that apartment) |
@@ -271,7 +271,7 @@ Design: [docs/epics/E7_LOGIN.md](epics/E7_LOGIN.md). Tables: docs/SCHEMA.md sect
 | `MembershipService.end_membership(membership_id)` | Sets `ended_at`; returns whether the user still has an active membership or a staff role. Under the same locks as `set_building_role` (as is `open_membership`), so the automatic closing cannot be skipped by two ends at once, nor close an account that gains a membership meanwhile |
 | `MembershipService.set_building_role(user_id, role)` | Refuses to leave a building without an active chairman (`LastChairmanError`). Like every method below that changes people, it first takes the building's people lock (a transaction advisory lock), then the user's row, always in this order: two concurrent step-downs cannot both pass and never deadlock |
 | `MembershipService.close_account(user_id)` | Ends all memberships; `is_active = false`; e-mail and phone `NULL`, name `"Former resident"`; module `auth` deletes the `core_user_identities` rows (its own model since A5) in the same transaction. Refuses the last active chairman, under the same locks |
-| `MembershipService.active_users_by_emails(emails)` | `dict[str, UUID]`: which of these canonical e-mails (held by `auth` in invitations) belong to active users; no address leaves `property` (closing deletes the invitations to the person's e-mail) |
+| `PeopleService.active_users_by_emails(emails)` | `dict[str, UUID]`: which of these canonical e-mails (held by `auth` in invitations) belong to active users; no address leaves `property` (closing deletes the invitations to the person's e-mail) |
 | `BuildingService.building_ids()` | every building of the installation (the first-chairman command) |
 | `BuildingService.apartment_by_ref(building_id, kind, number)` / `BuildingService.apartment_ref(apartment_id)` | `ApartmentRefDTO(apartment_id, building_id, number)` or `None` |
 | `MembershipService.lock_people(building_id)` | The building's people lock (a transaction advisory lock, re-entrant). Module `auth` takes it before it locks invitation rows (create, resend, delete, accept), so every path locks in one order: this lock, an apartment, an invitation, then its tokens and other single rows |
@@ -286,7 +286,7 @@ Design: [docs/epics/E7_LOGIN.md](epics/E7_LOGIN.md). Tables: docs/SCHEMA.md sect
 | `PeopleService.has_active_owner(apartment_id)` | whether a `TENANT` invitation still applies |
 | `PeopleService.active_chairman_count(building_id)` | active users with `CHAIRMAN` (`is_active` filtered; a closed account keeps its old `building_role`) |
 | `PeopleService.connection_rows(building_id, apartment_id=None)` | `list[ConnectionRowDTO(apartment_id, number, entrance, on_paper, owners, tenants)]` of every apartment (or of one) in the order of the apartment list, with the active `OWNER` and `TENANT` memberships of active users counted, in one query (the connection overview of epic E13 R4b) |
-| `MembershipService.set_on_paper(building_id, apartment_id, on_paper)` | Sets the chairman's paper mark; returns `False` when the apartment is not in that building |
+| `BuildingService.set_on_paper(building_id, apartment_id, on_paper)` | Sets the chairman's paper mark; returns `False` when the apartment is not in that building |
 | `BuildingService.building_name(building_id)` | The association's name, or `None` (the join page and the sheets of E13 R4c) |
 
 ### 4.3 Which rows are "active"

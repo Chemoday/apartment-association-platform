@@ -60,7 +60,7 @@ from src.modules.auth.policies import (
 from src.modules.auth.schemas import AttemptKind, AuthMethod, IssuedSession
 from src.modules.auth.service import AuthService, sign_ins
 from src.modules.property.schemas import CurrentUserDTO
-from src.modules.property.service import AudienceService, MembershipService
+from src.modules.property.service import AudienceService, PeopleService
 
 logger = structlog.get_logger(__name__)
 MAX_CONCURRENT_HASHES = 2
@@ -174,7 +174,7 @@ class PasswordService:
         self.settings = settings
         self.hashing = hashing
         self.audience = AudienceService(session)
-        self.memberships = MembershipService(session)
+        self.people = PeopleService(session)
 
     def _hash(self, value: str) -> str:
         return keyed_hash(self.settings.AUTH_HASH_SECRET.get_secret_value(), value)
@@ -260,7 +260,7 @@ class PasswordService:
         self.session.add_all(reserved)
         await self.session.flush()
         if user_id is None:
-            found = await self.audience.find_active_user_by_email(email)
+            found = await self.people.find_active_user_by_email(email)
             user_id = found.user_id if found is not None else None
         # Always one lookup, so an unknown e-mail costs the same queries as a known one.
         identity = await self._identity(user_id or uuid.uuid4())
@@ -459,7 +459,7 @@ class PasswordService:
             user.id, reason="password", keep=claims.session_id if claims else None
         )
         contact = await self.audience.get_delivery_contact(user.id)
-        ref = await self.memberships.user_ref(user.id)
+        ref = await self.people.user_ref(user.id)
         if contact is None or ref is None:
             return None
         return AuthMail(

@@ -31,7 +31,7 @@ from src.modules.auth.schemas import (
     TokenPurpose,
 )
 from src.modules.property.schemas import CurrentUserDTO, Locale, ObjectRef
-from src.modules.property.service import AudienceService, BuildingService, PeopleService
+from src.modules.property.service import BuildingService, PeopleService
 
 TOKEN_BYTES = 32
 
@@ -84,7 +84,6 @@ class InvitationStore:
     def __init__(self, session: AsyncSession, settings: Settings) -> None:
         self.session = session
         self.settings = settings
-        self.audience = AudienceService(session)
         self.buildings = BuildingService(session)
         self.people = PeopleService(session)
         self.applies = _Applies(self.people, self.buildings)
@@ -278,7 +277,7 @@ class InvitationStore:
     ) -> AuthMail:
         """The invitation e-mail, in the language of the account if the e-mail has one (only the
         mailbox owner sees which), else the invitation's language, else the instance default."""
-        account = await self.audience.find_active_user_by_email(invitation.email)
+        account = await self.people.find_active_user_by_email(invitation.email)
         locale = (
             (account.locale if account else None)
             or invitation.locale

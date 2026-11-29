@@ -172,7 +172,7 @@ class AccountService:
             raise forbidden()
 
     async def _person(self, caller: CurrentUserDTO, user_id: uuid.UUID) -> UserRefDTO:
-        person = await self.memberships.user_ref(user_id)
+        person = await self.people_reads.user_ref(user_id)
         if person is None or person.building_id != caller.building_id:
             raise user_not_found()
         return person

@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Iterable
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import DomainError, not_found
@@ -277,6 +277,18 @@ class BuildingService:
             kind=apartment.kind,
             number=apartment.number,
         )
+
+    async def set_on_paper(
+        self, building_id: uuid.UUID, apartment_id: uuid.UUID, on_paper: bool
+    ) -> bool:
+        """The chairman's paper mark; False when the apartment is not in that building."""
+        result = await self.session.execute(
+            update(Apartment)
+            .where(Apartment.id == apartment_id, Apartment.building_id == building_id)
+            .values(on_paper=on_paper)
+            .execution_options(synchronize_session=False)
+        )
+        return bool(result.rowcount)
 
 
 def _apartment_summary(apartment: Apartment, residents: list[CardResident]) -> ApartmentSummary:

@@ -279,7 +279,7 @@ class InvitationService:
                 )
             )
         )
-        owners = await self.memberships.active_users_by_emails(emails)
+        owners = await self.people.active_users_by_emails(emails)
         own = [email for email, owner in owners.items() if owner == user_id]
         conditions = [AuthInvitation.accepted_user_id == user_id]
         if own:

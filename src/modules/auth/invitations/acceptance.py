@@ -26,7 +26,6 @@ from src.modules.auth.schemas import (
 from src.modules.auth.service import AuthService
 from src.modules.property.schemas import BuildingRole, CurrentUserDTO, DisplayMode, RelationType
 from src.modules.property.service import (
-    AudienceService,
     BuildingService,
     MembershipService,
     PeopleService,
@@ -42,7 +41,6 @@ class InvitationAcceptanceService:
         self.session = session
         self.settings = settings
         self.store = InvitationStore(session, settings)
-        self.audience = AudienceService(session)
         self.buildings = BuildingService(session)
         self.memberships = MembershipService(session)
         self.people = PeopleService(session)
@@ -54,7 +52,7 @@ class InvitationAcceptanceService:
         if invitation is None:
             return None
         preview = await self._preview(invitation)
-        account = await self.audience.find_active_user_by_email(invitation.email)
+        account = await self.people.find_active_user_by_email(invitation.email)
         if account is not None:
             if account.building_id != invitation.building_id:
                 return None
@@ -125,7 +123,7 @@ class InvitationAcceptanceService:
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": f"auth:register:{self.store.hash('email:' + invitation.email)}"},
         )
-        if await self.audience.find_active_user_by_email(invitation.email) is not None:
+        if await self.people.find_active_user_by_email(invitation.email) is not None:
             raise conflict(
                 "EMAIL_ALREADY_REGISTERED",
                 "An account with this e-mail exists; sign in and accept the invitation.",
@@ -178,7 +176,7 @@ class InvitationAcceptanceService:
         invitation = await self._usable_invitation(token_row, now)
         if invitation is None or invitation.building_id != caller.building_id:
             raise invalid_link()
-        account = await self.audience.find_active_user_by_email(invitation.email)
+        account = await self.people.find_active_user_by_email(invitation.email)
         if account is None or account.user_id != caller.id:
             raise invalid_link()  # another person's invitation: no hint why
         membership_id = None

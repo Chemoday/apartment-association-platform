@@ -57,7 +57,7 @@ All tables use `UUID` primary keys (`uuid4`), UTC timestamps (`TIMESTAMPTZ`), an
 | `floor` | `INTEGER` | `NULLABLE`, no default | Floor number; may be negative for another kind (an underground parking is floor -1) |
 | `riser_group` | `VARCHAR(50)` | `NULLABLE` | Plumbing riser identifier |
 | `area_m2` | `NUMERIC(8, 2)` | `NULLABLE` | Heated area in m² (prepared for Phase 2 Billing); optional for another kind |
-| `on_paper` | `BOOLEAN` | `NOT NULL, DEFAULT false` | Marked by the chairman as worked on paper (epic E13 R4b, migration 033); shown in the connection overview (docs/API.md 7) and set through `MembershipService.set_on_paper` |
+| `on_paper` | `BOOLEAN` | `NOT NULL, DEFAULT false` | Marked by the chairman as worked on paper (epic E13 R4b, migration 033); shown in the connection overview (docs/API.md 7) and set through `BuildingService.set_on_paper` |
 | `CHECK` | `ck_property_apartments_kind_fields` | | An `APARTMENT` has an entrance, a floor and an area; another kind has no entrance |
 | `UNIQUE` | `(building_id, kind, number)` | | `uq_property_apartments_building_kind_number`: the number is unique per building and kind, so "Apartment 1" and "Garage 1" both exist |
 

@@ -1,13 +1,15 @@
-"""Reads about the residents for module auth and communication (docs/ARCHITECTURE.md 4.2)."""
+"""Reads about people for module auth and communication (docs/ARCHITECTURE.md 4.2): active users,
+memberships, owners and tenants, the people of the building."""
 
 import uuid
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, select, true
+from sqlalchemy import ColumnElement, and_, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.validation import canonical_email
 from src.modules.property.models import Apartment, ApartmentMembership, User
 from src.modules.property.policies import format_author_badge, most_private_display_mode
 from src.modules.property.schemas import (
@@ -19,6 +21,7 @@ from src.modules.property.schemas import (
     PersonMembershipDTO,
     RelationType,
     ResidentDTO,
+    UserRefDTO,
     object_sort_key,
 )
 from src.modules.property.service.common import ACTIVE_MEMBERSHIP, APARTMENT_ORDER, RELATION_ORDER
@@ -32,7 +35,7 @@ _ROLE_ORDER = (
 
 
 class PeopleService:
-    """Memberships, owners and tenants, and the people of the building."""
+    """Active users, memberships, owners and tenants, and the people of the building."""
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -306,3 +309,40 @@ class PeopleService:
         if relation is not None:
             statement = statement.where(ApartmentMembership.relation_type == relation)
         return int(await self.session.scalar(statement) or 0)
+
+    async def user_ref(self, user_id: uuid.UUID) -> UserRefDTO | None:
+        """An active user, or None (closed or unknown)."""
+        return await self._active_user(User.id == user_id)
+
+    async def find_active_user_by_email(self, email: str) -> UserRefDTO | None:
+        """The active user with this canonical e-mail (module auth: sign-in links), or None."""
+        return await self._active_user(User.email == canonical_email(email))
+
+    async def active_users_by_emails(self, emails: Iterable[str]) -> dict[str, uuid.UUID]:
+        """Which of these canonical e-mails belong to active users (the addresses come from the
+        caller; none leaves this module)."""
+        wanted = {canonical_email(email) for email in emails}
+        if not wanted:
+            return {}
+        rows = await self.session.execute(
+            select(User.email, User.id).where(User.email.in_(wanted), User.is_active.is_(True))
+        )
+        return {email: user_id for email, user_id in rows.all() if email}
+
+    async def _active_user(self, *conditions: ColumnElement[bool]) -> UserRefDTO | None:
+        """The active user that matches, as a UserRefDTO (one query for every lookup of auth)."""
+        row = (
+            await self.session.execute(
+                select(User.id, User.building_id, User.building_role, User.locale).where(
+                    *conditions, User.is_active.is_(True)
+                )
+            )
+        ).first()
+        if row is None:
+            return None
+        return UserRefDTO(
+            user_id=row.id,
+            building_id=row.building_id,
+            building_role=row.building_role,
+            locale=row.locale,
+        )

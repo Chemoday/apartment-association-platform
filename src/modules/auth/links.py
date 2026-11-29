@@ -46,7 +46,7 @@ from src.modules.auth.schemas import (
     TokenPurpose,
 )
 from src.modules.auth.service import AuthService, sign_ins
-from src.modules.property.service import AudienceService
+from src.modules.property.service import AudienceService, PeopleService
 from src.plugins.registry import PluginRegistry
 
 logger = structlog.get_logger(__name__)
@@ -113,7 +113,7 @@ class LinkService:
         for subject, since, limit in limits:
             if len(await self._attempts_since(AttemptKind.MAGIC_LINK, subject, since)) >= limit:
                 return []  # silent: still 202, nothing sent
-        user = await AudienceService(self.session).find_active_user_by_email(email)
+        user = await PeopleService(self.session).find_active_user_by_email(email)
         for subject, _, _ in limits:
             self._record(AttemptKind.MAGIC_LINK, subject, user is not None, now)
         if user is None:

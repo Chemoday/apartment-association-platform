@@ -27,7 +27,7 @@ from src.modules.auth.schemas import (
     KindSummary,
 )
 from src.modules.property.schemas import BuildingRole, ConnectionRowDTO, CurrentUserDTO, ObjectKind
-from src.modules.property.service import MembershipService, PeopleService
+from src.modules.property.service import BuildingService, PeopleService
 
 
 def _now() -> datetime:
@@ -58,7 +58,7 @@ class _Activity:
 class ConnectionService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
-        self.memberships = MembershipService(session)
+        self.buildings = BuildingService(session)
         self.people = PeopleService(session)
 
     @staticmethod
@@ -104,7 +104,7 @@ class ConnectionService:
         self, caller: CurrentUserDTO, apartment_id: uuid.UUID, on_paper: bool
     ) -> ConnectionItem:
         self._chairman(caller)
-        if not await self.memberships.set_on_paper(caller.building_id, apartment_id, on_paper):
+        if not await self.buildings.set_on_paper(caller.building_id, apartment_id, on_paper):
             raise apartment_not_found()
         return (await self._items(caller.building_id, apartment_id))[0]
 

@@ -1,8 +1,8 @@
 """Changes to people for module auth (docs/ARCHITECTURE.md 4.2): users, memberships, building
-roles and closing accounts, all under the building's people lock."""
+roles and closing accounts; every change of a membership or a role takes the building's people
+lock first."""
 
 import uuid
-from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select, text, update
@@ -18,7 +18,6 @@ from src.modules.property.schemas import (
     Locale,
     ObjectKind,
     RelationType,
-    UserRefDTO,
 )
 from src.modules.property.service.common import ACTIVE_MEMBERSHIP
 
@@ -38,39 +37,10 @@ class LastChairmanError(DomainError):
 
 
 class MembershipService:
-    """Users, memberships and roles; every change takes the people lock first."""
+    """Creating users, opening and ending memberships, roles, closing accounts, the people lock."""
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
-
-    async def user_ref(self, user_id: uuid.UUID) -> UserRefDTO | None:
-        """An active user, or None (closed or unknown)."""
-        row = (
-            await self.session.execute(
-                select(User.id, User.building_id, User.building_role, User.locale).where(
-                    User.id == user_id, User.is_active.is_(True)
-                )
-            )
-        ).first()
-        if row is None:
-            return None
-        return UserRefDTO(
-            user_id=row.id,
-            building_id=row.building_id,
-            building_role=row.building_role,
-            locale=row.locale,
-        )
-
-    async def active_users_by_emails(self, emails: Iterable[str]) -> dict[str, uuid.UUID]:
-        """Which of these canonical e-mails belong to active users (the addresses come from the
-        caller; none leaves this module)."""
-        wanted = {canonical_email(email) for email in emails}
-        if not wanted:
-            return {}
-        rows = await self.session.execute(
-            select(User.email, User.id).where(User.email.in_(wanted), User.is_active.is_(True))
-        )
-        return {email: user_id for email, user_id in rows.all() if email}
 
     async def create_user(
         self,
@@ -242,18 +212,6 @@ class MembershipService:
         user.full_name = FORMER_RESIDENT_NAME
         await self.session.flush()
         return True
-
-    async def set_on_paper(
-        self, building_id: uuid.UUID, apartment_id: uuid.UUID, on_paper: bool
-    ) -> bool:
-        """The chairman's paper mark; False when the apartment is not in that building."""
-        result = await self.session.execute(
-            update(Apartment)
-            .where(Apartment.id == apartment_id, Apartment.building_id == building_id)
-            .values(on_paper=on_paper)
-            .execution_options(synchronize_session=False)
-        )
-        return bool(result.rowcount)
 
     async def _lock_person(self, user_id: uuid.UUID) -> User | None:
         """Serialise every change of people in one building, then lock the person's row.
