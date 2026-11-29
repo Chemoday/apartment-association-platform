@@ -10,7 +10,6 @@ import uuid
 from pathlib import Path
 
 import pytest
-from alembic import command
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,11 +27,10 @@ from src.core.instance import (
     run_check,
 )
 from src.core.instance import __main__ as command_line
-from src.core.migrations import alembic_config
 from src.modules.files.models import StoredFile
 from src.modules.files.schemas import FilePurpose
 from src.modules.property.models import Building
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.factories import create_building
 
 ID = "assoc-1"
@@ -312,10 +310,9 @@ async def test_the_seed_fills_the_empty_database_of_a_demo(
 
 
 async def test_the_startup_step_commits_the_marker_and_show_prints_it(
-    database_url: str, tmp_path: Path
+    migrated_database: MigratedDatabase, tmp_path: Path
 ) -> None:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+    async with migrated_database() as url:
         settings = config(demo=True, DATABASE_URL=url, FILES_DIR=str(tmp_path))
 
         first, second = await asyncio.gather(run_check(settings), run_check(settings))
@@ -364,13 +361,12 @@ def test_the_startup_step_and_its_readers_import_alone(module: str) -> None:
 
 
 async def test_the_command_of_entrypoint_sh_runs_on_every_start(
-    database_url: str, tmp_path: Path
+    migrated_database: MigratedDatabase, tmp_path: Path
 ) -> None:
     """As entrypoint.sh runs it: `python -m src.core.instance` in a fresh interpreter, on the first
     start (it writes the marker) and on every later one (it compares; run as __main__ the model
     module once defined core_instance twice there)."""
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+    async with migrated_database() as url:
         env = {
             **os.environ,
             "DATABASE_URL": url,

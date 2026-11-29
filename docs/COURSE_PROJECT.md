@@ -104,12 +104,22 @@ collector, Grafana LGTM and the on-call webhook receiver. Ports can be changed w
 ## Tests
 
 Requirements: [uv](https://docs.astral.sh/uv/) and Docker (the tests start a throwaway PostgreSQL
-container; set `TEST_DATABASE_URL` to use an existing database instead).
+container; set `TEST_DATABASE_URL` to use an existing server instead: the tests create and drop
+their own databases on it, so its user needs the right to create databases).
 
 ```bash
 uv sync
-uv run pytest        # unit + integration tests
+uv run pytest        # unit + integration tests, in parallel
+uv run pytest -n 0 tests/meters/test_api.py   # one file, in one process
 ```
+
+- **Parallel by default** (`pytest-xdist`, `-n auto` in `pyproject.toml`): half of the cores
+  (`PYTEST_XDIST_AUTO_NUM_WORKERS` or `-n <number>` sets another count). The suite migrates one
+  template database with the real migrations once per run; every worker's test database and
+  every throwaway database of the race tests (the `migrated_database` fixture) is a copy of it.
+  `-n 0` runs in one process (also the way to run tests without a database when Docker is not
+  available). Test ids must be the same in every process: no random strings in `parametrize`
+  values (`uuid4()`).
 
 - **Unit tests**: pure domain rules (`tests/*/test_policies.py`, schemas, validation, telemetry
   scrubbing).

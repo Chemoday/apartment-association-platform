@@ -4,13 +4,11 @@ import asyncio
 from dataclasses import dataclass
 
 import pytest
-from alembic import command
 from httpx import AsyncClient, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import build_engine
-from src.core.migrations import alembic_config
 from src.core.security import DEMO_USER_HEADER
 from src.modules.building_settings.service import (
     BoolSetting,
@@ -30,7 +28,7 @@ from src.modules.issues.settings import (
 from src.modules.property.models import Building, User
 from src.modules.property.schemas import BuildingRole
 from src.modules.property.service import PropertyService
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.factories import create_building, create_demo_building, create_membership, create_user
 
 API = "/api/v1/settings"
@@ -322,10 +320,11 @@ async def test_a_stored_value_out_of_bounds_shows_the_default_until_overwritten(
     assert (await changes(db_session))[-1] == (REPORTS, 30, 6), "the log keeps the real old value"
 
 
-async def test_two_chairman_changes_at_once_are_logged_in_order(database_url: str) -> None:
+async def test_two_chairman_changes_at_once_are_logged_in_order(
+    migrated_database: MigratedDatabase,
+) -> None:
     """Real concurrency on committed data: the second change waits for the first."""
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+    async with migrated_database() as url:
         engine = build_engine(url)
         try:
             async with AsyncSession(engine, expire_on_commit=False) as session:

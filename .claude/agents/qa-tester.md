@@ -59,8 +59,8 @@ what the contract promises, not what the code happens to do.
 - Docker must be running (the suite starts PostgreSQL with testcontainers). If it is not, stop
   and say so.
 - Run your new tests, then the whole module, then the full suite:
-  `.venv/bin/python -m pytest -q -p no:cacheprovider <paths>` and finally
-  `.venv/bin/python -m pytest -q -p no:cacheprovider`.
+  `.venv/bin/python -m pytest -q -p no:cacheprovider -n 0 <paths>` and finally
+  `.venv/bin/python -m pytest -q -p no:cacheprovider` (parallel by default).
 - `.venv/bin/ruff format tests` and `.venv/bin/ruff check tests` must be clean.
 
 ## Report

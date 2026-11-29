@@ -5,27 +5,26 @@ from collections.abc import AsyncIterator
 from datetime import timedelta
 
 import pytest
-from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.core.database import build_engine
 from src.core.exceptions import DomainError
-from src.core.migrations import alembic_config
 from src.modules.maintenance.models import LogEntry
 from src.modules.maintenance.schemas import DoneRequest, PeriodUnit, TaskCreate
 from src.modules.maintenance.service import MaintenanceService
 from src.modules.property.service import PropertyService
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.maintenance.conftest import MaintWorld, build_maint_world, local_today
 
 BLOCKED = 0.5
 
 
 @pytest.fixture
-async def committed(database_url: str) -> AsyncIterator[tuple[AsyncEngine, MaintWorld, object]]:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+async def committed(
+    migrated_database: MigratedDatabase,
+) -> AsyncIterator[tuple[AsyncEngine, MaintWorld, object]]:
+    async with migrated_database() as url:
         engine = build_engine(url)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             world = await build_maint_world(session)

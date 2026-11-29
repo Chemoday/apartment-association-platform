@@ -11,7 +11,6 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import pytest
-from alembic import command
 from fastapi import FastAPI
 from httpx import AsyncClient
 from sqlalchemy import func, select, update
@@ -21,7 +20,6 @@ from src.core.config import get_settings
 from src.core.database import build_engine
 from src.core.domain_events import DomainEventRecord
 from src.core.event_bus import DomainEvent, InMemoryEventBus
-from src.core.migrations import alembic_config
 from src.core.security import DEMO_USER_HEADER
 from src.modules.meters.events import ReadingPeriodOpened
 from src.modules.meters.models import MeterDevice, ReadingPeriod
@@ -35,7 +33,7 @@ from src.modules.meters.policies import (
 )
 from src.modules.meters.schemas import PeriodStatus, ReadingSource, ResourceType
 from src.modules.property.models import Apartment, ApartmentMembership, User
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.factories import (
     create_building,
     create_membership,
@@ -525,9 +523,8 @@ async def test_one_broken_building_never_stops_the_others(
     assert opened is not None
 
 
-async def test_two_openers_at_once_open_the_month_once(database_url: str) -> None:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+async def test_two_openers_at_once_open_the_month_once(migrated_database: MigratedDatabase) -> None:
+    async with migrated_database() as url:
         engine = build_engine(url)
         try:
             async with AsyncSession(engine, expire_on_commit=False) as session:

@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,19 +12,19 @@ from src.core.config import get_settings
 from src.core.database import build_engine
 from src.core.domain_events import DomainEventRecord
 from src.core.event_bus import InMemoryEventBus
-from src.core.migrations import alembic_config
 from src.modules.communication.models import Post
 from src.modules.maintenance.publisher import Publisher
 from src.modules.maintenance.schemas import NoticeDraft, PeriodUnit, TaskCreate
 from src.modules.maintenance.service import MaintenanceService
 from src.modules.property.service import PropertyService
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.maintenance.conftest import build_maint_world, local_today
 
 
-async def test_two_ticks_at_once_publish_one_topic_and_one_notice(database_url: str) -> None:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+async def test_two_ticks_at_once_publish_one_topic_and_one_notice(
+    migrated_database: MigratedDatabase,
+) -> None:
+    async with migrated_database() as url:
         engine = build_engine(url)
         try:
             due = local_today() + timedelta(days=2)

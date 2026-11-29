@@ -98,7 +98,7 @@ PostgreSQL container).
 
 ```bash
 uv sync
-uv run pytest        # unit and integration tests
+uv run pytest        # unit and integration tests, in parallel (-n 0: one process)
 uv run ruff check .
 ```
 

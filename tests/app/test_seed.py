@@ -4,7 +4,6 @@ import asyncio
 from decimal import Decimal
 
 import pytest
-from alembic import command
 from fastapi import FastAPI
 from httpx import AsyncClient
 from sqlalchemy import func, select
@@ -22,7 +21,6 @@ from src.app.seed import (
 )
 from src.core.config import Settings, get_settings
 from src.core.database import build_engine
-from src.core.migrations import alembic_config
 from src.core.security import DEMO_USER_HEADER
 from src.modules.maintenance.models import Occurrence, Task
 from src.modules.maintenance.policies import schedule_date
@@ -31,7 +29,7 @@ from src.modules.meters.models import MeterDevice, MeterReading, MeterReadingLog
 from src.modules.meters.schemas import PeriodStatus
 from src.modules.property.models import Apartment, Building, User
 from src.modules.property.schemas import BuildingRole
-from tests.db_utils import scratch_database
+from tests.db_utils import MigratedDatabase
 from tests.factories import create_building
 
 USERS = {demo.key: demo for demo in DEMO_USERS}
@@ -304,10 +302,8 @@ async def test_demo_users_are_empty_without_seed_and_hidden_without_demo_mode(
 # --- Two containers starting at once --------------------------------------------------------------
 
 
-async def test_concurrent_seeders_create_one_building(database_url: str) -> None:
-    async with scratch_database(database_url) as url:
-        await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
-
+async def test_concurrent_seeders_create_one_building(migrated_database: MigratedDatabase) -> None:
+    async with migrated_database() as url:
         results = await asyncio.gather(run_seed(url), run_seed(url))
 
         engine = build_engine(url)
