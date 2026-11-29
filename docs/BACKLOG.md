@@ -38,7 +38,7 @@ different cases exist:
   `CurrentUserDTO.building_id` is the scope of every query.
 - `core_users.building_role` is one role per user, so "chairman of building A, plain owner in
   building B" or "accountant of five buildings" cannot be expressed.
-- `PropertyService._memberships_of` returns only memberships of the user's own building, and the
+- `ProfileService.get_current_user` lists only memberships of the user's own building, and the
   forum, alerts and meters all scope by that one building.
 - There is no entity above the building: no association that owns buildings, holds the board and
   could later hold billing and governance (votes are per association, not per building).

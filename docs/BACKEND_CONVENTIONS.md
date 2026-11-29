@@ -154,8 +154,8 @@ raise DomainError(
         "average_delta": str(avg_delta),
     },
 )
-4. Cross-Module Dependency Injection Pattern (No Circular Imports)
-When CommunicationService needs author privacy masking from PropertyService, wire them via FastAPI Depends in service.py:
+4. Cross-Module Composition (No Circular Imports)
+A service that needs another module's service builds it from its own session in `__init__`; the services of a request share that session, so they share its transaction. The router dependency passes only the session and the outbox. When CommunicationService needs author privacy masking from module property:
 code
 Python
 # src/modules/communication/service.py
@@ -163,28 +163,24 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import AudienceService, AuthorBadgeService
 
 
 class CommunicationService:
 
-    def __init__(
-        self,
-        session: AsyncSession,
-        property_service: PropertyService,
-        outbox: EventOutbox,  # outbox.add(event): published after the request commits
-    ):
+    def __init__(self, session: AsyncSession, outbox: EventOutbox | None = None):
         self.session = session
-        self.property_service = property_service
-        self.outbox = outbox
+        self.badges = AuthorBadgeService(session)
+        self.audience = AudienceService(session)
+        self.outbox = outbox  # outbox.add(event): published after the request commits
 
 
 def get_communication_service(
     session: DbSession,  # from src.core.database: commits before the response is sent
-    property_service: PropertyService = Depends(get_property_service),
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> CommunicationService:
-    return CommunicationService(session, property_service, outbox)
+    return CommunicationService(session, outbox)
+Take only the services the code uses (docs/ARCHITECTURE.md section 2 lists them per module). A fake is injected only where a test needs one; none needs it for the property services, which are tested on the real database.
 5. Authentication & Demo Role Switching (src/core/security.py)
 To make both automated integration testing and UI role-switching effortless in Phase 1 while keeping the architecture production-ready:
 Support Authorization: Bearer <jwt_token> for standard login.

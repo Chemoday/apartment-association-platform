@@ -949,7 +949,7 @@ Anyone else gets `403 FORBIDDEN`, before any check of the target (`422`), so a r
 **The badge stays inside the target** (privacy, epic E14): an `author_apartment_id` of a post or a comment must be one of the author's objects inside the post's target, else `422 INVALID_AUTHOR_APARTMENT` (a comment signed `Apt. 14` under a notice for the garages would tell everyone that Apt. 14 holds a garage). This also applies to `ENTRANCE` and `APARTMENT_LIST` posts, where an object outside the target was accepted before. A thread and a board topic keep their own rules.
 
 ### Author badges
-- Authors are resolved on every read through `PropertyService.get_masked_author_badges` (one batched call per page), following the badge rules in section 0. So a later change of the privacy mode also changes the badge of old posts.
+- Authors are resolved on every read through `AuthorBadgeService.get_masked_author_badges` (one batched call per page), following the badge rules in section 0. So a later change of the privacy mode also changes the badge of old posts.
 - `author_apartment_id` (optional on posts and comments) must be one of the caller's own apartments, else `422 INVALID_AUTHOR_APARTMENT`. It only chooses which membership's privacy mode applies.
 - Payloads never contain an author's user id, email or phone, and a name only as the badge allows it. The one exception is the board's micro-forum: there `display_label` is the author's full name (see "The board's micro-forum"). `is_mine` tells the caller which posts and comments are their own. The frontend renders a badge as `"<display_label> • <role_badge>"`, e.g. `"Apt. 14 • OWNER"`.
 
