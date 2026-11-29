@@ -3,8 +3,8 @@ docs/ARCHITECTURE.md 4.10).
 
 The chairman issues one-time codes for printed sheets; a person looks one up on the public join
 page and leaves a request with their full name, phone and e-mail; the chairman confirms it (an
-ordinary OWNER invitation through the queue, InvitationService) or rejects it. The request's data
-live only until the decision; a decision record without personal data stays. Codes are kept as
+ordinary OWNER invitation through the queue, BulkInvitationService) or rejects it. The request's
+data live only until the decision; a decision record without personal data stays. Codes are kept as
 keyed hashes only. Nothing personal and no code ever reaches a log line or a span.
 """
 
@@ -22,7 +22,7 @@ from src.core.exceptions import DomainError, not_found
 from src.modules.auth.connections import ConnectionService
 from src.modules.auth.errors import apartment_not_found, forbidden, rate_limited
 from src.modules.auth.events import JoinRequestSubmitted
-from src.modules.auth.invitations import InvitationService
+from src.modules.auth.invitations import BulkInvitationService, offered_locales
 from src.modules.auth.models import AuthAttempt, AuthJoinCode, AuthJoinDecision, AuthJoinRequest
 from src.modules.auth.policies import (
     JOIN_CODE_RETENTION,
@@ -420,9 +420,11 @@ class JoinService:
 
     async def confirm(self, caller: CurrentUserDTO, request_id: uuid.UUID) -> InvitationView:
         row = await self._request_for_update(caller, request_id)
-        invitations = InvitationService(self.session, self.settings)
+        invitations = BulkInvitationService(self.session, self.settings)
         locale = (
-            row.locale if row.locale and row.locale.value in invitations.offered_locales() else None
+            row.locale
+            if row.locale and row.locale.value in offered_locales(self.settings)
+            else None
         )
         view = await invitations.invite_from_join(caller, row.email, row.apartment_id, locale)
         self._decide(row, JoinOutcome.CONFIRMED, caller.id)

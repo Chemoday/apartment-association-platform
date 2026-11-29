@@ -17,7 +17,11 @@ from src.core.security import TokenClaims, get_bearer_user
 from src.core.validation import Offset
 from src.modules.auth.accounts import AccountService
 from src.modules.auth.connections import ConnectionService
-from src.modules.auth.invitations import InvitationService
+from src.modules.auth.invitations import (
+    BulkInvitationService,
+    InvitationAcceptanceService,
+    InvitationService,
+)
 from src.modules.auth.join import JoinService
 from src.modules.auth.links import LinkService, deliver_magic_link
 from src.modules.auth.mail import AuthMail, send_auth_mails
@@ -258,6 +262,16 @@ def get_invitation_service(request: Request, session: DbSession) -> InvitationSe
     return InvitationService(session, request.app.state.settings)
 
 
+def get_bulk_invitation_service(request: Request, session: DbSession) -> BulkInvitationService:
+    return BulkInvitationService(session, request.app.state.settings)
+
+
+def get_invitation_acceptance_service(
+    request: Request, session: DbSession
+) -> InvitationAcceptanceService:
+    return InvitationAcceptanceService(session, request.app.state.settings)
+
+
 def get_account_service(
     request: Request, session: DbSession, outbox: EventOutbox = Depends(get_event_outbox)
 ) -> AccountService:
@@ -320,7 +334,7 @@ BULK_ERRORS = {
 async def preview_bulk_invitations(
     body: BulkInvitationRequest,
     user: CurrentUserDTO = Depends(get_bearer_user),
-    invitations: InvitationService = Depends(get_invitation_service),
+    invitations: BulkInvitationService = Depends(get_bulk_invitation_service),
 ) -> BulkInvitationReport:
     """The chairman: what a bulk list of owners would do, row by row; changes nothing."""
     return await invitations.bulk(user, body.text, send=False)
@@ -336,7 +350,7 @@ async def send_bulk_invitations(
     request: Request,
     session: DbSession,
     user: CurrentUserDTO = Depends(get_bearer_user),
-    invitations: InvitationService = Depends(get_invitation_service),
+    invitations: BulkInvitationService = Depends(get_bulk_invitation_service),
 ) -> BulkInvitationReport:
     """The chairman: invite the owners of a bulk list; every READY row, or none (429)."""
     report = await invitations.bulk(user, body.text, send=True)
@@ -353,7 +367,7 @@ async def resend_expired_invitations(
     request: Request,
     session: DbSession,
     user: CurrentUserDTO = Depends(get_bearer_user),
-    invitations: InvitationService = Depends(get_invitation_service),
+    invitations: BulkInvitationService = Depends(get_bulk_invitation_service),
 ) -> ResendExpiredResponse:
     """The chairman: queue the expired OWNER and STAFF invitations again, oldest first, as many
     as the building limit allows."""
@@ -382,7 +396,7 @@ async def list_invitations(
 async def accept_invitation(
     body: AcceptRequest,
     user: CurrentUserDTO = Depends(get_bearer_user),
-    invitations: InvitationService = Depends(get_invitation_service),
+    invitations: InvitationAcceptanceService = Depends(get_invitation_acceptance_service),
 ) -> AcceptResponse:
     """An existing account accepts an invitation after SIGN_IN_TO_ACCEPT."""
     return AcceptResponse(applied=await invitations.accept(user, body.token))
@@ -474,7 +488,7 @@ async def register(
     body: RegistrationRequest,
     request: Request,
     response: Response,
-    invitations: InvitationService = Depends(get_invitation_service),
+    invitations: InvitationAcceptanceService = Depends(get_invitation_acceptance_service),
 ) -> SignInResponse:
     """Complete the registration of an invited person and sign them in (sets the cookie)."""
     issued = await invitations.register(body, request.headers.get("user-agent"))

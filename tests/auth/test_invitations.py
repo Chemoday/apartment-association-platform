@@ -16,9 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings, get_settings
 from src.main import create_app
-from src.modules.auth import invitations as invitations_module
 from src.modules.auth import links as links_module
 from src.modules.auth import service as auth_service
+from src.modules.auth.invitations import store as invitations_module
 from src.modules.auth.models import AuthInvitation, AuthToken
 from src.modules.auth.policies import REFRESH_COOKIE
 from src.modules.auth.queue import drain_queue

@@ -12,7 +12,7 @@ from src.core.config import get_settings
 from src.core.messages import placeholders
 from src.core.security import create_access_token
 from src.modules.auth.bulk import parse_bulk_list
-from src.modules.auth.invitations import InvitationService
+from src.modules.auth.invitations import InvitationQueueService
 from src.modules.auth.mail import auth_catalog, invitation_target
 from src.modules.auth.schemas import BulkRowOutcome
 from src.modules.notifications.messages import default_catalog
@@ -103,7 +103,7 @@ async def test_the_send_invites_the_owner_of_a_parking_space_and_the_mail_names_
     assert response.status_code == 200, response.text
     (row,) = response.json()["rows"]
     assert (row["apartment_kind"], row["outcome"]) == ("PARKING", "INVITED")
-    claimed, _ = await InvitationService(db_session, get_settings()).claim_due(
+    claimed, _ = await InvitationQueueService(db_session, get_settings()).claim_due(
         datetime.now(UTC), 1000
     )
     (mail,) = [q.mail for q in claimed if q.mail.email == "space.owner@example.org"]

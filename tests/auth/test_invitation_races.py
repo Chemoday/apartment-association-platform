@@ -18,7 +18,12 @@ from src.core.database import build_engine, session_outbox
 from src.core.event_bus import InMemoryEventBus
 from src.core.exceptions import DomainError
 from src.modules.auth.accounts import AccountService
-from src.modules.auth.invitations import InvitationService
+from src.modules.auth.invitations import (
+    InvitationAcceptanceService,
+    InvitationQueueService,
+    InvitationService,
+)
+from src.modules.auth.invitations.store import InvitationStore
 from src.modules.auth.links import LinkService
 from src.modules.auth.models import AuthInvitation
 from src.modules.auth.schemas import (
@@ -80,7 +85,7 @@ async def invite_with_link(engine: AsyncEngine, inviter_id: uuid.UUID, body: obj
             body,  # type: ignore[arg-type]
         )
     async with unit(engine) as session:
-        claimed, _ = await InvitationService(session, get_settings()).claim_due(
+        claimed, _ = await InvitationQueueService(session, get_settings()).claim_due(
             datetime.now(UTC), 1000
         )
     mail = next(queued.mail for queued in claimed if queued.invitation_id == view.invitation_id)
@@ -199,7 +204,7 @@ async def _accept_against_closing(engine: AsyncEngine, round_: int) -> None:
     async def accept(session: AsyncSession) -> None:
         current = await ProfileService(session).get_current_user(person.id)
         if current is not None:  # closed first: nobody is left to accept
-            await InvitationService(session, get_settings()).accept(current, token)
+            await InvitationAcceptanceService(session, get_settings()).accept(current, token)
 
     async def end(session: AsyncSession) -> None:
         await accounts(session).end_membership(
@@ -295,7 +300,7 @@ async def test_closing_while_the_person_accepts(engine: AsyncEngine, slow_people
         await asyncio.sleep(0.15)  # after the closing started
         current = await ProfileService(session).get_current_user(person.id)
         if current is not None:
-            await InvitationService(session, get_settings()).accept(current, token)
+            await InvitationAcceptanceService(session, get_settings()).accept(current, token)
 
     results = await asyncio.gather(outcome(engine, close), outcome(engine, accept))
     assert set(results) <= {"ok", "INVALID_LINK"}
@@ -326,7 +331,7 @@ async def test_registering_while_the_inviter_resends(engine: AsyncEngine, slow_p
 
     async def register(session: AsyncSession) -> None:
         _slow.set(True)
-        await InvitationService(session, get_settings()).register(form, None)
+        await InvitationAcceptanceService(session, get_settings()).register(form, None)
 
     async def resend(session: AsyncSession) -> None:
         await asyncio.sleep(0.15)  # after the registration started
@@ -342,14 +347,14 @@ async def test_registering_while_the_inviter_resends(engine: AsyncEngine, slow_p
 @pytest.fixture
 def slow_link_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     """A transaction marked slow waits just before it deletes an invitation's links."""
-    original = InvitationService._drop_links
+    original = InvitationStore.drop_links
 
-    async def drop_links(self: InvitationService, invitation_id: uuid.UUID) -> None:
+    async def drop_links(self: InvitationStore, invitation_id: uuid.UUID) -> None:
         if _slow.get():
             await asyncio.sleep(0.5)
         await original(self, invitation_id)
 
-    monkeypatch.setattr(InvitationService, "_drop_links", drop_links)
+    monkeypatch.setattr(InvitationStore, "drop_links", drop_links)
 
 
 async def test_registering_while_the_link_opens_again(
@@ -378,7 +383,7 @@ async def test_registering_while_the_link_opens_again(
 
     async def register(session: AsyncSession) -> None:
         _slow.set(True)
-        await InvitationService(session, get_settings()).register(form, None)
+        await InvitationAcceptanceService(session, get_settings()).register(form, None)
 
     async def reopen(session: AsyncSession) -> None:
         await asyncio.sleep(0.15)  # while the registration holds the invitation
@@ -413,7 +418,7 @@ async def test_two_queue_runs_never_claim_the_same_e_mail(engine: AsyncEngine) -
     async def claim(session: AsyncSession, first: bool) -> None:
         if not first:
             await entered.wait()  # the other transaction holds its rows now
-        claimed, _ = await InvitationService(session, get_settings()).claim_due(
+        claimed, _ = await InvitationQueueService(session, get_settings()).claim_due(
             datetime.now(UTC), 2
         )
         claims.append({q.invitation_id for q in claimed} & ids)
