@@ -8,11 +8,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Respons
 
 from src.core.config import Settings
 from src.core.database import DbSession
-from src.core.exceptions import AUTH_ERRORS, DomainError, error_responses
+from src.core.exceptions import AUTH_ERRORS, DomainError, error_responses, not_found
 from src.core.security import get_current_user
+from src.core.validation import Offset
 from src.modules.notifications.linking import ChannelLinking, LinkingChannel
 from src.modules.notifications.schemas import (
-    FEED_OFFSET_MAX,
     FEED_PAGE_DEFAULT,
     FEED_PAGE_MAX,
     BindingView,
@@ -50,7 +50,7 @@ router = APIRouter(
 async def feed(
     unread_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=FEED_PAGE_MAX)] = FEED_PAGE_DEFAULT,
-    offset: Annotated[int, Query(ge=0, le=FEED_OFFSET_MAX)] = 0,
+    offset: Offset = 0,
     user: CurrentUserDTO = Depends(get_current_user),
     service: NotificationsService = Depends(get_notifications_service),
 ) -> list[NotificationView]:
@@ -213,7 +213,7 @@ logger = structlog.get_logger(__name__)
 
 def _not_found() -> DomainError:
     # The same body as an unknown route: without the secret nothing tells whether the bot is on.
-    return DomainError(status_code=404, error_code="NOT_FOUND", message="Not Found")
+    return not_found("NOT_FOUND", "Not Found")
 
 
 def _telegram(request: Request) -> LinkingChannel | None:

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.building_settings import BuildingSettings
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.core.files import (
     FileDTO,
     FilePurpose,
@@ -102,7 +102,7 @@ def _forbidden(message: str = "You cannot use the issue tracker.") -> DomainErro
 
 def _not_found() -> DomainError:
     # The same answer for "does not exist", "another building" and "not visible to you".
-    return DomainError(status_code=404, error_code="ISSUE_NOT_FOUND", message="Issue not found.")
+    return not_found("ISSUE_NOT_FOUND", "Issue not found.")
 
 
 def _not_editable(status: IssueStatus) -> DomainError:
@@ -151,7 +151,7 @@ def _validation_error(field: str, message: str) -> DomainError:
 
 
 def _photo_not_found() -> DomainError:
-    return DomainError(status_code=404, error_code="PHOTO_NOT_FOUND", message="Photo not found.")
+    return not_found("PHOTO_NOT_FOUND", "Photo not found.")
 
 
 def _photo_limit() -> DomainError:

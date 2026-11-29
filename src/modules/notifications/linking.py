@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.modules.notifications.messages import default_catalog
 from src.modules.notifications.models import ChannelBinding, LinkAttempt, LinkCode
 from src.modules.notifications.policies import (
@@ -64,13 +64,11 @@ def _now() -> datetime:
 
 
 def channel_not_enabled() -> DomainError:
-    return DomainError(
-        status_code=404, error_code="CHANNEL_NOT_ENABLED", message="This channel is not enabled."
-    )
+    return not_found("CHANNEL_NOT_ENABLED", "This channel is not enabled.")
 
 
 def binding_not_found() -> DomainError:
-    return DomainError(status_code=404, error_code="BINDING_NOT_FOUND", message="Not linked.")
+    return not_found("BINDING_NOT_FOUND", "Not linked.")
 
 
 def _view(binding: ChannelBinding) -> BindingView:

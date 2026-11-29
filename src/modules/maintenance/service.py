@@ -20,7 +20,7 @@ from src.core.config import get_settings
 from src.core.csv_safety import neutralize_formula
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.modules.communication.schemas import (
     CommentCreateRequest,
     PostCategory,
@@ -104,15 +104,11 @@ def _in_year(year: int) -> ColumnElement[bool]:
 
 
 def _task_not_found() -> DomainError:
-    return DomainError(
-        status_code=404, error_code="MAINTENANCE_TASK_NOT_FOUND", message="Task not found."
-    )
+    return not_found("MAINTENANCE_TASK_NOT_FOUND", "Task not found.")
 
 
 def _entry_not_found() -> DomainError:
-    return DomainError(
-        status_code=404, error_code="LOG_ENTRY_NOT_FOUND", message="Log entry not found."
-    )
+    return not_found("LOG_ENTRY_NOT_FOUND", "Log entry not found.")
 
 
 def _archived() -> DomainError:

@@ -1,6 +1,6 @@
 """Errors shared by the flows of module auth (docs/API.md section 7, "Error codes")."""
 
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.modules.auth.schemas import PasswordWeakness
 
 
@@ -23,10 +23,6 @@ def rate_limited(wait: int) -> DomainError:
 
 def forbidden() -> DomainError:
     return DomainError(status_code=403, error_code="FORBIDDEN", message="You cannot do this.")
-
-
-def not_found(error_code: str, message: str) -> DomainError:
-    return DomainError(status_code=404, error_code=error_code, message=message)
 
 
 def conflict(error_code: str, message: str) -> DomainError:

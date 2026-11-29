@@ -14,6 +14,7 @@ from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import AUTH_ERRORS, DomainError, domain_error_handler, error_responses
 from src.core.security import TokenClaims, get_bearer_user
+from src.core.validation import Offset
 from src.modules.auth.accounts import AccountService
 from src.modules.auth.connections import ConnectionService
 from src.modules.auth.invitations import InvitationService
@@ -399,7 +400,7 @@ async def connection_overview(
     session: DbSession,
     status: ConnectionStatus | None = None,
     limit: int = Query(default=50, ge=1, le=500),
-    offset: int = Query(default=0, ge=0, le=100_000),
+    offset: Offset = 0,
     user: CurrentUserDTO = Depends(get_bearer_user),
 ) -> ConnectionOverview:
     """The chairman: every apartment with its status and counts, never names or e-mails."""
@@ -861,7 +862,7 @@ async def reject_join_request(
 )
 async def list_join_decisions(
     limit: int = Query(default=50, ge=1, le=100),
-    offset: int = Query(default=0, ge=0, le=100_000),
+    offset: Offset = 0,
     join: JoinService = Depends(get_join_service),  # first: 404 in demo mode before 401
     user: CurrentUserDTO = Depends(get_bearer_user),
 ) -> list[JoinDecisionView]:

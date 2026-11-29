@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import StreamingResponse
 
-from src.core.exceptions import AUTH_ERRORS, DomainError, error_responses
+from src.core.exceptions import AUTH_ERRORS, error_responses, not_found
 from src.core.security import get_current_user, require_building_roles
 from src.modules.meters.schemas import (
     CONSUMPTION_MONTHS_DEFAULT,
@@ -246,10 +246,8 @@ async def export_csv(
     try:
         exporter = plugins.exporter("csv")
     except LookupError as error:
-        raise DomainError(
-            status_code=404,
-            error_code="EXPORTER_NOT_ENABLED",
-            message="CSV export is not enabled on this instance (ENABLED_PLUGINS).",
+        raise not_found(
+            "EXPORTER_NOT_ENABLED", "CSV export is not enabled on this instance (ENABLED_PLUGINS)."
         ) from error
     # Rows are loaded before streaming starts: the DB session is closed once the response begins.
     rows = await service.export_rows(user, period_code)

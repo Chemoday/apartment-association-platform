@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import get_settings
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.modules.meters.events import (
     MeterReadingSubmitted,
     ReadingPeriodOpened,
@@ -152,10 +152,6 @@ class _MeterHistories:
 def _now() -> datetime:
     """The current time; tests replace it (the month of a reading depends on it)."""
     return datetime.now(UTC)
-
-
-def _not_found(error_code: str, message: str) -> DomainError:
-    return DomainError(status_code=404, error_code=error_code, message=message)
 
 
 def _drops_previous(request: ReadingSubmitRequest) -> bool:
@@ -345,7 +341,7 @@ class MetersService:
             user.membership_for(meter.apartment_id) if meter and meter.apartment_id else None
         )
         if meter is None or (membership is None and user.building_role not in STAFF_VIEW_ROLES):
-            raise _not_found("METER_NOT_FOUND", "Meter not found.")
+            raise not_found("METER_NOT_FOUND", "Meter not found.")
         if membership is None and user.building_role not in OVERRIDE_ROLES:
             raise DomainError(
                 status_code=403,
@@ -371,7 +367,7 @@ class MetersService:
         is_override_role = user.building_role in OVERRIDE_ROLES
         if not meter.is_active and not (is_override_role and existing is not None):
             # A replaced meter only accepts board corrections of readings it already has.
-            raise _not_found("METER_NOT_FOUND", "Meter not found.")
+            raise not_found("METER_NOT_FOUND", "Meter not found.")
 
         # 3. Business rules. The month is decided under the locks: a second submission of this
         # meter or a status change of the requested period waits for this one.
@@ -845,7 +841,7 @@ class MetersService:
             and (user.building_role in STAFF_VIEW_ROLES or user.membership_for(apartment_id))
         )
         if apartment is None or not visible:
-            raise _not_found("APARTMENT_NOT_FOUND", "No such apartment.")
+            raise not_found("APARTMENT_NOT_FOUND", "No such apartment.")
         return apartment
 
     # --- Consumption per month (docs/API.md section 3) ------------------------------------------
@@ -1290,7 +1286,7 @@ class MetersService:
             or (row.apartment_id is not None and user.membership_for(row.apartment_id))
         )
         if not visible:
-            raise _not_found("READING_NOT_FOUND", "Reading not found.")
+            raise not_found("READING_NOT_FOUND", "Reading not found.")
 
         logs = list(
             await self.session.scalars(
@@ -1397,7 +1393,7 @@ class MetersService:
             statement = statement.execution_options(populate_existing=True)
         period = await self.session.scalar(statement)
         if period is None:
-            raise _not_found("PERIOD_NOT_FOUND", f"Reading period {period_code} not found.")
+            raise not_found("PERIOD_NOT_FOUND", f"Reading period {period_code} not found.")
         return period
 
     async def _recent_periods(

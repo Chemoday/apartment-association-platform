@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.core.files import (
     PDF_CONTENT_TYPE,
     PDF_SIGNATURE,
@@ -66,9 +66,7 @@ def _forbidden(message: str = "You cannot use the documents of the association."
 
 
 def _not_found() -> DomainError:
-    return DomainError(
-        status_code=404, error_code="DOCUMENT_NOT_FOUND", message="Document not found."
-    )
+    return not_found("DOCUMENT_NOT_FOUND", "Document not found.")
 
 
 def _invalid_title(message: str) -> DomainError:

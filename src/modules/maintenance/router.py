@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from src.core.csv_safety import csv_lines
 from src.core.exceptions import AUTH_ERRORS, error_responses
 from src.core.security import get_current_user
+from src.core.validation import Offset
 from src.modules.maintenance.schemas import (
     REPORT_CSV_COLUMNS,
     REPORT_YEAR_MAX,
@@ -42,7 +43,6 @@ router = APIRouter(
 Service = Annotated[MaintenanceService, Depends(get_maintenance_service)]
 Caller = Annotated[CurrentUserDTO, Depends(get_current_user)]
 Limit = Annotated[int, Query(ge=1, le=TASKS_PAGE_MAX)]
-Offset = Annotated[int, Query(ge=0, le=100_000)]
 
 _ONE_TASK = {404: ["MAINTENANCE_TASK_NOT_FOUND"], 422: ["VALIDATION_ERROR"]}
 

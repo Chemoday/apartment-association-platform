@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, not_found
 from src.modules.communication.events import (
     ApartmentMessagePosted,
     CommentHidden,
@@ -90,7 +90,7 @@ from src.modules.property.service import AuthorKey, PropertyService, get_propert
 
 def _post_not_found() -> DomainError:
     # The same answer for "does not exist" and "not targeted at you", so ids cannot be probed.
-    return DomainError(status_code=404, error_code="POST_NOT_FOUND", message="Post not found.")
+    return not_found("POST_NOT_FOUND", "Post not found.")
 
 
 def _invalid_target(message: str, **extra: object) -> DomainError:
@@ -120,9 +120,7 @@ def _post_hidden() -> DomainError:
 
 
 def _comment_not_found() -> DomainError:
-    return DomainError(
-        status_code=404, error_code="COMMENT_NOT_FOUND", message="Comment not found."
-    )
+    return not_found("COMMENT_NOT_FOUND", "Comment not found.")
 
 
 def _not_the_author() -> DomainError:

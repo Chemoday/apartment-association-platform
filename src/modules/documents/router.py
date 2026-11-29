@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from src.core.exceptions import AUTH_ERRORS, error_responses
 from src.core.files import streamed_file_response
 from src.core.security import get_current_user
+from src.core.validation import Offset
 from src.modules.documents.schemas import (
     DOCUMENTS_PAGE_MAX,
     TITLE_MAX,
@@ -108,7 +109,7 @@ async def list_documents(
     service: Service,
     category: DocumentCategory | None = None,
     limit: Annotated[int, Query(ge=1, le=DOCUMENTS_PAGE_MAX)] = 50,
-    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    offset: Offset = 0,
 ) -> list[DocumentView]:
     """The documents the caller sees, newest first."""
     return await service.list_documents(user, category=category, limit=limit, offset=offset)

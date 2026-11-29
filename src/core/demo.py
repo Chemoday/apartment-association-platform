@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from src.core.config import Settings, get_settings
-from src.core.exceptions import DomainError, error_responses
+from src.core.exceptions import error_responses, not_found
 from src.core.seed import DEMO_USERS
 from src.modules.property.schemas import BuildingRole, ObjectKind, RelationType
 from src.modules.property.service import PropertyService, get_property_service
@@ -47,7 +47,7 @@ async def demo_users(
     No authentication: the role switcher needs the list before anyone is "logged in".
     """
     if not settings.DEMO_MODE_ENABLED:
-        raise DomainError(status_code=404, error_code="NOT_FOUND", message="Not Found")
+        raise not_found("NOT_FOUND", "Not Found")
     return [
         DemoUserView(
             user_id=demo.user_id,
