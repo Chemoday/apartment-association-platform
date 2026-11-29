@@ -89,11 +89,11 @@ class MeterReading(Base):
     recorded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
-D. Alembic Model Registry (src/core/models_registry.py)
-To prevent empty Alembic migrations, ALL module models MUST be imported in src/core/models_registry.py, and alembic/env.py MUST import this file before referencing Base.metadata.
+D. Alembic Model Registry (src/app/models_registry.py)
+To prevent empty Alembic migrations, ALL module models MUST be imported in src/app/models_registry.py, and alembic/env.py MUST import this file before referencing Base.metadata.
 code
 Python
-# src/core/models_registry.py
+# src/app/models_registry.py
 from src.core.database import Base
 from src.modules.communication.models import Comment, EmergencyAck, Post
 from src.modules.meters.models import MeterDevice, MeterReading, MeterReadingLog, ReadingPeriod
@@ -101,10 +101,11 @@ from src.modules.property.models import Apartment, ApartmentMembership, Building
 
 __all__ = ["Base"]
 E. Composition roots
-`src/core/models_registry.py` and `src/core/seed.py` are the only places outside a module that import its models: the registry for Alembic, the seed because no module offers "create a demo building with history" as a service. Seed rows are inserted table by table, parents first (there is no ORM relationship between modules to order them), and seeding publishes no domain events.
+`src/app/models_registry.py` and `src/app/seed.py` are the only places outside a module that import its models: the registry for Alembic, the seed because no module offers "create a demo building with history" as a service. Seed rows are inserted table by table, parents first (there is no ORM relationship between modules to order them), and seeding publishes no domain events.
 3. Unified Error Handling (src/core/exceptions.py)
 NEVER raise raw fastapi.HTTPException with arbitrary strings. Always raise DomainError subclasses so the frontend receives predictable JSON payloads.
-Every endpoint documents its errors with `responses=error_responses({404: ["METER_NOT_FOUND"], 422: ["VALIDATION_ERROR"]})` (routers add 401 and 500 for all their endpoints). An endpoint with parameters must list 422, otherwise FastAPI documents its own `HTTPValidationError`, which this API never returns. After any API change run `uv run python -m src.core.openapi` and commit `docs/openapi.json`; `tests/core/test_openapi.py` enforces both.
+Every endpoint documents its errors with `responses=error_responses({404: ["METER_NOT_FOUND"], 422: ["VALIDATION_ERROR"]})` (routers add 401 and 500 for all their endpoints). An endpoint with parameters must list 422, otherwise FastAPI documents its own `HTTPValidationError`, which this API never returns. After any API change run `uv run python -m src.app.openapi` and commit `docs/openapi.json`; `tests/app/test_openapi.py` enforces both.
+A 404 is `not_found(error_code, message)` from `src/core/exceptions.py`, the same answer for "unknown" and "someone else's"; the offset of a page is `Offset` from `src/core/validation.py` (`0` to `100 000`), and each endpoint keeps its own page size (issue #203).
 code
 Python
 # src/core/exceptions.py

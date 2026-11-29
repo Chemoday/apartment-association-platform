@@ -5,23 +5,43 @@ The system is designed as a **Modular Monolith** in Python 3.12+ (FastAPI + SQLA
 
 ```text
 src/
-├── core/                      # Config, Auth/RBAC, Async EventBus, DB Session, OpenTelemetry
-├── modules/
-│   ├── property/              # [MVP] Building, Entrances, Apartments, Users, Memberships
-│   ├── meters/                # [MVP] Meters (Apt & Master), Periods, Readings, Audit Logs
-│   ├── communication/         # [MVP] Emergency Alerts, Official Notices, Micro-Forum
-│   ├── notifications/         # [Phase 2, E1] Deliveries, preferences, channel bindings
-│   ├── auth/                  # [Phase 2, E7] Sign-in, sessions, invitations, identities
-│   ├── billing/               # [Phase 2, E2] Tariffs, Parent/Child Cost Allocation, Charges
-│   └── governance/            # [Phase 2, E3] Informative polls; later voting (.asice verification)
-└── plugins/                   # Plugin names are dotted paths: "common.csv_export"
-    ├── registry.py            # Protocol definitions & dynamic plugin loader
-    ├── common/                # Generic: csv_export, email_smtp, telegram, webpush
-    └── countries/             # Country-specific adapters (ISO 3166-1 alpha-2)
-        ├── ee/                # Estonia: e_arve_xml, merit, web_eid, asice_verifier
-        ├── fi/                # Finland: finvoice
-        └── de/                # Germany: datev_export
+├── core/                      # Infrastructure: config, database, event bus and outbox, telemetry,
+│                              # migrations, errors, the installation marker, images, security
+├── modules/                   # The domain; property is the base every module may use
+│   ├── property/              # Building, apartments and other objects, users, memberships
+│   ├── auth/                  # Sign-in, sessions, invitations, join codes
+│   ├── meters/                # Meters, periods, readings, audit log
+│   ├── communication/         # Emergency alerts, notices, forum, board-apartment threads
+│   ├── notifications/         # Deliveries, preferences, channel bindings, routes per event
+│   ├── governance/            # Polls
+│   ├── issues/                # The building issue tracker
+│   ├── maintenance/           # The maintenance calendar and log
+│   ├── documents/             # The association's documents
+│   ├── chat/                  # The building chat
+│   ├── files/                 # Shared file storage (core_files), used by documents and issues
+│   └── building_settings/     # Settings per building (core_building_settings)
+├── app/                       # Assembly: demo data, the demo switcher, filling the building,
+│                              # the models registry, the OpenAPI export; imported by main.py,
+│                              # CLIs and tests only
+├── plugins/                   # Plugin names are dotted paths: "common.csv_export"
+│   ├── registry.py            # Protocol definitions & dynamic plugin loader
+│   ├── common/                # Generic: csv_export, email_smtp, telegram, webpush, fcm_push
+│   └── countries/             # Country-specific adapters (ISO 3166-1 alpha-2)
+│       └── ee/                # Estonia: the building register
+└── main.py                    # create_app: routers, the event bus, background loops
 ```
+
+**Three layers, one direction** (issue #205). `src/core` is infrastructure and imports no module,
+with one exception: `core/security.py` asks `property` for the current user and `auth` whether
+the session is active, because every router needs it (`core/events_registry.py` only loads the
+modules' event classes by name, the way plugins are loaded). `src/modules` is the domain: a module
+uses another only through its `service.py`, `schemas.py` and `events.py` (section 2), and
+`property` is the base the others build on. `src/app` assembles the modules and may use any of
+them; nothing in `core`, `modules` or `plugins` imports it. The demo data (`app/seed.py`,
+`app/seed_completion.py`) is the one place that writes the tables of other modules directly,
+because the demo needs fixed ids and dates that no service offers (issue #206); the models
+registry imports every model for Alembic, and the OpenAPI export (`python -m src.app.openapi`)
+builds the whole app. Tests over the imports keep the direction (`tests/core/test_layers.py`).
 
 ## 2. Strict Module Isolation Rules
 
@@ -270,7 +290,7 @@ Every query that resolves people filters closed accounts (`core_users.is_active`
 | `has_active_members` (E8/P2: a thread needs a reader) | yes | yes |
 | `list_apartments`, `get_building` | n/a | n/a |
 | `connection_rows` (E13 R4b, the connection overview) | yes: a membership of a closed account is not counted | yes; tested in `tests/auth/test_connections.py` |
-| demo user list (`src/core/demo.py`) | yes; apartment and relation come from the static `DEMO_USERS`, not from live memberships | n/a |
+| demo user list (`src/app/demo.py`) | yes; apartment and relation come from the static `DEMO_USERS`, not from live memberships | n/a |
 
 ### 4.4 Sessions in `get_current_user`
 - **A Bearer token with `sid`** is accepted only while that session is active and belongs to `sub` (one indexed lookup).
@@ -317,7 +337,7 @@ Every query that resolves people filters closed accounts (`core_users.is_active`
 | `AUTH_JOIN_CODE_DAYS` | `30` | How long a join code on paper is valid (E13 R4c, docs/API.md 7) |
 | `AUTH_INVITATION_QUEUE_ENABLED` | `true` | The invitation queue worker (4.9); tests drive its tick by hand |
 
-- **Where the secrets are checked:** in `create_app` / the app startup, not by a field validator. `Settings()` is built at import time, and `python -m src.core.openapi`, migrations, the seed and the CLI must keep working without a `.env`.
+- **Where the secrets are checked:** in `create_app` / the app startup, not by a field validator. `Settings()` is built at import time, and `python -m src.app.openapi`, migrations, the seed and the CLI must keep working without a `.env`.
 - **Values:** `docker-compose.yml` and the test settings get local-only values; each deployed environment gets its own in `.env` (docs/DEPLOYMENT.md). `tests/core/test_security.py` changes accordingly (A2).
 
 ### 4.8 Privacy, security and observability
@@ -368,18 +388,21 @@ section 8. API: docs/API.md section 8.
 - Who may answer for an apartment is checked from the caller's `CurrentUserDTO.memberships` at
   answer time; the snapshot fixes which units exist.
 
-## 6. Building settings (`src/core/building_settings.py`), epic E9
+## 6. Building settings (`src/modules/building_settings/`), epic E9
 
 Design: docs/epics/E9_ISSUE_TRACKER.md section 2a. Tables: docs/SCHEMA.md section 9. API:
 docs/API.md section 9.
 
-- **Why in core:** every module may need a setting of the association (the issue limits now; later
-  the tenant limit, reminder days, the chairman's info header). `property` must not learn other
-  modules' rules, so core owns the store and the API, and each module owns its declarations.
+- **Why a module of its own:** every module may need a setting of the association (the issue
+  limits now; later the tenant limit, reminder days, the chairman's info header). `property` must
+  not learn other modules' rules, so the module `building_settings` owns the store and the API,
+  and each module owns its declarations. It was `src/core/building_settings.py` until issue #205
+  (section 1); its tables keep the `core_` prefix.
 - **Declaring:** a module lists its settings in its own `settings.py` as `IntSetting(key, default,
   minimum, maximum)` or `BoolSetting(key, default)` in a tuple `SETTINGS`; the key starts with the
-  module name. Core imports these files lazily from a fixed list (`_MODULE_SETTING_MODULES`), the
-  same way as the event registry, so core never imports a module at import time. Two declarations
+  module name. The settings module imports these files lazily from a fixed list
+  (`_MODULE_SETTING_MODULES`), the same way as the event registry, because each of them imports
+  `building_settings.service` for its setting types (an import cycle otherwise). Two declarations
   of one key, or a default out of its own bounds, fail at start-up (`create_app` loads them).
 - **Reading:** `await BuildingSettings(session).get(building_id, SPEC)` returns the typed value
   (the stored one if valid, else the default). A module reads its value inside the request that
@@ -456,12 +479,13 @@ API: docs/API.md section 2 ("Monthly periods and which month a reading belongs t
 - **Time:** months are local months of `INSTANCE_TIMEZONE`; "now" comes from `service._now()`,
   which tests replace.
 
-## 10. File storage (`src/core/files.py`, `src/core/images.py`), epic E11
+## 10. File storage (`src/modules/files/`, `src/core/images.py`), epic E11
 
 Design: docs/epics/E11_FILE_STORAGE.md. Table: docs/SCHEMA.md section 12. API rules: docs/API.md
 section 12. Settings: docs/DEPLOYMENT.md "Uploaded files".
 
-- **A port in core:** `FileStore` stores, lists, serves and deletes files; its default disk is
+- **A port in the module `files`** (`src/core/files.py` until issue #205; its tables keep the
+  `core_` prefix): `FileStore` stores, lists, serves and deletes files; its default disk is
   `LocalDisk(FILES_DIR)` (`app.state.file_disk`, tests use a temporary directory). An S3 disk can
   come later as a plugin. Modules own the routes (`POST /issues/{id}/photos`, ...): there is no
   general `/files/{id}`. A module checks its own rules first (a file of something the caller may
@@ -509,7 +533,7 @@ section 12. Settings: docs/DEPLOYMENT.md "Uploaded files".
   board). When a stored file brings a building to 70% or 90% of its room for files (the quota
   minus the votes reserve) or of its room for photos, whichever is fuller, so both fire before
   uploads are refused, the store inserts a
-  `core_file_alerts` row and adds the durable event `StorageUsageHigh` (`src/core/file_events.py`)
+  `core_file_alerts` row and adds the durable event `StorageUsageHigh` (`src/modules/files/events.py`)
   to the request's outbox; `notifications` turns it into `STORAGE_ALMOST_FULL` for the chairman
   and the board. The janitor deletes the row when the usage is 10 points below the threshold,
   so a later rise is told again.
@@ -616,8 +640,8 @@ security backlog S-7.*
   between the migrations and the seed, like them before the server starts. A refusal ends the
   container, so a deploy fails its health check and rolls back. The app itself (`create_app`,
   the tests) never reads the marker.
-- **Infrastructure of `src/core`:** like `src/core/seed.py` it may read tables of other parts
-  directly; it reads only whether `core_files` has a row. The seed reads the marker and never
+- **Infrastructure of `src/core`:** it imports no module (section 1), so it asks whether
+  `core_files` has a row with a plain SQL query, not through the model of `files`. The seed reads the marker and never
   seeds a database marked as a real installation.
 - **The first start writes, later starts compare:** the marker is written once, under
   `pg_advisory_xact_lock`, in the transaction that checks it; the file `FILES_DIR/INSTANCE` is
@@ -627,18 +651,18 @@ security backlog S-7.*
   a reason code and, for a mismatch, the installation id found (only when it is a valid id), never
   other data.
 
-## 15. Filling the building (`src/core/filling/`), epic E13 tasks R3 and R3b
+## 15. Filling the building (`src/app/filling/`), epic E13 tasks R3 and R3b
 
 Design: docs/epics/E13_ROLLOUT.md section 6a. Commands: docs/API.md section 1 ("Filling the
 building of a new installation").
-- **One core for every front end:** `src/core/filling/` checks a full list of apartments and
+- **One core for every front end:** `src/app/filling/` checks a full list of apartments and
   meters (`BuildingLayout`) and writes it in one transaction. The operator commands
-  (`python -m src.core.filling building-template | import-building`) are its first front end;
+  (`python -m src.app.filling building-template | import-building`) are its first front end;
   the setup wizard (R7) adds chairman endpoints next to it later, without new rules.
-- **Through the services, not the tables:** unlike `src/core/seed.py`, it writes only through
+- **Through the services, not the tables:** unlike `src/app/seed.py`, it writes only through
   new creating methods of the services (`PropertyService` for apartments, `MeterService` for
-  meters) on one shared session, so each module keeps its own rules. It sits in `src/core`
-  because it uses both, and `meters` already depends on `property`.
+  meters) on one shared session, so each module keeps its own rules. It sits in `src/app`
+  (the assembly layer, section 1) because it uses both, and `meters` already depends on `property`.
 - **The draft** comes from the register provider (`apartment_draft`, section 13) or from a count;
   the template (CSV) is only a transport between the draft and the chairman, and the import
   parses it into the same `BuildingLayout`.

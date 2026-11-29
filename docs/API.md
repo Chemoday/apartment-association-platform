@@ -7,7 +7,7 @@ All responses include `X-Trace-Id` header populated by OpenTelemetry middleware 
 - Meter values are strings with a pattern in both directions (`"1254.100"`); numbers are rejected.
 - TypeScript types: `npx openapi-typescript docs/openapi.json -o src/api/schema.ts`.
 - Interactive docs of a running instance: `/docs` (Swagger UI) and `/openapi.json`.
-- After any API change, regenerate the file with `uv run python -m src.core.openapi`; `tests/core/test_openapi.py` fails while it is out of date.
+- After any API change, regenerate the file with `uv run python -m src.app.openapi`; `tests/app/test_openapi.py` fails while it is out of date.
 
 ## 0. Authentication & Error Format
 
@@ -281,8 +281,8 @@ nothing; it does not count against `REGISTRY_CALLS_PER_DAY`, which limits the ch
 
 ### Filling the building of a new installation (epic E13, task R3)
 Two operator commands, not endpoints (design: docs/epics/E13_ROLLOUT.md section 6a):
-`uv run python -m src.core.filling building-template ...` writes a template of apartments and
-meters, the chairman fills it in a spreadsheet, and `uv run python -m src.core.filling
+`uv run python -m src.app.filling building-template ...` writes a template of apartments and
+meters, the chairman fills it in a spreadsheet, and `uv run python -m src.app.filling
 import-building ...` lays the building out from it. The template holds no personal data.
 
 **Both refuse** (exit 1, nothing changed) when the installation marker does not say a real
@@ -1170,7 +1170,7 @@ The users of the demo role switcher. **No authentication**, because the switcher
 - The ids are fixed (the same on every instance), but clients should read them from this endpoint.
 
 ### Demo building "KÜ Sõpruse 12"
-Seeded at startup by `src/core/seed.py` when `SEED_DEMO_DATA=true` (local Docker and the public demo), and only into an **empty** database: an instance that already has another building is never touched, and a restart seeds nothing twice.
+Seeded at startup by `src/app/seed.py` when `SEED_DEMO_DATA=true` (local Docker and the public demo), and only into an **empty** database: an instance that already has another building is never touched, and a restart seeds nothing twice.
 
 **The completion of the demo building** (epic E14, task K6): on every start an existing demo building gets what was added to the demo later (the parking spaces, the garage and their people and posts below), and only what is missing: nothing is duplicated, and nothing the users changed is undone (a deleted topic stays deleted, a resolved emergency resolved, a closed poll closed, an ended membership ended). It skips a step whose demo user is inactive (a closed account) or whose e-mail another account has taken, never changes the electorate of a poll that exists, and never stops the start-up: an error is logged as `seed_demo_completion_failed` and the rest of the demo stays as it was. It never runs on a real installation.
 

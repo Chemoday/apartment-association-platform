@@ -107,7 +107,7 @@ the backend. Secrets stay in `/opt/aap/<env>/.env`.
   prod: uploads (`FILES_IN_DEMO`) and sign-in mail in demo mode (`AUTH_MAIL_IN_DEMO`) are allowed
   only for `ENVIRONMENT` local, dev or test, so in such a demo they stay off.
 - **The seed:** at startup, after the migrations and the marker check, `entrypoint.sh` runs
-  `python -m src.core.seed`. It seeds the demo building into an **empty** database once and does
+  `python -m src.app.seed`. It seeds the demo building into an **empty** database once and does
   nothing on every later start, when the database already has a building, or when the marker says
   the database belongs to a real installation. To start the demo over on dev, the dev database
   has to be emptied; prod is never reset by a deploy.
