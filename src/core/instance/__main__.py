@@ -1,8 +1,8 @@
 """The startup step of entrypoint.sh:  python -m src.core.instance [show]
 
 A module of its own, so that `python -m` never runs the model module as __main__: that would
-define core_instance a second time as soon as anything imports src.core.instance (the check
-imports src.core.files, which reaches src.core.instance through module property).
+define core_instance a second time as soon as anything imports src.core.instance (module
+property, for one, imports it).
 """
 
 import asyncio

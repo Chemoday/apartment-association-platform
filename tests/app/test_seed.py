@@ -1,4 +1,4 @@
-"""The demo building (src/core/seed.py): seeded once, complete, and usable through the API."""
+"""The demo building (src/app/seed.py): seeded once, complete, and usable through the API."""
 
 import asyncio
 from decimal import Decimal
@@ -10,11 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.config import Settings, get_settings
-from src.core.database import build_engine
-from src.core.migrations import alembic_config
-from src.core.security import DEMO_USER_HEADER
-from src.core.seed import (
+from src.app.seed import (
     DEMO_BUILDING_ID,
     DEMO_USERS,
     HISTORY_PERIODS,
@@ -24,6 +20,10 @@ from src.core.seed import (
     run_seed,
     seed_demo_data,
 )
+from src.core.config import Settings, get_settings
+from src.core.database import build_engine
+from src.core.migrations import alembic_config
+from src.core.security import DEMO_USER_HEADER
 from src.modules.maintenance.models import Occurrence, Task
 from src.modules.maintenance.policies import schedule_date
 from src.modules.maintenance.schemas import OccurrenceStatus
@@ -60,7 +60,7 @@ async def test_the_demo_building_is_seeded_exactly_once(seeded: AsyncSession) ->
     assert await count(seeded, Building) == 1
     building = await seeded.get(Building, DEMO_BUILDING_ID)
     assert building.name == "KÜ Sõpruse 12"
-    # Six apartments, two parking spaces and a garage (src/core/seed_completion.py).
+    # Six apartments, two parking spaces and a garage (src/app/seed_completion.py).
     assert await count(seeded, Apartment) == 9
     assert {a.entrance for a in await seeded.scalars(select(Apartment))} == {1, 2, None}
     assert await count(seeded, User) == len(DEMO_USERS)
@@ -221,7 +221,7 @@ async def test_the_emergency_reaches_entrance_2_only(
     apt_14 = await api_client.get(url, headers=as_demo(DemoUserKey.OWNER_14))
     apt_2 = await api_client.get(url, headers=as_demo(DemoUserKey.TENANT_2))
 
-    # The other one is for the parking spaces (src/core/seed_completion.py): P1 is Apt. 14's.
+    # The other one is for the parking spaces (src/app/seed_completion.py): P1 is Apt. 14's.
     by_scope = {e["target_scope"]: e["category"] for e in apt_14.json()}
     assert by_scope == {"ENTRANCE": "WATER_SHUTOFF", "KINDS": "GENERAL"}
     assert apt_2.json() == []

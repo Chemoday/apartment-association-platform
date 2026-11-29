@@ -189,7 +189,7 @@ class MetersService:
         self.outbox = outbox
         self.timezone = ZoneInfo(get_settings().INSTANCE_TIMEZONE)
 
-    # --- A new building (the filling core, src/core/filling, epic E13 R3) -------------------------
+    # --- A new building (the filling core, src/app/filling, epic E13 R3) -------------------------
 
     async def has_meters(self, building_id: uuid.UUID) -> bool:
         """Whether the building has any meter (the filling core fills a new one once)."""

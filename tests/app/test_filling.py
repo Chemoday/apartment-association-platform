@@ -13,15 +13,14 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.config import Settings, get_settings
-from src.core.filling.__main__ import (
+from src.app.filling.__main__ import (
     NO_REGISTER_BLOCK,
     building_template,
     configure_cli_logging,
     import_building,
 )
-from src.core.filling.compare import register_warnings
-from src.core.filling.draft import (
+from src.app.filling.compare import register_warnings
+from src.app.filling.draft import (
     DraftApartmentRow,
     DraftError,
     from_count,
@@ -30,9 +29,10 @@ from src.core.filling.draft import (
     parse_meters,
     template_rows,
 )
-from src.core.filling.layout import COLUMNS as ALL_COLUMNS
-from src.core.filling.layout import RowInput, check_layout, unguard
-from src.core.filling.template import TemplateError, TemplateRow, read_template, write_template
+from src.app.filling.layout import COLUMNS as ALL_COLUMNS
+from src.app.filling.layout import RowInput, check_layout, unguard
+from src.app.filling.template import TemplateError, TemplateRow, read_template, write_template
+from src.core.config import Settings, get_settings
 from src.core.instance import InstanceRecord
 from src.core.telemetry import configure_logging
 from src.modules.meters.models import MeterDevice
@@ -579,8 +579,8 @@ async def test_a_huge_file_is_never_read_whole(
 
 def test_main_keeps_its_logs_and_messages_off_the_template_output(capsys, monkeypatch) -> None:
     """The blocker of the first review: main() itself must route every log line to stderr."""
-    from src.core.filling import __main__ as cli
-    from src.core.filling.service import FillingRefused
+    from src.app.filling import __main__ as cli
+    from src.app.filling.service import FillingRefused
 
     async def refuse(session):
         structlog.get_logger("src.modules.property.registry").info("registry_proposal_fetched")
@@ -777,7 +777,7 @@ def test_a_column_named_like_a_missing_known_one_is_refused_not_ignored(
 
 @pytest.mark.parametrize("name", ["floor plan", "Apartment owner", "location comment", "Floors"])
 def test_an_extra_column_beside_the_real_one_is_only_ignored(name: str) -> None:
-    from src.core.filling.template import read_template_report
+    from src.app.filling.template import read_template_report
 
     read = read_template_report(
         (";".join(COLUMNS) + ";" + name + "\n1;1;;40;COLD_WATER;;;;;;x\n").encode("utf-8")

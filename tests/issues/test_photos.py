@@ -12,7 +12,7 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.files import StoredFile
+from src.modules.files.models import StoredFile
 from src.modules.issues.policies import photos_delete_at, photos_deleted_at_once
 from src.modules.issues.schemas import IssueStatus
 from tests.issues.conftest import IssueWorld

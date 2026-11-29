@@ -7,10 +7,10 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.filling.compare import register_warnings
-from src.core.filling.draft import DraftApartmentRow
-from src.core.filling.layout import RowInput, check_layout
-from src.core.filling.service import FillingTarget, lay_out
+from src.app.filling.compare import register_warnings
+from src.app.filling.draft import DraftApartmentRow
+from src.app.filling.layout import RowInput, check_layout
+from src.app.filling.service import FillingTarget, lay_out
 from src.modules.meters.models import MeterDevice
 from src.modules.property.models import Apartment
 from src.modules.property.schemas import ObjectKind, ObjectRef

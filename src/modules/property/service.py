@@ -793,7 +793,7 @@ class PropertyService:
     async def create_apartments(
         self, building_id: uuid.UUID, apartments: Iterable[NewApartment]
     ) -> dict[ObjectRef, uuid.UUID]:
-        """Apartments of a new building, checked by the filling core (src/core/filling, epic
+        """Apartments of a new building, checked by the filling core (src/app/filling, epic
         E13 R3); returns their ids by kind and number (a number repeats across kinds). The
         caller commits."""
         rows = [

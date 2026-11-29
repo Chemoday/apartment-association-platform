@@ -907,7 +907,7 @@ write_building_template() {
     [[ -e "$file" ]] && return 0
     # The template is the standard output; the command's messages (no personal data: counts,
     # parts of the building it left out, errors) are its standard error.
-    in_backend src.core.filling building-template --out - --from-register "$BUILDING_CODE" \
+    in_backend src.app.filling building-template --out - --from-register "$BUILDING_CODE" \
         > "$file.new" 2> "$file.err" || status=$?
     if [[ $status -eq 0 && -s "$file.new" ]]; then
         chmod 644 "$file.new"
@@ -978,13 +978,13 @@ finish() {
             # The register was found but the template was not written (the register was down):
             # the same command with the building it found.
             say "  2. The apartments: write the template from the register again, fill it in, then check and import it:"
-            say "     docker exec $BACKEND python -m src.core.filling building-template --out - --from-register $BUILDING_CODE > $template"
+            say "     docker exec $BACKEND python -m src.app.filling building-template --out - --from-register $BUILDING_CODE > $template"
         else
             say "  2. The apartments: write a template for <N> apartments (or --from-register <the code"
             say "     find-building gives>), fill it in, then check and import it:"
-            say "     docker exec $BACKEND python -m src.core.filling building-template --out - --apartments <N> > $template"
+            say "     docker exec $BACKEND python -m src.app.filling building-template --out - --apartments <N> > $template"
         fi
-        say "     docker exec -i $BACKEND python -m src.core.filling import-building --file - --dry-run < $template"
+        say "     docker exec -i $BACKEND python -m src.app.filling import-building --file - --dry-run < $template"
         say "     (the same without --dry-run imports it; docs/API.md section 1, \"Filling the building\")"
         [[ -n "$SMTP_HOST" ]] || say "  3. Set the e-mail (run bash $AAP_ROOT/bin/install.sh again) so residents get their invitations."
     fi

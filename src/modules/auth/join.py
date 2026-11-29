@@ -16,7 +16,6 @@ import structlog
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.building_settings import BuildingSettings
 from src.core.config import Settings
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
@@ -51,6 +50,7 @@ from src.modules.auth.schemas import (
     PrivacyNotice,
 )
 from src.modules.auth.settings import PRIVACY_NOTICE_URL
+from src.modules.building_settings.service import BuildingSettings
 from src.modules.property.schemas import (
     BOARD_ROLES,
     BuildingRole,

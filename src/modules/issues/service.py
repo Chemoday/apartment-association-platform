@@ -24,15 +24,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.building_settings import BuildingSettings
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
-from src.core.files import (
-    FileDTO,
-    FilePurpose,
+from src.modules.building_settings.service import BuildingSettings
+from src.modules.files.schemas import FileDTO, FilePurpose, PhotoVariant
+from src.modules.files.service import (
     FileStore,
-    PhotoVariant,
     declared_length,
     get_file_store_factory,
     read_body,

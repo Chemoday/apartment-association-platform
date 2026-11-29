@@ -2,7 +2,7 @@
 readings start the meters (docs/API.md section 1 "Filling the building of a new installation",
 section 2 "A meter without a start", section 3 matrix and estimate-missing).
 
-The building is laid out through the operator command itself (tests/core/test_filling.py
+The building is laid out through the operator command itself (tests/app/test_filling.py
 helpers), with the period of the meters clock open (2026-10, the clock on 15 October): the
 contract says new meters are due a reading in the month they were imported in.
 """
@@ -16,12 +16,12 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.filling.layout import COLUMNS as ALL_COLUMNS
+from src.app.filling.layout import COLUMNS as ALL_COLUMNS
 from src.modules.meters.models import MeterDevice, MeterReading, ReadingPeriod
 from src.modules.meters.schemas import PeriodStatus, ResourceType
 from src.modules.property.models import Apartment, Building, User
 from src.modules.property.schemas import BuildingRole
-from tests.core.test_filling import importing, real_installation  # noqa: F401
+from tests.app.test_filling import importing, real_installation  # noqa: F401
 from tests.factories import create_building, create_membership, create_period, create_user
 from tests.meters.test_monthly_periods import local
 

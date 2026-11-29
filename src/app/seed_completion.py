@@ -1,7 +1,7 @@
 """The completion of the demo building: what was added to the demo after it was first seeded.
 
 Epic E14, task K6 (docs/epics/E14_OBJECT_KINDS.md section 6.1, docs/API.md section 5). The demo
-seed (src/core/seed.py) runs only into an empty database, and every environment runs in demo
+seed (src/app/seed.py) runs only into an empty database, and every environment runs in demo
 mode, so the parking spaces, the garage and their people and posts come in here, on every start:
 after a fresh seed and into a demo building seeded before them.
 
@@ -28,7 +28,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.seed import (
+from src.app.seed import (
     DEMO_BUILDING_ID,
     DEMO_MOVED_IN,
     DEMO_USERS,
@@ -133,7 +133,7 @@ class _Completion:
         """Insert the row unless any unique key of it exists. True when it went in now.
 
         The row is a transient ORM object, for the names and types of its columns; the models
-        the seed writes have no relationship() (src/core/seed.py), so its attributes are columns."""
+        the seed writes have no relationship() (src/app/seed.py), so its attributes are columns."""
         values = {k: v for k, v in vars(row).items() if not k.startswith("_")}
         result = await self.session.execute(
             insert(type(row)).values(**values).on_conflict_do_nothing()

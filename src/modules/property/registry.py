@@ -186,7 +186,7 @@ class BuildingRegistryService:
             await self.session.flush()
             logger.info("registry_block_removed")
 
-    # --- The operator's building template (src/core/filling, epic E13 R3); system-level -------
+    # --- The operator's building template (src/app/filling, epic E13 R3); system-level -------
 
     def provider_for(self, country_code: str) -> BuildingRegistryProvider | None:
         return self.plugins.building_registry(country_code)

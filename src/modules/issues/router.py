@@ -6,9 +6,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
 from src.core.exceptions import AUTH_ERRORS, error_responses
-from src.core.files import PhotoVariant, file_response
 from src.core.security import get_current_user
 from src.core.validation import Offset
+from src.modules.files.schemas import PhotoVariant
+from src.modules.files.service import file_response
 from src.modules.issues.schemas import (
     ISSUES_PAGE_MAX,
     IssueCategory,

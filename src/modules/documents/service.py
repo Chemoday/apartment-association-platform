@@ -15,21 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession
 from src.core.exceptions import DomainError, not_found
-from src.core.files import (
-    PDF_CONTENT_TYPE,
-    PDF_SIGNATURE,
-    FileDTO,
-    FilePurpose,
-    FileStore,
-    FileVariant,
-    attachment_name,
-    declared_length,
-    get_file_store_factory,
-    key_reused,
-    receive_to_disk,
-    require_content_type,
-    upload_removed,
-)
 from src.core.validation import clean_required_text
 from src.modules.documents.models import Document
 from src.modules.documents.policies import (
@@ -48,6 +33,19 @@ from src.modules.documents.schemas import (
     DocumentView,
     UploadOptions,
     single_line,
+)
+from src.modules.files.schemas import FileDTO, FilePurpose, FileVariant
+from src.modules.files.service import (
+    PDF_CONTENT_TYPE,
+    PDF_SIGNATURE,
+    FileStore,
+    attachment_name,
+    declared_length,
+    get_file_store_factory,
+    key_reused,
+    receive_to_disk,
+    require_content_type,
+    upload_removed,
 )
 from src.modules.property.schemas import CurrentUserDTO
 from src.modules.property.service import PropertyService, get_property_service

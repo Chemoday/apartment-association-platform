@@ -6,7 +6,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
 from src.core.exceptions import AUTH_ERRORS, error_responses
-from src.core.files import streamed_file_response
 from src.core.security import get_current_user
 from src.core.validation import Offset
 from src.modules.documents.schemas import (
@@ -20,6 +19,7 @@ from src.modules.documents.schemas import (
     UploadOptions,
 )
 from src.modules.documents.service import DocumentsService, get_documents_service
+from src.modules.files.service import streamed_file_response
 from src.modules.property.schemas import CurrentUserDTO
 
 router = APIRouter(

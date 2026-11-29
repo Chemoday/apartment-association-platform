@@ -15,12 +15,12 @@ from fastapi import Depends
 from sqlalchemy import ColumnElement, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.building_settings import BuildingSettings
 from src.core.config import get_settings
 from src.core.csv_safety import neutralize_formula
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
+from src.modules.building_settings.service import BuildingSettings
 from src.modules.communication.schemas import (
     CommentCreateRequest,
     PostCategory,

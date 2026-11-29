@@ -291,7 +291,7 @@ async def test_a_document_whose_file_expired_disappears(
 
     from sqlalchemy import update
 
-    from src.core.files import StoredFile
+    from src.modules.files.models import StoredFile
 
     document = await uploaded(api_client, world.chairman)
     now = datetime.now(UTC)

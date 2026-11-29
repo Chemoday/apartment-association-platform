@@ -29,23 +29,16 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import structlog
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
 from sqlalchemy import (
     BigInteger,
-    CheckConstraint,
     ColumnElement,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
     String,
     cast,
     delete,
@@ -55,22 +48,29 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
 from starlette.requests import ClientDisconnect
 
 from src.core.config import NON_PRODUCTION_ENVIRONMENTS, Settings
-from src.core.database import Base, DbSession, session_outbox, varchar_enum
+from src.core.database import session_outbox
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
-from src.core.exceptions import AUTH_ERRORS, DomainError, error_responses
-from src.core.file_events import StorageUsageHigh
+from src.core.exceptions import DomainError
 from src.core.images import EncodedPhoto, reencode_photo
-from src.core.security import require_building_roles
-from src.modules.property.schemas import BOARD_ROLES, CurrentUserDTO
+from src.modules.files.events import StorageUsageHigh
+from src.modules.files.models import FileAlert, StoredFile
+from src.modules.files.schemas import (
+    PURPOSE_CLASS,
+    CategoryUsage,
+    FileDTO,
+    FilePurpose,
+    FileUsage,
+    FileVariant,
+    PhotoVariant,
+    QuotaClass,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -108,37 +108,7 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-class FilePurpose(StrEnum):
-    ISSUE_PHOTO = "issue_photo"
-    DOCUMENT = "document"
-
-
-class QuotaClass(StrEnum):
-    PHOTOS = "photos"
-    DOCUMENTS = "documents"
-
-
-PURPOSE_CLASS = {
-    FilePurpose.ISSUE_PHOTO: QuotaClass.PHOTOS,
-    FilePurpose.DOCUMENT: QuotaClass.DOCUMENTS,
-}
-
-
 _PHOTO_PURPOSES = sorted(p for p, c in PURPOSE_CLASS.items() if c == QuotaClass.PHOTOS)
-
-
-class FileVariant(StrEnum):
-    DISPLAY = "display"
-    THUMB = "thumb"
-    ORIGINAL = "original"
-
-
-class PhotoVariant(StrEnum):
-    """The variants a photo has (a subset of FileVariant)."""
-
-    DISPLAY = "display"
-    THUMB = "thumb"
-
 
 # Keyed by the variant's value, so FileVariant and PhotoVariant members both work.
 _VARIANT_FILES: dict[str, str] = {
@@ -161,95 +131,10 @@ VOTES_RESERVE_MIN = 100 * 1024 * 1024
 VOTES_RESERVE_MAX_SHARE = 0.2
 
 
-# --- Table ---------------------------------------------------------------------------------------
-
-
-class StoredFile(Base):
-    __tablename__ = "core_files"
-    __table_args__ = (
-        CheckConstraint("(deleted_at IS NULL) = (purge_after IS NULL)", name="ck_core_files_purge"),
-        CheckConstraint("size_bytes > 0", name="ck_core_files_size_positive"),
-        CheckConstraint("width > 0 AND height > 0", name="ck_core_files_dimensions_positive"),
-        Index("ix_core_files_owner", "purpose", "owner_ref"),
-        Index("ix_core_files_building", "building_id"),
-        Index("ix_core_files_creator_time", "created_by_user_id", "created_at"),
-        Index(
-            "uq_core_files_idempotency",
-            "created_by_user_id",
-            "idempotency_key",
-            unique=True,
-            postgresql_where=text("idempotency_key IS NOT NULL"),
-        ),
-        Index(
-            "ix_core_files_expiring",
-            "delete_after",
-            postgresql_where=text("deleted_at IS NULL AND delete_after IS NOT NULL"),
-        ),
-        Index(
-            "ix_core_files_purge",
-            "purge_after",
-            postgresql_where=text("purge_after IS NOT NULL"),
-        ),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    building_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("property_buildings.id", ondelete="CASCADE"), nullable=False
-    )
-    purpose: Mapped[FilePurpose] = mapped_column(
-        varchar_enum(FilePurpose, "ck_core_files_purpose"), nullable=False
-    )
-    owner_ref: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    content_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("core_users.id", ondelete="SET NULL"), nullable=True
-    )
-    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-    delete_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    purge_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
 # Usage thresholds the board is told about once (task F4), and how far below a threshold the
 # usage must fall before it can be told again.
 ALERT_THRESHOLDS = (70, 90)  # percent of the room for files (quota minus the votes reserve)
 ALERT_RESET_POINTS = 10
-
-
-class FileAlert(Base):
-    __tablename__ = "core_file_alerts"
-    __table_args__ = (
-        CheckConstraint("threshold IN (70, 90)", name="ck_core_file_alerts_threshold"),
-    )
-
-    building_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("property_buildings.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    threshold: Mapped[int] = mapped_column(Integer, primary_key=True)
-    reached_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-
-
-@dataclass(frozen=True)
-class FileDTO:
-    id: uuid.UUID
-    purpose: FilePurpose
-    owner_ref: uuid.UUID
-    content_type: str
-    width: int | None
-    height: int | None
-    size_bytes: int
-    created_at: datetime
-    uploaded_by_caller: bool  # whether the user the module asked for uploaded it
-    deleted: bool = False  # only find_repeat returns deleted files
 
 
 def _is_key_conflict(error: IntegrityError) -> bool:
@@ -1270,45 +1155,6 @@ def get_file_store_factory(request: Request) -> Callable[[AsyncSession], FileSto
         state.file_reservations,
         state.event_bus,
     )
-
-
-# --- Usage (task F4; docs/API.md section 12) ------------------------------------------------------
-
-
-class CategoryUsage(BaseModel):
-    category: str
-    used_bytes: int
-    limit_bytes: int
-
-
-class FileUsage(BaseModel):
-    quota_bytes: int
-    used_bytes: int
-    used_percent: int
-    pending_deletion_bytes: int
-    categories: list[CategoryUsage]
-
-
-usage_router = APIRouter(
-    prefix="/api/v1/files",
-    tags=["files"],
-    responses=error_responses(
-        {401: AUTH_ERRORS, 403: ["FORBIDDEN"], 500: ["INTERNAL_SERVER_ERROR"]}
-    ),
-)
-
-
-_usage_viewer = require_building_roles(*sorted(BOARD_ROLES))
-
-
-@usage_router.get("/usage", response_model=FileUsage)
-async def get_usage(
-    request: Request,
-    session: DbSession,
-    user: CurrentUserDTO = Depends(_usage_viewer),
-) -> FileUsage:
-    """How much of the association's quota its files use (the chairman and the board)."""
-    return await get_file_store_factory(request)(session).usage(user.building_id)
 
 
 # --- Settings and startup ----------------------------------------------------------------------

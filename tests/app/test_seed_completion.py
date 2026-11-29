@@ -1,4 +1,4 @@
-"""The completion of the demo building (src/core/seed_completion.py; epic E14 task K6, section
+"""The completion of the demo building (src/app/seed_completion.py; epic E14 task K6, section
 6.1 and 6.2): parking spaces and a garage with their people and posts, added on every start, only
 what is missing, and never stopping the start-up."""
 
@@ -10,11 +10,9 @@ from httpx import AsyncClient
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import src.core.models_registry  # noqa: F401 - every table in the metadata
-from src.core import seed, seed_completion
-from src.core.database import Base
-from src.core.security import DEMO_USER_HEADER
-from src.core.seed import (
+import src.app.models_registry  # noqa: F401 - every table in the metadata
+from src.app import seed, seed_completion
+from src.app.seed import (
     DEMO_USERS,
     HISTORY_PERIODS,
     DemoUserKey,
@@ -22,7 +20,7 @@ from src.core.seed import (
     demo_object_id,
     seed_demo_data,
 )
-from src.core.seed_completion import (
+from src.app.seed_completion import (
     COMMENT_KINDS_ID,
     EMERGENCY_PARKING_ID,
     G12,
@@ -35,6 +33,8 @@ from src.core.seed_completion import (
     TOPIC_KINDS_ID,
     complete_demo_building,
 )
+from src.core.database import Base
+from src.core.security import DEMO_USER_HEADER
 from src.modules.communication.models import Comment, Post
 from src.modules.governance.models import Poll, PollElector
 from src.modules.governance.schemas import PollStatus

@@ -9,7 +9,10 @@ from httpx import AsyncClient, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.building_settings import (
+from src.core.database import build_engine
+from src.core.migrations import alembic_config
+from src.core.security import DEMO_USER_HEADER
+from src.modules.building_settings.service import (
     BoolSetting,
     BuildingSettingChange,
     BuildingSettingRecord,
@@ -19,9 +22,6 @@ from src.core.building_settings import (
     SettingsUpdate,
     get_settings_registry,
 )
-from src.core.database import build_engine
-from src.core.migrations import alembic_config
-from src.core.security import DEMO_USER_HEADER
 from src.modules.issues.settings import (
     REPORTS_PER_APARTMENT_PER_DAY,
     URGENT_ENABLED,

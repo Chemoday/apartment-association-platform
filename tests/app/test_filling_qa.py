@@ -4,7 +4,7 @@ of a new installation"; docs/epics/E13_ROLLOUT.md section 6a).
 What a chairman's spreadsheet really saves (Excel, LibreOffice, Google Sheets in Estonian and
 Russian locales), the boundaries of every column, the refusals of both commands, the register
 draft, repeat runs and two imports at the same moment. Helpers and the marker fixture come from
-tests/core/test_filling.py.
+tests/app/test_filling.py.
 """
 
 import asyncio
@@ -19,23 +19,23 @@ from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.core.config import get_settings
-from src.core.database import build_engine
-from src.core.filling.__main__ import (
+from src.app.filling.__main__ import (
     NO_REGISTER_BLOCK,
     building_template,
     import_building,
     main,
 )
-from src.core.filling.layout import COLUMNS as ALL_COLUMNS
-from src.core.filling.layout import RowInput, check_layout
-from src.core.filling.service import filling_target, lay_out
-from src.core.filling.template import (
+from src.app.filling.layout import COLUMNS as ALL_COLUMNS
+from src.app.filling.layout import RowInput, check_layout
+from src.app.filling.service import filling_target, lay_out
+from src.app.filling.template import (
     MAX_FILE_BYTES,
     MAX_ROWS,
     TemplateError,
     read_template,
 )
+from src.core.config import get_settings
+from src.core.database import build_engine
 from src.core.instance import InstanceRecord
 from src.core.migrations import alembic_config
 from src.modules.meters.models import MeterDevice
@@ -45,7 +45,7 @@ from src.modules.property.registry import dump_block
 from src.plugins.countries.ee.building_registry import EEBuildingRegistry
 from src.plugins.countries.ee.facts import EEBuilding, EEBuildingFacts, EESource, EEUnit, UnitKind
 from src.plugins.registry import RegistryBuildingNotFound, RegistryUnavailable
-from tests.core.test_filling import (
+from tests.app.test_filling import (
     apartment,
     factory_of,
     importing,
@@ -213,7 +213,7 @@ def test_header_cells_may_be_quoted_padded_and_in_any_order() -> None:
     ],
 )  # fmt: skip
 def test_a_header_is_matched_by_name_without_case(header: str, ignored: list[str]) -> None:
-    from src.core.filling.template import read_template_report
+    from src.app.filling.template import read_template_report
 
     read = read_template_report((header + "\r\n1;1;;48,2;COLD_WATER;;;;;\r\n").encode("utf-8"))
 

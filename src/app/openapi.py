@@ -1,7 +1,7 @@
 """The API contract for the frontend: docs/openapi.json, generated from the FastAPI app.
 
-Regenerate after any API change:  uv run python -m src.core.openapi
-tests/core/test_openapi.py fails while the committed file is out of date.
+Regenerate after any API change:  uv run python -m src.app.openapi
+tests/app/test_openapi.py fails while the committed file is out of date.
 """
 
 import json

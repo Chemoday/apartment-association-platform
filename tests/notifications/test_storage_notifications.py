@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.file_events import StorageUsageHigh
+from src.modules.files.events import StorageUsageHigh
 from src.modules.notifications.messages import compose
 from src.modules.notifications.models import Delivery
 from src.modules.notifications.schemas import Channel, NotificationEventType

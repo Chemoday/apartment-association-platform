@@ -2,8 +2,8 @@
 
 docs/ARCHITECTURE.md section 6, docs/SCHEMA.md section 9, docs/API.md section 9.
 - A module declares its settings in its own `settings.py` (a tuple `SETTINGS` of `IntSetting` /
-  `BoolSetting`); core loads those files lazily from `_MODULE_SETTING_MODULES`, like the event
-  registry, so core never imports a module at import time.
+  `BoolSetting`); this module loads those files lazily from `_MODULE_SETTING_MODULES`, like the
+  event registry, so it never imports another module's settings at import time.
 - `BuildingSettings.get` gives a module the typed value of its building (the default while the
   chairman has not changed it). Only `PUT /api/v1/settings` writes, and every change is logged.
 """
@@ -18,14 +18,9 @@ from typing import Annotated, Any, Literal, overload
 from urllib.parse import urlsplit
 
 import structlog
-from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from sqlalchemy import (
     ColumnElement,
-    DateTime,
-    ForeignKey,
-    Index,
-    String,
     cast,
     exists,
     func,
@@ -33,16 +28,24 @@ from sqlalchemy import (
     or_,
     select,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID, insert
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
 
-from src.core.database import Base, DbSession, uuid_pk
-from src.core.exceptions import AUTH_ERRORS, DomainError, error_responses
-from src.core.security import get_current_user
+from src.core.database import DbSession
+from src.core.exceptions import DomainError
+from src.modules.building_settings.models import (
+    KEY_MAX_LENGTH,
+    BuildingSettingChange,
+    BuildingSettingRecord,
+)
 from src.modules.property.schemas import BOARD_ROLES, BuildingRole, CurrentUserDTO
 
 logger = structlog.get_logger(__name__)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
 
 _MODULE_SETTING_MODULES = (
     "src.modules.auth.settings",
@@ -51,7 +54,6 @@ _MODULE_SETTING_MODULES = (
     "src.modules.chat.settings",
 )
 
-KEY_MAX_LENGTH = 64
 MAX_VALUES_PER_REQUEST = 50
 _READERS = BOARD_ROLES
 
@@ -169,56 +171,6 @@ def get_settings_registry() -> SettingsRegistry:
         _load_module_settings(registry)
         _registry = registry
     return _registry
-
-
-# --- Tables (infrastructure owned by core, not domain models) ------------------------------------
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-class BuildingSettingRecord(Base):
-    """A setting the chairman changed; a missing row means the default."""
-
-    __tablename__ = "core_building_settings"
-
-    building_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("property_buildings.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    key: Mapped[str] = mapped_column(String(KEY_MAX_LENGTH), primary_key=True)
-    value: Mapped[Any] = mapped_column(JSONB, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("core_users.id", ondelete="SET NULL"), nullable=True
-    )
-
-
-class BuildingSettingChange(Base):
-    """One change of a setting: old and new value (None = the default), who and when."""
-
-    __tablename__ = "core_building_setting_changes"
-    __table_args__ = (
-        Index("ix_core_building_setting_changes_building_time", "building_id", "changed_at"),
-    )
-
-    id: Mapped[uuid.UUID] = uuid_pk()
-    building_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("property_buildings.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    key: Mapped[str] = mapped_column(String(KEY_MAX_LENGTH), nullable=False)
-    old_value: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
-    new_value: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
-    changed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("core_users.id", ondelete="SET NULL"), nullable=True
-    )
-    changed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
-    )
 
 
 # --- API shapes ----------------------------------------------------------------------------------
@@ -447,29 +399,3 @@ def _problem(key: str, message: str) -> dict[str, Any]:
 
 def get_building_settings(session: DbSession) -> BuildingSettings:
     return BuildingSettings(session)
-
-
-# --- HTTP ----------------------------------------------------------------------------------------
-
-router = APIRouter(
-    prefix="/api/v1/settings",
-    tags=["settings"],
-    responses=error_responses(
-        {401: AUTH_ERRORS, 403: ["FORBIDDEN"], 500: ["INTERNAL_SERVER_ERROR"]}
-    ),
-)
-
-Service = Annotated[BuildingSettings, Depends(get_building_settings)]
-Caller = Annotated[CurrentUserDTO, Depends(get_current_user)]
-
-
-@router.get("", response_model=SettingsView)
-async def read_settings(user: Caller, service: Service) -> SettingsView:
-    """Every declared setting of the caller's building (the chairman and the board)."""
-    return await service.view(user)
-
-
-@router.put("", response_model=SettingsView, responses=error_responses({422: ["VALIDATION_ERROR"]}))
-async def change_settings(body: SettingsUpdate, user: Caller, service: Service) -> SettingsView:
-    """Change or reset (null) some settings at once (the chairman); all or nothing."""
-    return await service.update(user, body)

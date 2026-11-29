@@ -14,10 +14,10 @@ from alembic import command
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.seed import seed_demo_data
 from src.core import instance
 from src.core.config import Settings
 from src.core.database import build_engine
-from src.core.files import FilePurpose, StoredFile
 from src.core.instance import (
     INSTANCE_FILE,
     InstanceRecord,
@@ -29,7 +29,8 @@ from src.core.instance import (
 )
 from src.core.instance import __main__ as command_line
 from src.core.migrations import alembic_config
-from src.core.seed import seed_demo_data
+from src.modules.files.models import StoredFile
+from src.modules.files.schemas import FilePurpose
 from src.modules.property.models import Building
 from tests.db_utils import scratch_database
 from tests.factories import create_building
@@ -366,8 +367,8 @@ async def test_the_command_of_entrypoint_sh_runs_on_every_start(
     database_url: str, tmp_path: Path
 ) -> None:
     """As entrypoint.sh runs it: `python -m src.core.instance` in a fresh interpreter, on the first
-    start (it writes the marker) and on every later one (it compares and imports src.core.files;
-    run as __main__ the model module once defined core_instance twice there)."""
+    start (it writes the marker) and on every later one (it compares; run as __main__ the model
+    module once defined core_instance twice there)."""
     async with scratch_database(database_url) as url:
         await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
         env = {

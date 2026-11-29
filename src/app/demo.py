@@ -9,9 +9,9 @@ import uuid
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from src.app.seed import DEMO_USERS
 from src.core.config import Settings, get_settings
 from src.core.exceptions import error_responses, not_found
-from src.core.seed import DEMO_USERS
 from src.modules.property.schemas import BuildingRole, ObjectKind, RelationType
 from src.modules.property.service import PropertyService, get_property_service
 
