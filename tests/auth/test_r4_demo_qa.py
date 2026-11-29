@@ -112,7 +112,7 @@ JOIN_ROUTES = [
     ("post", "/join/lookup", {"join_code": ""}),
     ("post", "/join", {"join_code": "K7QF-M3TX-9R"}),
     ("get", "/join-requests", None),
-    ("post", f"/join-requests/{uuid.uuid4()}/confirm", None),
+    ("post", "/join-requests/00000000-0000-4000-8000-000000000001/confirm", None),
     ("post", "/join-requests/not-a-uuid/reject", None),
     ("get", "/join-decisions?limit=0", None),
 ]
