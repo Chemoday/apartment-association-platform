@@ -76,10 +76,25 @@ def test_no_module_imports_the_models_of_another_module() -> None:
 
 
 # What a module offers the others (docs/ARCHITECTURE.md section 2). A service that grew into a
-# package offers only what its `__init__.py` lists in `__all__`; its files stay private. A name
-# with a leading underscore is never offered. Not covered: reaching a private part through an
-# attribute (`import src.modules.x.service` and then `service.common`).
+# package offers only what its `__init__.py` lists in `__all__`; its files stay private. A plain
+# file offers what it defines. A name with a leading underscore is never offered. Not covered:
+# reaching a private part through an attribute (`import src.modules.x.service`, then `.common`).
 PUBLIC_FILES = ("service", "schemas", "events")
+
+
+def _defined(path: Path) -> set[str]:
+    """The names a file defines at its top level (not the ones it imports)."""
+    names: set[str] = set()
+    for node in _parsed(path).body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, ast.TypeAlias):
+            names.add(node.name.id)
+    return names
 
 
 def _offered(module: str, public: str, name: str) -> bool:
@@ -87,7 +102,8 @@ def _offered(module: str, public: str, name: str) -> bool:
         return False
     package = SRC / "modules" / module / public / "__init__.py"
     if not package.is_file():
-        return True
+        # A plain file offers what it defines, not what it imports from elsewhere.
+        return name in _defined(SRC / "modules" / module / f"{public}.py")
     for node in _parsed(package).body:
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets

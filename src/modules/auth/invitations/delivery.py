@@ -42,7 +42,6 @@ class InvitationQueueService:
 
     def __init__(self, session: AsyncSession, settings: Settings) -> None:
         self.session = session
-        self.settings = settings
         self.store = InvitationStore(session, settings)
 
     async def claim_due(self, now: datetime, limit: int) -> tuple[list[QueuedMail], int]:

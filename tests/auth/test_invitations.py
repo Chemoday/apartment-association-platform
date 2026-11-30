@@ -18,6 +18,7 @@ from src.core.config import Settings, get_settings
 from src.main import create_app
 from src.modules.auth import links as links_module
 from src.modules.auth import service as auth_service
+from src.modules.auth.invitations import delete_old_invitations
 from src.modules.auth.invitations import store as invitations_module
 from src.modules.auth.models import AuthInvitation, AuthToken
 from src.modules.auth.policies import REFRESH_COOKIE
@@ -955,7 +956,7 @@ async def test_old_invitations_are_deleted(
     assert unchanged.json() == {"applied": False}
 
     async def remaining(now: datetime) -> set[str]:
-        await invitations_module.delete_old_invitations(db_session, now)
+        await delete_old_invitations(db_session, now)
         return {str(i) for i in await db_session.scalars(select(AuthInvitation.id))}
 
     # Kept while they explain something: the STAFF role, the active membership of apartment 21.
