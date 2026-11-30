@@ -233,6 +233,53 @@ mounted at `/data/files` in the backend (`FILES_DIR`). Settings, all in the envi
 The files are not in any backup yet (docs/BACKLOG.md B-3): that must change before a real
 association stores files.
 
+## AI providers (epic E15)
+
+The translation of user content (docs/API.md section 15) and later capabilities of the AI layer
+(docs/ARCHITECTURE.md sections 16-18) need an AI provider. Without one the features stay off and
+the client hides them; no key is needed for anything else. The operator (the association itself,
+or whoever hosts it) brings the provider account and pays for it.
+
+- **Enable** one provider plugin in `ENABLED_PLUGINS` (one at a time; two fail at start-up):
+  - `common.ai_google`, one of three ways (anything else stops the start):
+    1. the Gemini API with a key from Google AI Studio: `AI_GOOGLE_API_KEY` alone (secret, in
+       `.env`);
+    2. Vertex AI with an API key bound to a service account (Vertex AI express mode, a key that
+       starts with `AQ.`): `AI_GOOGLE_API_KEY`, `AI_GOOGLE_VERTEX_PROJECT` (the key's project id)
+       and `AI_GOOGLE_VERTEX_LOCATION`;
+    3. Vertex AI with a service account's own key: `AI_GOOGLE_VERTEX_PROJECT`,
+       `AI_GOOGLE_VERTEX_LOCATION` and `AI_GOOGLE_VERTEX_CREDENTIALS_B64` (secret: the JSON key,
+       base64-encoded, so the read-only container needs no mounted file).
+  - **The location** is `global` or a region such as `europe-west4`. Measured on 2026-11-30 with
+    an express mode key: `gemini-3.1-flash-lite` and `gemini-3.5-flash-lite` answered only on
+    `global` (every EU region answered `404`), and the 2.x models were no longer offered. On
+    `global` Google picks where a request is processed, so a pinned EU region needs a model the
+    region offers; check the region's model list before choosing it.
+  - `common.ai_gateway` (task T3): `AI_GATEWAY_URL` and `AI_GATEWAY_TOKEN` (secret), for a gateway
+    that holds the key for several installations on one server.
+- **Then the chairman** turns on `translation.enabled` in the app (docs/API.md section 9).
+- **Limit the account, not only the app.** Use a provider project for this alone, with paid terms
+  (no training on the data) and a budget alert. A budget does not stop spending, so also lower the
+  project's requests-per-minute quota for the model: that is the hard ceiling. Restrict an AI
+  Studio key to the server's IP address and to the one API, and an express mode key to the
+  Vertex AI API. With Vertex AI, give the service
+  account only the role to call models.
+- **The app's own limits** (defaults in `src/core/config.py`): `AI_TRANSLATION_ENABLED` (`true`,
+  the server's switch), `AI_TRANSLATION_MODEL` (`gemini-3.5-flash-lite`),
+  `AI_TRANSLATION_MAX_CHARS` (12 000 per request), `AI_TRANSLATION_USER_CALLS_PER_HOUR` (30),
+  `AI_TRANSLATION_USER_CHARS_PER_DAY` (20 000), `AI_TRANSLATION_CHARS_PER_MONTH` (300 000, about
+  a few tens of cents at Flash-Lite prices), `AI_TRANSLATION_CACHE_DAYS` (30),
+  `AI_MAX_CONCURRENT_CALLS` (4), `AI_TIMEOUT_SECONDS` (20).
+  `deploy/docker-compose.deploy.yml` passes the provider settings, `AI_TRANSLATION_ENABLED`,
+  `AI_TRANSLATION_MODEL` and `AI_TRANSLATION_CHARS_PER_MONTH` from the environment's files; the
+  other limits keep their defaults.
+- **Rotating a key:** put the new one into `.env`, run `install/update.sh` (or the deploy) to
+  restart, then delete the old key at the provider.
+- **Privacy:** the association is the controller and the provider a processor; the chairman's
+  settings screen says that texts are sent to the provider. Only the translatable fields are
+  sent, with e-mail addresses, phone numbers, IBANs and links masked; never names, apartments or
+  user ids. Neither texts nor answers are logged.
+
 ## Rollback
 
 - **Automatic.** `deploy.sh` starts the new release with `docker compose up --wait`. The backend
