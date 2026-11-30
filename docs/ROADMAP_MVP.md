@@ -89,6 +89,6 @@ issue with the `epic` label. Background: [docs/cli_planning/2026-10-31-post-cour
   generates PDF ballots per choice (`POOLT` / `VASTU`), stores SHA-256 digests and verifies
   uploaded `.asice` containers. See [E3_GOVERNANCE_VOTING.md](epics/E3_GOVERNANCE_VOTING.md).
 - Smart-ID / Web eID authentication plugin.
-- **E6 AI OCR** meter reading from smartphone photos.
+- **E6 AI OCR** meter reading from smartphone photos: proposed in [E6_METER_PHOTO_READING.md](epics/E6_METER_PHOTO_READING.md), on the AI layer of E15.
 - Automated Managed Cloud provisioning plane (Caddy + Docker API).
 - Associations with several buildings and management companies serving many associations: see docs/BACKLOG.md (B-1).

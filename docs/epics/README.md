@@ -12,7 +12,7 @@ one pull request, with the contract and the code of each task in their own commi
 | E3 Governance and voting | 2-3 | [E3_GOVERNANCE_VOTING.md](E3_GOVERNANCE_VOTING.md) | part A done (V1 polls, V2 results, V3 notifications); part B (official decisions) after its planning session |
 | E4 IoT readings API | 2 | in docs/ROADMAP_MVP.md | idea |
 | E5 Bulk import of apartments and owners | 2 | in docs/ROADMAP_MVP.md | covered by E13 R3 and R4a-R4c |
-| E6 AI OCR of meter photos | 3 | in docs/ROADMAP_MVP.md | idea; will be a capability of the AI layer of E15 |
+| E6 Meter readings from a photo | 2-3 | [E6_METER_PHOTO_READING.md](E6_METER_PHOTO_READING.md) | proposed (2026-11-30): the second capability of the AI layer of E15; owner decisions D1-D12 and an evaluation on real photos before the endpoints |
 | E7 Login | 2 | [E7_LOGIN.md](E7_LOGIN.md) | done (A1-A5): sessions, e-mail link, invitations, password |
 | E8 Apartment profiles | 2 | [E8_APARTMENT_PROFILES.md](E8_APARTMENT_PROFILES.md) | done: P1 apartment cards, P2 board-apartment threads, P3 their notifications, P4 board micro-forum; frontend in the frontend backlog |
 | E9 Building issue tracker | 2 | [E9_ISSUE_TRACKER.md](E9_ISSUE_TRACKER.md) | done: I0 building settings, I1 the tracker, I2 the board's work, I3 notifications; photos (I4) after shared file storage |
@@ -21,7 +21,7 @@ one pull request, with the contract and the code of each task in their own commi
 | E12 External building data providers | 2-3 | [E12_EXTERNAL_BUILDING_DATA.md](E12_EXTERNAL_BUILDING_DATA.md) | designed (2026-11-14), X0 docs; an open umbrella: core phases X1-X5 once for every country, countries added over time (EE first); country pages in [docs/external_providers/](../external_providers/README.md) |
 | E13 Rollout of a new association | 2 | [E13_ROLLOUT.md](E13_ROLLOUT.md) | designed (2026-11-18), R0 docs; the simplest install on the association's own VPS, R1-R6 before the pilot (R4c may follow it), the setup wizard is R7; filling the building (R3) and connecting the residents (R4a-R4c) designed 2026-11-21 |
 | E14 Objects of several kinds | 2 | [E14_OBJECT_KINDS.md](E14_OBJECT_KINDS.md) | designed and reviewed by three CTO reviews (2026-11-25), K0 docs; parking spaces and garages as objects of their own, members reached by kind; five PRs: K1a refactoring; K1+K4 model; K2+K2b targets; K3+K5 forum and views; K6 demo |
-| E15 AI layer and translation of user content | 2 | [E15_AI_TRANSLATION.md](E15_AI_TRANSLATION.md) | designed (2026-11-30), T0 docs; the AI layer (module `ai`, provider plugins) and the translation of posts, comments, issue reports and polls on a click (T1-T2); the gateway provider (T3) and the chat (T4) later |
+| E15 AI layer and translation of user content | 2 | [E15_AI_TRANSLATION.md](E15_AI_TRANSLATION.md) | PR 1 done (#217, 2026-11-30): the AI layer (module `ai`, `common.ai_google`) and the translation of posts, comments, issue reports and polls on a click, on dev; the gateway provider (T3) and the chat (T4) later |
 
 Background for these choices: [docs/cli_planning/2026-10-31-post-course-epics.md](../cli_planning/2026-10-31-post-course-epics.md)
 and [docs/cli_planning/2026-11-01-login-and-profiles.md](../cli_planning/2026-11-01-login-and-profiles.md) (E7, E8, N8),
@@ -31,4 +31,5 @@ and [docs/cli_planning/2026-11-01-login-and-profiles.md](../cli_planning/2026-11
 [docs/cli_planning/2026-11-14-external-building-data.md](../cli_planning/2026-11-14-external-building-data.md) (E12),
 [docs/cli_planning/2026-11-18-rollout.md](../cli_planning/2026-11-18-rollout.md) (E13),
 [docs/cli_planning/2026-11-25-object-kinds.md](../cli_planning/2026-11-25-object-kinds.md) (E14),
-[docs/cli_planning/2026-11-30-ai-translation.md](../cli_planning/2026-11-30-ai-translation.md) (E15).
+[docs/cli_planning/2026-11-30-ai-translation.md](../cli_planning/2026-11-30-ai-translation.md) (E15),
+[docs/cli_planning/2026-11-30-meter-photo-reading.md](../cli_planning/2026-11-30-meter-photo-reading.md) (E6).
