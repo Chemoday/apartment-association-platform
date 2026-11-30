@@ -9,12 +9,26 @@ import { objectShortName } from '@/utils/objectName.js'
 import CommentList from '@/views/forum/components/CommentList.vue'
 import CommentComposer from '@/views/forum/components/CommentComposer.vue'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
+import TranslateButton from '@/components/domain/TranslateButton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
+import { useEntityTranslation } from '@/composables/useTranslation.js'
 
 const route = useRoute()
 const session = useSessionStore()
 
 const post = ref(null)
+const postTranslation = useEntityTranslation({
+  entityType: 'POST',
+  entityId: () => post.value?.id,
+  editedAt: () => post.value?.edited_at,
+  isMine: () => Boolean(post.value?.is_mine),
+})
+const displayPostTitle = computed(
+  () => postTranslation.translatedFields.value?.title ?? post.value?.title ?? '',
+)
+const displayPostBody = computed(
+  () => postTranslation.translatedFields.value?.body ?? post.value?.body ?? '',
+)
 const loading = ref(false)
 const error = ref(null)
 const apartmentsMap = ref({})
@@ -203,12 +217,15 @@ watch(
         </div>
 
         <h1 class="font-headline-md text-xl sm:text-2xl font-bold text-on-surface">
-          {{ post.title }}
+          {{ displayPostTitle }}
         </h1>
 
-        <p class="text-sm sm:text-base text-on-surface leading-relaxed whitespace-pre-line">
-          {{ post.body ?? '' }}
-        </p>
+        <div class="space-y-3">
+          <p class="text-sm sm:text-base text-on-surface leading-relaxed whitespace-pre-line">
+            {{ displayPostBody }}
+          </p>
+          <TranslateButton :controller="postTranslation" />
+        </div>
 
         <div class="pt-4 border-t border-surface-container flex flex-wrap items-center justify-between gap-2">
           <AuthorBadge

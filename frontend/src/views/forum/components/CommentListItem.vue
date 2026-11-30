@@ -3,6 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
+import TranslateButton from '@/components/domain/TranslateButton.vue'
+import { useEntityTranslation } from '@/composables/useTranslation.js'
 import { formatDateTime } from '@/utils/dates.js'
 import {
   COMMENT_BODY_MAX_LENGTH,
@@ -85,6 +87,16 @@ const avatarInitial = computed(() => {
 const isBoardComment = computed(() => props.comment.author_badge?.role_badge === 'BOARD')
 const hidden = computed(() => isCommentHidden(props.comment))
 const redacted = computed(() => isCommentRedacted(props.comment))
+const commentTranslation = useEntityTranslation({
+  entityType: 'COMMENT',
+  entityId: () => props.comment?.id,
+  editedAt: () => props.comment?.edited_at,
+  isMine: () => Boolean(props.comment?.is_mine),
+  disabled: () => redacted.value || hidden.value || props.editing,
+})
+const displayBody = computed(
+  () => commentTranslation.translatedFields.value?.body ?? props.comment?.body ?? '',
+)
 const canModerateThisComment = computed(
   () => canModerateForum.value && isCommentHideableOnPost(props.postType),
 )
@@ -314,8 +326,11 @@ function handleSaveEdit() {
       </p>
     </div>
 
-    <p v-else class="text-sm text-on-surface leading-relaxed whitespace-pre-line pl-8">
-      {{ comment.body ?? '' }}
-    </p>
+    <div v-else class="pl-8 space-y-1.5">
+      <p class="text-sm text-on-surface leading-relaxed whitespace-pre-line">
+        {{ displayBody }}
+      </p>
+      <TranslateButton :controller="commentTranslation" variant="compact" />
+    </div>
   </div>
 </template>

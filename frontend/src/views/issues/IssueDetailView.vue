@@ -16,14 +16,28 @@ import {
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import IssuePhotos from '@/components/domain/IssuePhotos.vue'
+import TranslateButton from '@/components/domain/TranslateButton.vue'
 import IssueFormModal from './components/IssueFormModal.vue'
 import IssueBoardActions from './components/IssueBoardActions.vue'
+import { useEntityTranslation } from '@/composables/useTranslation.js'
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 
 const issue = ref(null)
+const issueTranslation = useEntityTranslation({
+  entityType: 'ISSUE',
+  entityId: () => issue.value?.id,
+  editedAt: () => issue.value?.updated_at,
+  isMine: () => Boolean(issue.value?.i_reported),
+})
+const displayIssueTitle = computed(
+  () => issueTranslation.translatedFields.value?.title ?? issue.value?.title ?? '',
+)
+const displayIssueDescription = computed(
+  () => issueTranslation.translatedFields.value?.description ?? issue.value?.description ?? '',
+)
 const isLoading = ref(true)
 const notFound = ref(false)
 const loadError = ref(null)
@@ -428,7 +442,7 @@ onMounted(() => {
               data-testid="issue-detail-title"
               class="font-headline-md text-xl sm:text-2xl font-bold text-on-surface"
             >
-              {{ issue.title }}
+              {{ displayIssueTitle }}
             </h1>
 
             <div
@@ -583,14 +597,15 @@ onMounted(() => {
 
         <!-- Description -->
         <div
-          class="rounded-xl border border-surface-container bg-surface-container-low/60 p-4 text-sm text-on-surface whitespace-pre-line"
+          class="rounded-xl border border-surface-container bg-surface-container-low/60 p-4 text-sm text-on-surface whitespace-pre-line space-y-3"
         >
-          <p v-if="issue.description" data-testid="issue-detail-description">
-            {{ issue.description }}
+          <p v-if="displayIssueDescription" data-testid="issue-detail-description">
+            {{ displayIssueDescription }}
           </p>
           <p v-else class="italic text-on-surface-variant">
             {{ session.t('issues.detail.noDescription') }}
           </p>
+          <TranslateButton :controller="issueTranslation" />
         </div>
 
         <!-- Follow ("+1 / I see it too") & Followers bar -->

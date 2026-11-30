@@ -38,7 +38,7 @@ test('groupSettingsByPrefix groups settings by prefix and preserves alphabetical
   const groups = groupSettingsByPrefix(raw)
   assert.deepEqual(
     groups.map((g) => g.prefix),
-    ['chat', 'general', 'issues', 'maintenance'],
+    ['chat', 'general', 'issues', 'maintenance', 'translation'],
   )
   assert.deepEqual(
     groups.find((g) => g.prefix === 'chat')?.settings.map((s) => s.key),

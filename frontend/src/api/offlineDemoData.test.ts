@@ -480,7 +480,7 @@ test('offlineDemoData supports GET and PUT /settings with role checks and all-or
     method: 'GET',
     actingUserId: '018f0000-0000-7000-8000-000000000105', // BOARD
   })
-  assert.equal(boardGet.settings.length, 5)
+  assert.equal(boardGet.settings.length, 6)
   assert.deepEqual(
     boardGet.settings.map((s: any) => s.key),
     [
@@ -489,6 +489,7 @@ test('offlineDemoData supports GET and PUT /settings with role checks and all-or
       'issues.urgent_enabled',
       'issues.urgent_per_apartment_per_day',
       'maintenance.overdue_reminder_days',
+      'translation.enabled',
     ],
   )
   assert.equal(boardGet.settings.find((s: any) => s.key === 'chat.enabled').value, false)

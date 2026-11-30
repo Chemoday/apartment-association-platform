@@ -26,6 +26,7 @@ import {
   IconHomeCog,
   IconInbox,
   IconInfoCircle,
+  IconLanguage,
   IconLayoutDashboard,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
@@ -114,6 +115,7 @@ export const APP_ICON_MAP: Record<string, Component> = {
   trash: IconTrash,
   search: IconSearch,
   send: IconSend,
+  translate: IconLanguage,
 }
 </script>
 

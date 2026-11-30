@@ -55,6 +55,16 @@ export const DEFAULT_ASSOCIATION_SETTINGS: SettingView[] = [
     is_default: true,
     updated_at: null,
   },
+  {
+    key: 'translation.enabled',
+    type: 'BOOLEAN',
+    value: false,
+    default: false,
+    minimum: null,
+    maximum: null,
+    is_default: true,
+    updated_at: null,
+  },
 ]
 
 export function compareSettingKeys(a: { key: string }, b: { key: string }): number {

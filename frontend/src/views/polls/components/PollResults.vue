@@ -14,6 +14,10 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  translationMaps: {
+    type: Object,
+    default: null,
+  },
 })
 
 const session = useSessionStore()
@@ -272,7 +276,7 @@ onMounted(() => {
         >
           <div class="flex flex-wrap items-start justify-between gap-2 border-b border-surface-container pb-3">
             <h3 class="text-sm font-semibold text-on-surface">
-              {{ q.index }}. {{ q.text }}
+              {{ q.index }}. {{ props.translationMaps?.questionTextById?.get(q.question_id) ?? q.text }}
             </h3>
             <span class="rounded-md bg-surface-container-low px-2.5 py-0.5 font-mono text-xs font-medium text-on-surface-variant">
               {{ session.t('polls.results.questionAnsweredCount', { count: q.answered }) }}
@@ -289,7 +293,7 @@ onMounted(() => {
             >
               <div class="flex items-baseline justify-between gap-3 text-sm">
                 <span class="font-medium text-on-surface">
-                  {{ opt.label }}
+                  {{ props.translationMaps?.optionValueById?.get(opt.option_id) ?? opt.label }}
                 </span>
                 <span class="shrink-0 font-mono text-xs font-semibold text-on-surface-variant">
                   {{ opt.count }} ({{ opt.pct }}%)

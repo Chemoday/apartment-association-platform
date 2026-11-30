@@ -40,7 +40,9 @@ import BaseCard from '@/components/base/BaseCard.vue'
 import BaseChip from '@/components/base/BaseChip.vue'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import PostOriginBadge from '@/components/domain/PostOriginBadge.vue'
+import TranslateButton from '@/components/domain/TranslateButton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
+import { useEntityTranslation } from '@/composables/useTranslation.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -58,6 +60,25 @@ const searchQuery = ref('')
 const composerOpen = ref(false)
 
 const selectedPostDetail = ref(null)
+const selectedPostTranslation = useEntityTranslation({
+  entityType: 'POST',
+  entityId: () => selectedPostDetail.value?.id,
+  editedAt: () => selectedPostDetail.value?.edited_at,
+  isMine: () => Boolean(selectedPostDetail.value?.is_mine),
+  disabled: () => Boolean(selectedPostDetail.value?.hidden_at),
+})
+const displaySelectedPostTitle = computed(
+  () =>
+    selectedPostTranslation.translatedFields.value?.title ??
+    selectedPostDetail.value?.title ??
+    '',
+)
+const displaySelectedPostBody = computed(
+  () =>
+    selectedPostTranslation.translatedFields.value?.body ??
+    selectedPostDetail.value?.body ??
+    '',
+)
 const confirmingDeletePostId = ref(null)
 const deletingPostId = ref(null)
 const deletePostError = ref('')
@@ -1063,7 +1084,7 @@ watch(
 
               <div>
                 <h2 class="text-lg sm:text-xl font-bold text-on-surface leading-snug mb-3">
-                  {{ selectedPostDetail.title }}
+                  {{ displaySelectedPostTitle }}
                 </h2>
 
                 <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-surface-container-high">
@@ -1091,12 +1112,15 @@ watch(
                 </div>
               </div>
 
-              <p
-                class="text-sm sm:text-base whitespace-pre-line leading-relaxed"
-                :class="selectedPostDetail.hidden_at ? 'text-on-surface-variant' : 'text-on-surface'"
-              >
-                {{ selectedPostDetail.body ?? '' }}
-              </p>
+              <div class="space-y-3">
+                <p
+                  class="text-sm sm:text-base whitespace-pre-line leading-relaxed"
+                  :class="selectedPostDetail.hidden_at ? 'text-on-surface-variant' : 'text-on-surface'"
+                >
+                  {{ displaySelectedPostBody }}
+                </p>
+                <TranslateButton :controller="selectedPostTranslation" />
+              </div>
 
               <!-- Comments & Inline Composer -->
               <div class="pt-4 border-t border-surface-container-high space-y-4">

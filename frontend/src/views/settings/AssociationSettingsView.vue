@@ -5,6 +5,7 @@ import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { getSettings, updateSettings } from '@/api/endpoints/settings.js'
 import { refreshChatState } from '@/composables/useChatState.js'
+import { refreshTranslationState } from '@/composables/useTranslation.js'
 import { getFileUsage } from '@/api/endpoints/files.js'
 import { localizeError } from '@/locales/index.js'
 import { formatDateTime } from '@/utils/dates.js'
@@ -366,6 +367,9 @@ async function executeSave(diff) {
     applyLoadedSettings(res?.settings || [])
     if (Object.prototype.hasOwnProperty.call(diff, 'chat.enabled')) {
       refreshChatState()
+    }
+    if (Object.prototype.hasOwnProperty.call(diff, 'translation.enabled')) {
+      refreshTranslationState()
     }
     saveSuccessBanner.value = session.t('associationSettings.savedBanner')
     return true

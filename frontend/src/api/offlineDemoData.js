@@ -22,6 +22,7 @@ import { handleOfflineIssues } from './offline/issues.js'
 import { handleOfflineDocuments } from './offline/documents.js'
 import { handleOfflineMaintenance } from './offline/maintenance.js'
 import { handleOfflineChat } from './offline/chat.js'
+import { handleOfflineTranslations } from './offline/translations.js'
 
 export { disableOfflineDemo, enableOfflineDemo, isOfflineDemoMode }
 
@@ -43,6 +44,9 @@ function selectOfflineHandler(pathname) {
   }
   if (pathname.startsWith('/maintenance/')) return handleOfflineMaintenance
   if (pathname === '/chat' || pathname.startsWith('/chat/')) return handleOfflineChat
+  if (pathname === '/translations' || pathname.startsWith('/translations/')) {
+    return handleOfflineTranslations
+  }
   return null
 }
 

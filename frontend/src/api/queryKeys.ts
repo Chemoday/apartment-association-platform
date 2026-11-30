@@ -60,4 +60,7 @@ export const queryKeys = {
   chat: {
     state: () => 'chat:state',
   },
+  translations: {
+    state: () => 'translations:state',
+  },
 } as const

@@ -7,6 +7,7 @@ import { canAccessRoute } from '@/router/access.js'
 import { applyRouteA11yMetadata, routeAnnouncement } from '@/router/title.js'
 import { startUnreadPolling, stopUnreadPolling } from '@/composables/useUnreadCount.js'
 import { startChatStatePolling, stopChatStatePolling } from '@/composables/useChatState.js'
+import { startTranslationState, stopTranslationState } from '@/composables/useTranslation.js'
 import AppHeader from './components/AppHeader.vue'
 import AppEmergencyBanner from './components/AppEmergencyBanner.vue'
 import AppSidebar from './components/AppSidebar.vue'
@@ -56,11 +57,13 @@ onMounted(() => {
   applyRouteA11yMetadata(route, session, { announce: false })
   startUnreadPolling(session)
   startChatStatePolling(session, route)
+  startTranslationState(session)
 })
 
 onBeforeUnmount(() => {
   stopUnreadPolling()
   stopChatStatePolling()
+  stopTranslationState()
 })
 </script>
 

@@ -4,7 +4,9 @@ import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import PostOriginBadge from '@/components/domain/PostOriginBadge.vue'
+import TranslateButton from '@/components/domain/TranslateButton.vue'
 import BaseChip from '@/components/base/BaseChip.vue'
+import { useEntityTranslation } from '@/composables/useTranslation.js'
 import { formatDateTime } from '@/utils/dates.js'
 import { isPostHidden, isPostHideable } from '@/utils/communication.js'
 import { formatTargetScopeLabel } from '@/utils/objectName.js'
@@ -35,6 +37,19 @@ const { canDeleteForumTopic, canModerateForum } = useRole()
 const isPinnedNotice = computed(() => props.post.post_type === 'OFFICIAL_NOTICE')
 const hidden = computed(() => isPostHidden(props.post))
 const hideable = computed(() => canModerateForum.value && isPostHideable(props.post))
+const postTranslation = useEntityTranslation({
+  entityType: 'POST',
+  entityId: () => props.post?.id,
+  editedAt: () => props.post?.edited_at,
+  isMine: () => Boolean(props.post?.is_mine),
+  disabled: () => hidden.value,
+})
+const displayTitle = computed(
+  () => postTranslation.translatedFields.value?.title ?? props.post.title,
+)
+const displayBody = computed(
+  () => postTranslation.translatedFields.value?.body ?? props.post.body ?? '',
+)
 const targetChipLabel = computed(() => {
   if (!props.post?.target_scope || props.post.target_scope === 'ALL_BUILDING') return ''
   return formatTargetScopeLabel(props.post, session.t)
@@ -157,20 +172,23 @@ const displayTimestamp = computed(() => {
       class="text-sm sm:text-base font-bold mb-1 leading-snug line-clamp-1 transition-colors"
       :class="selected ? 'text-primary' : 'text-on-surface group-hover:text-primary'"
     >
-      {{ post.title }}
+      {{ displayTitle }}
     </h3>
 
     <p class="text-xs text-on-surface-variant leading-relaxed mb-2.5 line-clamp-2 whitespace-pre-line">
-      {{ post.body ?? '' }}
+      {{ displayBody }}
     </p>
 
-    <div class="flex items-center justify-between gap-2 pt-2 border-t border-surface-container-high/80 text-xs">
-      <div class="min-w-0 truncate">
-        <AuthorBadge
-          v-if="post.author_badge"
-          :badge="post.author_badge"
-          :is-mine="post.is_mine"
-        />
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-surface-container-high/80 text-xs">
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <div class="min-w-0 truncate">
+          <AuthorBadge
+            v-if="post.author_badge"
+            :badge="post.author_badge"
+            :is-mine="post.is_mine"
+          />
+        </div>
+        <TranslateButton :controller="postTranslation" variant="compact" />
       </div>
 
       <div
