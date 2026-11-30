@@ -259,9 +259,9 @@ or whoever hosts it) brings the provider account and pays for it.
     that holds the key for several installations on one server.
 - **Then the chairman** turns on `translation.enabled` in the app (docs/API.md section 9).
 - **On the project's dev environment** the translation runs on Vertex AI with an API key:
-  `common.ai_google` and `AI_GOOGLE_VERTEX_LOCATION=global` in `deploy/environments/dev.env`,
-  `AI_GOOGLE_API_KEY` and `AI_GOOGLE_VERTEX_PROJECT` in `/opt/aap/dev/.env`. Prod has no AI
-  provider.
+  `common.ai_google` in `deploy/environments/dev.env`; the account in `/opt/aap/dev/.env`
+  (`AI_GOOGLE_API_KEY`, `AI_GOOGLE_VERTEX_PROJECT`, `AI_GOOGLE_VERTEX_LOCATION=global`). Prod has
+  no AI provider.
 - **Limit the account, not only the app.** Use a provider project for this alone, with paid terms
   (no training on the data) and a budget alert. A budget does not stop spending, so also lower the
   project's requests-per-minute quota for the model: that is the hard ceiling. Restrict an AI
