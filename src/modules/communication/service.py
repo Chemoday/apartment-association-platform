@@ -376,6 +376,38 @@ class CommunicationService:
     ) -> PostView:
         """A post by the caller. `origin` is set only by other modules' services (never by a
         request): MAINTENANCE for what the maintenance calendar publishes as a board member."""
+        target = await self._checked_target(user, request)
+        author_apartment_id = await self._new_post_author_apartment(user, request, target)
+        post = Post(
+            building_id=user.building_id,
+            author_user_id=user.id,
+            author_apartment_id=author_apartment_id,
+            post_type=request.post_type,
+            category=request.category,
+            title=request.title,
+            body=request.body,
+            target_scope=request.target_scope,
+            target_entrance=request.target_entrance,
+            target_apartment_ids=(
+                [str(apartment_id) for apartment_id in request.target_apartment_ids]
+                if request.target_apartment_ids
+                else None
+            ),
+            target_kinds=target.stored_kinds,
+            comments_enabled=request.comments_enabled,
+            origin=origin,
+        )
+        self.session.add(post)
+        await self.session.flush()
+        self._publish_new_post(post, request, user, author_apartment_id)
+        key = (user.id, author_apartment_id)
+        named = post.post_type == PostType.BOARD_TOPIC
+        badges = await self._badges(user.building_id, named, [key])
+        return self._post_view(user, post, badges[key], comments_count=0)
+
+    async def _checked_target(self, user: CurrentUserDTO, request: PostCreateRequest) -> TargetDTO:
+        """Whether the caller may publish this kind of post to this target, in this order: the
+        role, then whom they may address, and only then the target itself."""
         if not can_publish(request.post_type, user.building_role):
             raise DomainError(
                 status_code=403,
@@ -400,40 +432,31 @@ class CommunicationService:
         if missing := await self.audience.target_problem_in_building(user.building_id, target):
             message, extra = missing
             raise _invalid_target(message, **extra)
+        return target
+
+    async def _new_post_author_apartment(
+        self, user: CurrentUserDTO, request: PostCreateRequest, target: TargetDTO
+    ) -> uuid.UUID | None:
+        """The apartment the new post is signed with (docs/API.md section 4)."""
         if request.post_type == PostType.APARTMENT_THREAD:
-            author_apartment_id = await self._check_new_thread(user, request)
-        elif request.post_type == PostType.BOARD_TOPIC:
-            author_apartment_id = self._as_themselves(request.author_apartment_id)
-        else:
-            author_apartment_id = self._author_apartment(
-                user,
-                request.author_apartment_id,
-                target,
-                default_to_membership=request.post_type == PostType.FORUM_TOPIC,
-            )
-
-        post = Post(
-            building_id=user.building_id,
-            author_user_id=user.id,
-            author_apartment_id=author_apartment_id,
-            post_type=request.post_type,
-            category=request.category,
-            title=request.title,
-            body=request.body,
-            target_scope=request.target_scope,
-            target_entrance=request.target_entrance,
-            target_apartment_ids=(
-                [str(apartment_id) for apartment_id in request.target_apartment_ids]
-                if request.target_apartment_ids
-                else None
-            ),
-            target_kinds=target.stored_kinds,
-            comments_enabled=request.comments_enabled,
-            origin=origin,
+            return await self._check_new_thread(user, request)
+        if request.post_type == PostType.BOARD_TOPIC:
+            return self._as_themselves(request.author_apartment_id)
+        return self._author_apartment(
+            user,
+            request.author_apartment_id,
+            target,
+            default_to_membership=request.post_type == PostType.FORUM_TOPIC,
         )
-        self.session.add(post)
-        await self.session.flush()
 
+    def _publish_new_post(
+        self,
+        post: Post,
+        request: PostCreateRequest,
+        user: CurrentUserDTO,
+        author_apartment_id: uuid.UUID | None,
+    ) -> None:
+        """The event of a new emergency, official notice or apartment thread."""
         if post.post_type == PostType.EMERGENCY:
             assert self.outbox is not None, "writes need the request outbox"
             self.outbox.add(
@@ -463,10 +486,6 @@ class CommunicationService:
             )
         elif post.post_type == PostType.APARTMENT_THREAD:
             self._message_posted(post, None, user.id, author_apartment_id)
-        key = (user.id, author_apartment_id)
-        named = post.post_type == PostType.BOARD_TOPIC
-        badges = await self._badges(user.building_id, named, [key])
-        return self._post_view(user, post, badges[key], comments_count=0)
 
     async def add_comment(
         self, user: CurrentUserDTO, post_id: uuid.UUID, request: CommentCreateRequest
