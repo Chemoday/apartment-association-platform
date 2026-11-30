@@ -148,6 +148,30 @@ class Settings(BaseSettings):
     REGISTRY_CALLS_PER_DAY: int = Field(default=10, ge=1)
     REGISTRY_WATCH_ENABLED: bool = True
 
+    # The AI layer (epic E15; docs/DEPLOYMENT.md "AI providers"). One provider plugin brings the
+    # key: common.ai_google with an AI Studio key, or with Vertex AI (project, EU region and the
+    # service account's JSON key as base64). Calls at once per installation, and their deadline.
+    AI_GOOGLE_API_KEY: SecretStr = SecretStr("")
+    AI_GOOGLE_VERTEX_PROJECT: str = ""
+    AI_GOOGLE_VERTEX_LOCATION: str = ""
+    AI_GOOGLE_VERTEX_CREDENTIALS_B64: SecretStr = SecretStr("")
+    AI_MAX_CONCURRENT_CALLS: int = Field(default=4, ge=1, le=64)
+    AI_TIMEOUT_SECONDS: float = Field(default=20.0, gt=0, le=120)
+    # Translation of user content (docs/API.md section 15): the server's switch, the model, the
+    # largest text at once, the quotas (charged before the call) and how long a cached
+    # translation is kept. The chairman's switch is the building setting translation.enabled.
+    AI_TRANSLATION_ENABLED: bool = True
+    AI_TRANSLATION_MODEL: str = Field(default="gemini-3.5-flash-lite", pattern=r"^[a-z0-9.\-]+$")
+    AI_TRANSLATION_MAX_CHARS: int = Field(default=12_000, ge=100, le=100_000)
+    AI_TRANSLATION_USER_CALLS_PER_HOUR: int = Field(default=30, ge=1)
+    AI_TRANSLATION_USER_CHARS_PER_DAY: int = Field(default=20_000, ge=1)
+    AI_TRANSLATION_CHARS_PER_MONTH: int = Field(default=300_000, ge=1)
+    AI_TRANSLATION_CACHE_DAYS: int = Field(default=30, ge=1, le=365)
+    # The hourly expiry of cached translations and of the per-user AI usage older than 2 days
+    # (tests call their ticks directly).
+    TRANSLATION_JANITOR_ENABLED: bool = True
+    AI_JANITOR_ENABLED: bool = True
+
     OTEL_SERVICE_NAME: str = "apartment-platform-backend"
     # OTLP/HTTP collector base URL, e.g. "http://otel-collector:4318". Empty disables export.
     OTEL_EXPORTER_OTLP_ENDPOINT: str = ""

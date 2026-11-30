@@ -1,0 +1,86 @@
+"""The text helpers of the AI capabilities (docs/ARCHITECTURE.md 17): masking, numbers."""
+
+import pytest
+
+from src.core.text_masking import has_contact, has_letter, mask, numbers, placeholders, unmask
+
+
+def test_contacts_links_and_ibans_become_placeholders_and_come_back() -> None:
+    fields = {
+        "title": "Water off on Monday",
+        "body": (
+            "Call +372 5555 1234 or write to board@kyhistu.ee. Pay to EE38 2200 2210 2014 5685. "
+            "Details: https://example.ee/notice?id=7."
+        ),
+    }
+    masked = mask(fields)
+
+    assert masked.fields["title"] == "Water off on Monday"
+    body = masked.fields["body"]
+    for secret in ("5555", "board@", "EE38", "example.ee"):
+        assert secret not in body
+    assert body.endswith("\u27e61\u27e7.")  # links first; the full stop after it stays text
+    assert len(masked.originals) == 4
+    assert unmask(body, masked.originals) == fields["body"]
+
+
+@pytest.mark.parametrize(
+    "text", ["On 2026-11-30 at 10:00", "Reading 1254.100 m3", "Apartment 14, entrance 2", "5 000"]
+)
+def test_dates_amounts_and_short_numbers_stay_text(text: str) -> None:
+    assert mask({"body": text}).fields["body"] == text
+
+
+def test_brackets_typed_by_a_user_cannot_fake_a_placeholder() -> None:
+    masked = mask({"body": "see ⟦1⟧ and mail a@b.ee"})
+
+    assert masked.fields["body"] == "see [1] and mail ⟦1⟧"
+    assert placeholders(masked.fields["body"]) == {"⟦1⟧": 1}
+
+
+def test_one_numbering_over_all_fields() -> None:
+    masked = mask({"a": "x@y.ee", "b": "z@w.ee"})
+
+    assert masked.fields == {"a": "⟦1⟧", "b": "⟦2⟧"}
+
+
+def test_numbers_ignore_the_placeholders() -> None:
+    assert numbers("At 10:00, ⟦12⟧, 3 floors") == {"10": 1, "00": 1, "3": 1}
+
+
+def test_unknown_placeholders_stay_as_they_are() -> None:
+    assert unmask("⟦9⟧", {"⟦1⟧": "x"}) == "⟦9⟧"
+
+
+def test_letters() -> None:
+    assert has_letter("ok 1") and has_letter("\u0434\u0430")
+    assert not has_letter("12:30 !!!")
+
+
+@pytest.mark.parametrize(
+    ("text", "contact"),
+    [
+        ("Write to \u27e61\u27e7 on Monday at 10:00", False),
+        ("Pay at https://evil.example/pay", True),
+        ("Or www.evil.example", True),
+        ("Mail pay@evil.example", True),
+        ("Call +372 5000 0000", True),
+        ("IBAN ee38 2200 2210 2014 5685", True),
+        ("On 2026-11-30, 3 floors, 1254.100 m3", False),
+        ("In 2026-2027 the fund grows by 1 250 000 euros", False),
+        ("ab12 more than this", False),
+    ],
+)
+def test_contacts_outside_the_placeholders(text: str, contact: bool) -> None:
+    assert has_contact(text) is contact
+
+
+def test_a_lower_case_iban_is_masked_and_many_placeholders_come_back() -> None:
+    assert "2200" not in mask({"body": "ee38 2200 2210 2014 5685"}).fields["body"]
+    assert unmask("\u27e612345\u27e7", {"\u27e612345\u27e7": "x"}) == "x"
+
+
+@pytest.mark.parametrize("phone", ["5123-4567", "512 345 678", "6 123 456", "+372 5555 1234"])
+def test_phones_of_every_usual_form_are_masked(phone: str) -> None:
+    masked = mask({"body": f"Helista {phone} palun"})
+    assert masked.fields["body"] == "Helista \u27e61\u27e7 palun"

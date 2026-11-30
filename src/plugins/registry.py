@@ -14,6 +14,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
+from enum import StrEnum
 from typing import Protocol
 
 from fastapi import Request
@@ -220,6 +221,73 @@ class BuildingRegistryProvider(Protocol):
         ...
 
 
+# --- AI capabilities (docs/ARCHITECTURE.md 16-17, epic E15) ---------------------------------------
+
+
+class Capability(StrEnum):
+    """A narrow task a language model does for the platform. Each has its own Protocol below,
+    its instruction in the provider plugin and its unit; there is no general "complete this
+    prompt" capability, by design (docs/ARCHITECTURE.md 16)."""
+
+    TRANSLATION = "TRANSLATION"
+
+
+@dataclass(frozen=True)
+class AiUsage:
+    """What one call cost: the units of its capability (characters for the translation) and the
+    provider's tokens. Counts only, never text."""
+
+    units: int
+    tokens_in: int
+    tokens_out: int
+    model: str
+    prompt_version: str
+
+
+class AiProviderError(Exception):
+    """A provider call failed. `code` is a machine code (TIMEOUT, UNREACHABLE, BAD_STATUS,
+    REFUSED, BAD_ANSWER), never the provider's text, which may echo the input."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class TranslationResult:
+    """The translated fields, by the keys that were sent, and the language the model found
+    (en, et, ru or other). The repr hides the texts."""
+
+    fields: Mapping[str, str] = field(repr=False)
+    source_locale: str
+    usage: AiUsage
+
+
+class TextTranslation(Protocol):
+    """Capability TRANSLATION: translate a few named fields of one text into a locale."""
+
+    # The version of the instruction and its answer schema; part of the translation cache key.
+    prompt_version: str
+
+    async def translate(self, fields: Mapping[str, str], target_locale: str) -> TranslationResult:
+        """Translate every value of `fields` (already masked) into `target_locale`; raise
+        AiProviderError when the provider fails or its answer does not fit the schema."""
+        ...
+
+
+@dataclass(frozen=True)
+class AiProvider:
+    """The one AI provider of an installation, with the capabilities it implements."""
+
+    name: str  # e.g. "google"
+    translation: TextTranslation | None = None
+
+    @property
+    def capabilities(self) -> frozenset[Capability]:
+        offered = {Capability.TRANSLATION: self.translation}
+        return frozenset(capability for capability, impl in offered.items() if impl is not None)
+
+
 class PluginRegistry:
     def __init__(self, settings: Settings | None = None) -> None:
         # Plugins read their own settings from here in register(); incomplete ones raise there,
@@ -228,6 +296,7 @@ class PluginRegistry:
         self._exporters: dict[str, ReadingExporter] = {}
         self._channels: dict[str, NotificationChannel] = {}
         self._building_registries: dict[str, BuildingRegistryProvider] = {}
+        self._ai_provider: AiProvider | None = None
         self._loaded: set[str] = set()
 
     def register_exporter(self, exporter: ReadingExporter) -> None:
@@ -262,6 +331,23 @@ class PluginRegistry:
     def building_registry(self, country_code: str) -> BuildingRegistryProvider | None:
         """The register provider of a country, or None when no plugin provides one."""
         return self._building_registries.get(country_code.upper())
+
+    def register_ai_provider(self, provider: AiProvider) -> None:
+        """One AI provider per installation (docs/ARCHITECTURE.md 17): a second one fails."""
+        if self._ai_provider is not None:
+            raise ValueError(
+                f"an AI provider ({self._ai_provider.name!r}) is already registered; "
+                "enable one AI plugin only"
+            )
+        self._ai_provider = provider
+
+    def ai_capabilities(self) -> frozenset[Capability]:
+        """The capabilities the installation's AI provider offers (none without one)."""
+        return self._ai_provider.capabilities if self._ai_provider else frozenset()
+
+    def text_translation(self) -> TextTranslation | None:
+        """The translation of the AI provider, or None when no provider offers it."""
+        return self._ai_provider.translation if self._ai_provider else None
 
     def is_enabled(self, plugin_name: str) -> bool:
         """Whether a plugin (e.g. "common.email_smtp") is loaded in this app."""

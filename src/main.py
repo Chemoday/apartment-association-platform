@@ -206,6 +206,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lambda: app.state.settings,
     )
     app.state.auth_passwords = PasswordHashing()  # at most 2 Argon2id hashes at once
+    # The AI provider's calls at once per installation (docs/ARCHITECTURE.md 17).
+    app.state.ai_semaphore = asyncio.Semaphore(settings.AI_MAX_CONCURRENT_CALLS)
     if settings.NOTIFICATIONS_ENABLED:
         validate_channel_settings(settings, plugins)
         app.include_router(notifications_router)
