@@ -84,14 +84,14 @@ capability shares, a plugin knows the provider.
 - **One AI provider plugin at a time** (the loader refuses two). It declares the capabilities it
   offers; the registry keeps them by capability, so routing one capability to another provider
   can later become configuration. It is not built now.
-- **Module `ai`** (public service `AiGate`, tables `ai_*`): whether a capability is available on
-  the server (a plugin offers it and its switch `AI_<CAPABILITY>_ENABLED` is on); the quotas,
-  counted in the capability's own unit (characters for the translation, images for E6) per user
-  per hour and per UTC day, and per installation per UTC month, charged with an atomic upsert and
-  committed before the call, like the register quota (S-10); a semaphore of concurrent calls; one
-  set of error codes (`429 RATE_LIMITED` with `reason` and `capability`, `503 AI_UNAVAILABLE`);
-  counters by capability and result. The feature module gives `AiGate` its limits; the chairman's
-  switch of a building is the feature module's own building setting.
+- **Module `ai`** (public service `AiGate`, tables `ai_*`): whether a capability is available on the
+  server (a plugin offers it and its switch `AI_<CAPABILITY>_ENABLED` is on); the quotas, counted in
+  the capability's own unit (characters for the translation, images for E6) per user per hour and
+  per UTC day, and per installation per UTC month (that limit optional), charged with an atomic
+  upsert and committed before the call, like the register quota (S-10); a semaphore of concurrent
+  calls; one set of error codes (`429 RATE_LIMITED` with `reason` and `capability`, `503 AI_UNAVAILABLE`);
+  counters by capability and result. The feature module gives `AiGate` its limits;
+  the chairman's switch of a building is the feature module's own building setting.
 - **Shared text helpers** (masking placeholders, the number check) live in `src/core/`, so the
   next text capability takes them ready.
 - **Rules for every capability** (in docs/ARCHITECTURE.md): its input is only something already
@@ -140,13 +140,16 @@ capability shares, a plugin knows the provider.
   page describes one narrow endpoint per capability (`POST /v1/translate`), never a prompt.
 - Translation settings: `AI_TRANSLATION_ENABLED` (`true`; the server's switch),
   `AI_TRANSLATION_MODEL` (`gemini-3.5-flash-lite`: measured with the express mode key on 2026-11-30,
-  the 2.x models were retired and 3.5 translated better than 3.1), `AI_TRANSLATION_MAX_CHARS` (12
-  000 per request), `AI_TRANSLATION_USER_CALLS_PER_HOUR` (30), `AI_TRANSLATION_USER_CHARS_PER_DAY`
-  (20 000), `AI_TRANSLATION_CHARS_PER_MONTH` (300 000), `AI_TRANSLATION_CACHE_DAYS` (30); shared:
-  `AI_MAX_CONCURRENT_CALLS` (4), `AI_TIMEOUT_SECONDS` (20).
+  the 2.x models were retired and 3.5 translated better than 3.1), `AI_TRANSLATION_MAX_CHARS`
+  (12 000 per request), `AI_TRANSLATION_USER_CALLS_PER_HOUR` (30),
+  `AI_TRANSLATION_USER_CHARS_PER_DAY` (20 000), `AI_TRANSLATION_CHARS_PER_MONTH` (`0`: no limit by
+  default, owner 2026-11-30; a hosting sets it per package; the usage is counted either way),
+  `AI_TRANSLATION_CACHE_DAYS` (30); shared: `AI_MAX_CONCURRENT_CALLS` (4), `AI_TIMEOUT_SECONDS`
+  (20).
 - **Cost** (third-party price lists of November 2026, to check): Flash-Lite costs about $0.2-1
-  per million characters translated, so the default monthly quota is at most a few tens of cents
-  per installation.
+  per million characters translated. A building of 60 apartments translates about 6 000 characters
+  a month by an estimate (each text once per language, the cache serves the others), so a limit
+  of 300 000 characters set by a hosting costs at most a few tens of cents.
 
 ## 6. Privacy
 

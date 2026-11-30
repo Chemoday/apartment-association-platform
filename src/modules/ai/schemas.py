@@ -29,4 +29,4 @@ class AiLimits:
 
     calls_per_user_hour: int
     units_per_user_day: int
-    units_per_month: int
+    units_per_month: int | None  # None: no monthly limit of the installation (still counted)

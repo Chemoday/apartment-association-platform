@@ -751,7 +751,8 @@ Tables: docs/SCHEMA.md section 15. Settings: docs/DEPLOYMENT.md, "AI providers".
   (`AI_MAX_CONCURRENT_CALLS`), applies the deadline (`AI_TIMEOUT_SECONDS`), makes `call` and
   turns a provider failure into `503 AI_UNAVAILABLE`. `failed_check(capability, usage)` counts an
   answer the feature module refused and returns the same 503. The limits
-  (`AiLimits`: calls per user per hour, units per user per day, units per installation per month)
+  (`AiLimits`: calls per user per hour, units per user per day, units per installation per month,
+  `None` for no monthly limit; the month is counted either way)
   come from the feature module's settings, so each capability has its own.
 - **Errors:** `429 RATE_LIMITED` with `capability`, `reason` (`USER_HOURLY`, `USER_DAILY`,
   `INSTALLATION_MONTHLY`), `retry_after_seconds` and `Retry-After`; `503 AI_UNAVAILABLE`. A plugin

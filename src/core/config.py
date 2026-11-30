@@ -165,7 +165,9 @@ class Settings(BaseSettings):
     AI_TRANSLATION_MAX_CHARS: int = Field(default=12_000, ge=100, le=100_000)
     AI_TRANSLATION_USER_CALLS_PER_HOUR: int = Field(default=30, ge=1)
     AI_TRANSLATION_USER_CHARS_PER_DAY: int = Field(default=20_000, ge=1)
-    AI_TRANSLATION_CHARS_PER_MONTH: int = Field(default=300_000, ge=1)
+    # 0 = no monthly limit of the installation (an association that installs the platform itself
+    # pays its own key); a hosting sets it per package. The usage is counted either way.
+    AI_TRANSLATION_CHARS_PER_MONTH: int = Field(default=0, ge=0)
     AI_TRANSLATION_CACHE_DAYS: int = Field(default=30, ge=1, le=365)
     # The hourly expiry of cached translations and of the per-user AI usage older than 2 days
     # (tests call their ticks directly).

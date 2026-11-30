@@ -92,7 +92,7 @@ services:
       AI_GOOGLE_VERTEX_CREDENTIALS_B64: ${AI_GOOGLE_VERTEX_CREDENTIALS_B64:-}
       AI_TRANSLATION_ENABLED: ${AI_TRANSLATION_ENABLED:-true}
       AI_TRANSLATION_MODEL: ${AI_TRANSLATION_MODEL:-gemini-3.5-flash-lite}
-      AI_TRANSLATION_CHARS_PER_MONTH: ${AI_TRANSLATION_CHARS_PER_MONTH:-300000}
+      AI_TRANSLATION_CHARS_PER_MONTH: ${AI_TRANSLATION_CHARS_PER_MONTH:-0}
       # Uploaded files (epic E11): /opt/aap/<env>/files, created by bootstrap.sh. Uploads in demo
       # mode only where the settings of the environment allow them (dev).
       FILES_DIR: /data/files

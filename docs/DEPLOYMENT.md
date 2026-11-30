@@ -267,8 +267,10 @@ or whoever hosts it) brings the provider account and pays for it.
 - **The app's own limits** (defaults in `src/core/config.py`): `AI_TRANSLATION_ENABLED` (`true`,
   the server's switch), `AI_TRANSLATION_MODEL` (`gemini-3.5-flash-lite`),
   `AI_TRANSLATION_MAX_CHARS` (12 000 per request), `AI_TRANSLATION_USER_CALLS_PER_HOUR` (30),
-  `AI_TRANSLATION_USER_CHARS_PER_DAY` (20 000), `AI_TRANSLATION_CHARS_PER_MONTH` (300 000, about
-  a few tens of cents at Flash-Lite prices), `AI_TRANSLATION_CACHE_DAYS` (30),
+  `AI_TRANSLATION_USER_CHARS_PER_DAY` (20 000), `AI_TRANSLATION_CHARS_PER_MONTH` (`0` = no
+  monthly limit, the default for an association that pays its own key; a hosting sets it per
+  package; the month's usage is counted either way, about 6 000 characters in a building of 60
+  apartments by an estimate), `AI_TRANSLATION_CACHE_DAYS` (30),
   `AI_MAX_CONCURRENT_CALLS` (4), `AI_TIMEOUT_SECONDS` (20).
   `deploy/docker-compose.deploy.yml` passes the provider settings, `AI_TRANSLATION_ENABLED`,
   `AI_TRANSLATION_MODEL` and `AI_TRANSLATION_CHARS_PER_MONTH` from the environment's files; the

@@ -259,3 +259,20 @@ async def test_the_janitor_deletes_rows_older_than_two_days(
 
     assert await purge_tick(db_app.state.ai_session_factory, now=NOW) == 1
     assert await db_session.scalar(select(func.sum(AiUserUsage.units))) == 7
+
+
+async def test_without_a_monthly_limit_the_month_is_still_counted(
+    db_session: AsyncSession, user_id
+) -> None:
+    unlimited = AiLimits(calls_per_user_hour=3, units_per_user_day=10**9, units_per_month=None)
+    db_session.add(
+        AiUsageMonth(
+            capability="TRANSLATION", month=NOW.date().replace(day=1), units=10**8, calls=9
+        )
+    )
+    await db_session.commit()
+
+    await gate(db_session).run(user_id, Capability.TRANSLATION, 10**6, unlimited, call_ok)
+
+    month = await db_session.get(AiUsageMonth, ("TRANSLATION", NOW.date().replace(day=1)))
+    assert (month.units, month.calls) == (10**8 + 10**6, 10)

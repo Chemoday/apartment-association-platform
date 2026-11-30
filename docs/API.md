@@ -3485,7 +3485,8 @@ text to translate. Every endpoint needs a signed-in user of the building.
   in the order of the poll. An empty field of the source (a poll without a description) is
   `""` and is not sent to the provider.
 - **Quotas** (server settings, docs/DEPLOYMENT.md): new translations per user per hour,
-  characters per user per UTC day, characters per installation per UTC month. A translation is
+  characters per user per UTC day, and characters per installation per UTC month when the operator
+  sets that limit (none by default). A translation is
   counted before the provider is asked, so a failed one counts too; a cached one never does.
   Exceeded: `429 RATE_LIMITED` with `capability: "TRANSLATION"`, `reason` (`USER_HOURLY`,
   `USER_DAILY`, `INSTALLATION_MONTHLY`), `retry_after_seconds` and a `Retry-After` header.

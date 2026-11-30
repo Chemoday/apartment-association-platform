@@ -176,15 +176,16 @@ class AiGate:
         )
         if today > limits.units_per_user_day:
             await self._refuse(capability, QuotaReason.USER_DAILY, now)
-        if units > limits.units_per_month:
+        limit = limits.units_per_month
+        if limit is not None and units > limit:
             await self._refuse(capability, QuotaReason.INSTALLATION_MONTHLY, now)
-        month = await self.session.scalar(
+        month = await self.session.scalar(  # counted always, for the statistics
             pg_insert(AiUsageMonth)
             .values(capability=capability.value, month=month_start(now), units=units, calls=1)
             .on_conflict_do_update(
                 index_elements=["capability", "month"],
                 set_={"units": AiUsageMonth.units + units, "calls": AiUsageMonth.calls + 1},
-                where=AiUsageMonth.units + units <= limits.units_per_month,
+                where=None if limit is None else AiUsageMonth.units + units <= limit,
             )
             .returning(AiUsageMonth.units)
         )

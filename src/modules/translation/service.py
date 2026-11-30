@@ -238,7 +238,7 @@ class TranslationService:
         return AiLimits(
             calls_per_user_hour=self.settings.AI_TRANSLATION_USER_CALLS_PER_HOUR,
             units_per_user_day=self.settings.AI_TRANSLATION_USER_CHARS_PER_DAY,
-            units_per_month=self.settings.AI_TRANSLATION_CHARS_PER_MONTH,
+            units_per_month=self.settings.AI_TRANSLATION_CHARS_PER_MONTH or None,
         )
 
 
