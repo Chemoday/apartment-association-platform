@@ -25,7 +25,7 @@ All AI coding, testing, and on-call agents operating in this repository MUST fol
 5. **On-Call Responder Agent:** Activated by monitoring webhooks when user-impact alerts fire. Inspects correlated logs by `trace_id`, writes a regression test, patches the bug, and submits a Pull Request.
 
 ## 3. Non-Negotiable Guardrails
-- **Strict Module Encapsulation:** Never import `models.py` across different modules in `src/modules/`. Communicate exclusively via `service.py` and DTOs in `schemas.py`.
+- **Strict Module Encapsulation:** Never import `models.py` across different modules in `src/modules/`. Communicate exclusively via the public services of `service` (a file, or a package that lists them in `__all__`), the events of `events.py` and DTOs in `schemas.py` (docs/ARCHITECTURE.md section 2, guarded by `tests/core/test_layers.py`).
 - **Precision:** Use `Decimal` / `Numeric(12, 3)` for all meter values. Never use `float`.
 - **Zero PII Leak:** Never return raw `User.full_name`, `email`, or `phone` in `communication` endpoints; always resolve through the privacy badge masker. The exceptions (owner decisions, epics E8 and E10): authors of `BOARD_TOPIC` posts and their comments are shown to the board by full name, and so is who recorded a maintenance log entry (to the board and the accountant), both resolved by `AuthorBadgeService.get_named_author_badges`; and the full name, phone and e-mail a person types into a join request are shown to the chairman only, until the chairman decides (epic E13 section 6b). Never log PII in OpenTelemetry spans or logs.
 - **Single-Command Execution:** All changes must keep `docker compose up --build` and `pytest` passing without manual intervention.

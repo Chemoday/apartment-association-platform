@@ -55,7 +55,7 @@ builds the whole app. Tests over the imports keep the direction (`tests/core/tes
 
 **Other modules use a module only through `service`, `schemas` and `events`**, never through its other files (`tests/core/test_layers.py`).
 
-**A big service becomes several services by responsibility** (review item Q-11). When a module's service grows past about 1000 lines, or serves clearly separate groups of callers, `service.py` becomes a package `service/`: one file per service, named after what it is responsible for; `service/__init__.py` re-exports the public services and names (its `__all__` is the module's public surface, so the import path `src.modules.<m>.service` does not change); shared SQL and helpers live in a private file of the package (`common.py`). Services are plain classes over the request's session, and a service that needs another builds it from the same session (composition, as module `auth` does). There is no facade class, no mixins, and no abstract base class for a single implementation; abstractions are `typing.Protocol` at real extension points only (plugins, channels, the event bus). Module `property` is split this way:
+**A big service becomes several services by responsibility** (review item Q-11). When a module's service grows past about 1000 lines, or serves clearly separate groups of callers, `service.py` becomes a package `service/`: one file per service, named after what it is responsible for; `service/__init__.py` re-exports the public services and names (its `__all__` is the module's public surface, so the import path `src.modules.<m>.service` does not change); shared internals live in private files of the package: a class that two or more services hold (a store with the session, the clock the tests set and shared queries) in `store.py`, plain constants and helpers in `common.py`. The FastAPI dependencies of the services (`get_*_service`) sit in `service/__init__.py` (property, meters); module `auth` keeps those of all its services in its router, its invitations included. Services are plain classes over the request's session, and a service that needs another builds it from the same session (composition, as module `auth` does). There is no facade class, no mixins, and no abstract base class for a single implementation; abstractions are `typing.Protocol` at real extension points only (plugins, channels, the event bus). Module `property` is split this way:
 
 | Service | Responsible for | Main callers |
 | :--- | :--- | :--- |
@@ -66,7 +66,7 @@ builds the whole app. Tests over the imports keep the direction (`tests/core/tes
 | `MembershipService` | changes to people for `auth` (4.2): creating users, opening and ending memberships, roles, closing accounts, the people lock | auth |
 | `PeopleService` | reads about people for `auth` (4.2): active users by id or e-mail, memberships, owners and tenants, people of the building, connection rows | auth, communication |
 
-Module `auth` splits its invitations the same way (`auth/invitations/`, 4.1). Module `meters` has seven services over a shared `ReadingStore` (`meters/service/common.py`: periods and their locks, targets, histories, the audit row, the reading event and the clock):
+Module `auth` splits its invitations the same way (`auth/invitations/`, 4.1). Module `meters` has seven services; five of them share a `ReadingStore` (`meters/service/store.py`: periods and their locks, targets, histories, the audit row, the reading event and the clock):
 
 | Service | Responsible for | Main callers |
 | :--- | :--- | :--- |
@@ -165,22 +165,22 @@ System-level methods (no request caller; `can_read_post` and `may_answer` take a
 
 | Module | Method | Returns |
 | :--- | :--- | :--- |
-| `property` | `resolve_recipients(building_id, target)` | `list[RecipientDTO(user_id, locale)]`: active users with a membership in a targeted apartment |
-| `property` | `users_with_roles(building_id, roles)` | `list[RecipientDTO]` |
-| `property` | `has_delivery_email(user_id)` | `bool`, for the channel list of the preferences (the address never leaves) |
-| `property` | `reading_submitters(apartment_ids)` | `list[RecipientDTO]`: active members with `can_submit_readings` |
-| `property` | `with_delivery_email(user_ids)` | `set[UUID]`: who of them has an e-mail address, for the subscriber (one query per event) |
-| `property` | `get_delivery_contact(user_id)` | `DeliveryContactDTO(email)` or `None` (inactive users get `None`) |
-| `property` | `is_user_active(user_id)` | `bool` (send-time check) |
-| `property` | `get_recipient(user_id)` | `RecipientDTO` of an active user or `None`: who redeems a Telegram link code, and the language of the bot's reply |
-| `meters` | `open_periods_due_within(until, *, now)` (status `OPEN_FOR_RESIDENTS`, `now < due_date <= until`) | `list[DuePeriodRefDTO(period_id, building_id, period_code, due_date)]` |
-| `meters` | `apartments_missing_readings(period_id)` | `list[UUID]`: apartments with an active meter and no reading |
+| `property` | `AudienceService.resolve_recipients(building_id, target)` | `list[RecipientDTO(user_id, locale)]`: active users with a membership in a targeted apartment |
+| `property` | `AudienceService.users_with_roles(building_id, roles)` | `list[RecipientDTO]` |
+| `property` | `AudienceService.has_delivery_email(user_id)` | `bool`, for the channel list of the preferences (the address never leaves) |
+| `property` | `AudienceService.reading_submitters(apartment_ids)` | `list[RecipientDTO]`: active members with `can_submit_readings` |
+| `property` | `AudienceService.with_delivery_email(user_ids)` | `set[UUID]`: who of them has an e-mail address, for the subscriber (one query per event) |
+| `property` | `AudienceService.get_delivery_contact(user_id)` | `DeliveryContactDTO(email)` or `None` (inactive users get `None`) |
+| `property` | `AudienceService.is_user_active(user_id)` | `bool` (send-time check) |
+| `property` | `AudienceService.get_recipient(user_id)` | `RecipientDTO` of an active user or `None`: who redeems a Telegram link code, and the language of the bot's reply |
+| `meters` | `ReadingPeriodService.open_periods_due_within(until, *, now)` (status `OPEN_FOR_RESIDENTS`, `now < due_date <= until`) | `list[DuePeriodRefDTO(period_id, building_id, period_code, due_date)]` |
+| `meters` | `ReadingPeriodService.apartments_missing_readings(period_id)` | `list[UUID]`: apartments with an active meter and no reading |
 | `communication` | `get_emergency_ref(post_id, lock_for_share=False)` | `EmergencyRefDTO` regardless of status, or `None`. The subscriber reads it with a share lock and notifies nobody about an alert that is already resolved: events are unordered, and the lock makes a concurrent resolve wait until the "published" rows are stored |
 | `communication` | `get_thread_ref(post_id)` | `ThreadRefDTO(post_id, building_id, apartment_id)` of an `APARTMENT_THREAD`, or `None` (E8/P3) |
 | `communication` | `can_read_post(user, post_id)` | `bool`: whether this user (a `CurrentUserDTO` from `ProfileService.get_current_user`) sees the post under the one visibility rule of docs/API.md section 4; used for thread recipients and again right before sending |
-| `property` | `get_current_user(user_id)` | `CurrentUserDTO` of an active user with their active memberships, or `None` (the same loader as for requests) |
-| `property` | `apartment_ref(apartment_id)` | `ApartmentRefDTO(apartment_id, building_id, number)`: the apartment number for `APARTMENT_MESSAGE*` params |
-| `property` | `get_recipients(user_ids)` | `list[RecipientDTO]` of the active users among them (`POLL_OPENED`) |
+| `property` | `ProfileService.get_current_user(user_id)` | `CurrentUserDTO` of an active user with their active memberships, or `None` (the same loader as for requests) |
+| `property` | `BuildingService.apartment_ref(apartment_id)` | `ApartmentRefDTO(apartment_id, building_id, number)`: the apartment number for `APARTMENT_MESSAGE*` params |
+| `property` | `AudienceService.get_recipients(user_ids)` | `list[RecipientDTO]` of the active users among them (`POLL_OPENED`) |
 | `governance` | `get_poll_audience(poll_id)` | `PollAudienceDTO(poll_id, building_id, is_open, closes_at, user_ids)` or `None`: who may answer the poll now (the eligible members of its snapshot apartments, or its snapshot people) |
 | `governance` | `get_poll_ref(poll_id)` | `PollRefDTO(poll_id, building_id, is_open, closes_at)` or `None`: the poll's state right before a `POLL_OPENED` message is sent (`POLL_NOT_OPEN`, the current deadline in the text) |
 | `issues` | `get_issue_ref(issue_id)` | `IssueRefDTO(issue_id, building_id, status, is_open, urgent, category, entrance)` or `None`: the issue's state for the texts and the send-time checks (`ISSUE_ENDED`, `URGENT_CLEARED`, `STATUS_OUTDATED`) |
@@ -257,7 +257,7 @@ Design: [docs/epics/E7_LOGIN.md](epics/E7_LOGIN.md). Tables: docs/SCHEMA.md sect
 - signing in with an e-mail link, with the silent limits and the demo-mode rule (`links.py`), and the auth e-mails (`mail.py`, `messages.csv`, with the catalog loader in `src/core/messages.py`);
 - the startup checks of 4.7, and the hourly clean-up of sessions, links, attempts and invitations;
 - the invitation queue (`queue.py`, epic E13 task R4a): a worker in the app process sends queued invitation e-mails with pacing and retries (4.9);
-- invitations, registration and accepting (the package `invitations/`: `InvitationService` for the board's invitations, `BulkInvitationService` for the lists and the join requests of E13 R4a, `InvitationAcceptanceService` for the invitee's link, registration and accepting, `InvitationQueueService` for the queue's worker, over the shared `InvitationStore`), residents, roles, ending memberships and closing accounts (`accounts.py`, the event in `events.py`), and the first-chairman command (`__main__.py`);
+- invitations, registration and accepting (the package `invitations/`: `InvitationService` for the chairman's and the owners' invitations and the records the accounts read, `BulkInvitationService` for the lists and the join requests of E13 R4a, `InvitationAcceptanceService` for the invitee's link, registration and accepting, `InvitationQueueService` for the queue's worker, over the shared `InvitationStore`), residents, roles, ending memberships and closing accounts (`accounts.py`, the event in `events.py`), and the first-chairman command (`__main__.py`);
 - the optional password (`passwords.py`, A5): Argon2id hashes in `core_user_identities` (its model now in `src/modules/auth/models.py`), the login with its throttling, and set, change and remove.
 
 ### 4.1 Place in the system
@@ -505,7 +505,7 @@ API: docs/API.md section 2 ("Monthly periods and which month a reading belongs t
   now, the previous month's period (status and `due_date`) and whether the meter already has a
   reading for it or later. `ReadingSubmissionService` evaluates it after taking the period and meter locks,
   so a concurrent status change or a second submission sees the result of the first.
-- **Time:** months are local months of `INSTANCE_TIMEZONE`; "now" comes from `service/common._now()`
+- **Time:** months are local months of `INSTANCE_TIMEZONE`; "now" comes from `service/store._now()`
   (through `ReadingStore.now()`), which tests replace.
 
 ## 10. File storage (`src/modules/files/`, `src/core/images.py`), epic E11
@@ -689,7 +689,7 @@ building of a new installation").
   (`python -m src.app.filling building-template | import-building`) are its first front end;
   the setup wizard (R7) adds chairman endpoints next to it later, without new rules.
 - **Through the services, not the tables:** unlike `src/app/seed.py`, it writes only through
-  new creating methods of the services (`BuildingService` for apartments, `MeterService` for
+  new creating methods of the services (`BuildingService` for apartments, `MeterDeviceService` for
   meters) on one shared session, so each module keeps its own rules. It sits in `src/app`
   (the assembly layer, section 1) because it uses both, and `meters` already depends on `property`.
 - **The draft** comes from the register provider (`apartment_draft`, section 13) or from a count;
