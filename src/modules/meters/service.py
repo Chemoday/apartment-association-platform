@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends
@@ -40,6 +41,7 @@ from src.modules.meters.policies import (
     period_code_of,
     period_due_date,
     previous_period_code,
+    reading_start,
     rolling_average_delta,
     submission_target,
     total_consumption,
@@ -88,6 +90,7 @@ from src.modules.meters.schemas import (
 from src.modules.property.schemas import (
     BILLING_ROLES,
     STAFF_ROLES,
+    ApartmentMembershipDTO,
     ApartmentRefDTO,
     CurrentUserDTO,
     ObjectKind,
@@ -152,6 +155,18 @@ class _MeterHistories:
 def _now() -> datetime:
     """The current time; tests replace it (the month of a reading depends on it)."""
     return datetime.now(UTC)
+
+
+class _ReadingState(NamedTuple):
+    """What a submission writes into a reading; equal states mean nothing would change."""
+
+    value: Decimal
+    previous_value: Decimal
+    previous_origin: PreviousOrigin
+    consumption_delta: Decimal
+    source: ReadingSource
+    is_anomaly_confirmed: bool
+    submitted_by_user_id: uuid.UUID | None
 
 
 def _drops_previous(request: ReadingSubmitRequest) -> bool:
@@ -332,9 +347,82 @@ class MetersService:
         self, user: CurrentUserDTO, request: ReadingSubmitRequest, span
     ) -> tuple[ReadingResponse, str]:
         # 1. Visibility and role, before any lock: nobody can hold locks on meters they cannot see.
+        meter, membership = await self._submittable_meter(user, request.meter_id)
+        # 2. Locks, always period first, then meter (the same order as status changes and
+        # estimates, so they can never deadlock).
+        period, meter, existing = await self._lock_for_submit(user, meter, request.period_code)
+
+        # 3. Business rules. The month is decided under the locks: a second submission of this
+        # meter or a status change of the requested period waits for this one.
+        target = (
+            (await self._targets(user.building_id, [meter.id], _now()))[meter.id]
+            if membership is not None and membership.can_submit_readings
+            else None
+        )
+        if self._is_own_retry(user, request, period, target, existing):
+            span.set_attribute("meters.reading_source", ReadingSource.RESIDENT.value)
+            return self._reading_response(existing, period), "unchanged"
+        source = self._authorize_submission(user, membership, period, target)
+        span.set_attribute("meters.reading_source", source.value)
+        await self._check_reading_is_free(source, existing, meter, period)
+        previous_value, origin = await self._reading_start(meter, period, request, existing)
+        average = calculate_rolling_average_delta(
+            await self._history_deltas(meter.id, period), NO_HISTORY_AVERAGE
+        )
+        check = validate_reading_delta(
+            previous_value,
+            request.value,
+            meter.max_monthly_delta,
+            average,
+            request.confirmation_level,
+        )
+        if check.status == ReadingCheckStatus.ERR_BELOW_PREV:
+            self._raise_for_check(check, previous_value, request.value, average, meter)
+
+        # 4. Nothing would change (a double click): no audit row, no event.
+        new_state = _ReadingState(
+            value=request.value,
+            previous_value=previous_value,
+            previous_origin=origin,
+            consumption_delta=check.consumption_delta,
+            source=source,
+            is_anomaly_confirmed=check.is_anomaly_confirmed,
+            submitted_by_user_id=user.id,
+        )
+        if (
+            existing is not None
+            and check.status == ReadingCheckStatus.OK
+            and request.reason is None
+            and self._state_of(existing) == new_state
+        ):
+            return self._reading_response(existing, period), "unchanged"
+        if source == ReadingSource.ADMIN_OVERRIDE and existing is not None and not request.reason:
+            raise DomainError(
+                status_code=422,
+                error_code="REASON_REQUIRED",
+                message="A board change to an existing reading needs a reason.",
+            )
+        self._raise_for_check(check, previous_value, request.value, average, meter)
+
+        # 5. Upsert, audit row, event.
+        old_value = existing.value if existing is not None else None
+        reading = await self._store_reading(meter, period, existing, new_state)
+        reason = request.reason or self._default_reason(source, old_value)
+        self._log_change(reading, old_value, source, user.id, reason)
+        await self.session.flush()
+        self._add_submitted_event(reading, meter, period)
+        return self._reading_response(reading, period), (
+            "created" if existing is None else "updated"
+        )
+
+    async def _submittable_meter(
+        self, user: CurrentUserDTO, meter_id: uuid.UUID
+    ) -> tuple[MeterDevice, ApartmentMembershipDTO | None]:
+        """The meter as the caller may see it, and the caller's membership of its apartment;
+        a meter they cannot see does not exist, and the board without one may only look."""
         meter = await self.session.scalar(
             select(MeterDevice).where(
-                MeterDevice.id == request.meter_id, MeterDevice.building_id == user.building_id
+                MeterDevice.id == meter_id, MeterDevice.building_id == user.building_id
             )
         )
         membership = (
@@ -348,11 +436,14 @@ class MetersService:
                 error_code="FORBIDDEN",
                 message="Board members can view readings but not submit them.",
             )
+        return meter, membership
 
-        # 2. Locks, always period first, then meter (the same order as status changes and
-        # estimates, so they can never deadlock). FOR SHARE on the period blocks a concurrent
-        # status change until this reading is committed, and vice versa.
-        period = await self._period(user.building_id, request.period_code, lock="share")
+    async def _lock_for_submit(
+        self, user: CurrentUserDTO, meter: MeterDevice, period_code: str
+    ) -> tuple[ReadingPeriod, MeterDevice, MeterReading | None]:
+        """The period FOR SHARE (a concurrent status change waits until this reading is
+        committed, and vice versa), then the meter FOR UPDATE, and the reading it already has."""
+        period = await self._period(user.building_id, period_code, lock="share")
         meter = await self.session.scalar(
             select(MeterDevice)
             .where(MeterDevice.id == meter.id)
@@ -364,19 +455,24 @@ class MetersService:
                 MeterReading.meter_id == meter.id, MeterReading.period_id == period.id
             )
         )
-        is_override_role = user.building_role in OVERRIDE_ROLES
-        if not meter.is_active and not (is_override_role and existing is not None):
+        if not meter.is_active and not (
+            user.building_role in OVERRIDE_ROLES and existing is not None
+        ):
             # A replaced meter only accepts board corrections of readings it already has.
             raise not_found("METER_NOT_FOUND", "Meter not found.")
+        return period, meter, existing
 
-        # 3. Business rules. The month is decided under the locks: a second submission of this
-        # meter or a status change of the requested period waits for this one.
-        target = (
-            (await self._targets(user.building_id, [meter.id], _now()))[meter.id]
-            if membership is not None and membership.can_submit_readings
-            else None
-        )
-        if (
+    def _is_own_retry(
+        self,
+        user: CurrentUserDTO,
+        request: ReadingSubmitRequest,
+        period: ReadingPeriod,
+        target: SubmissionTarget | None,
+        existing: MeterReading | None,
+    ) -> bool:
+        """A retry (double click, timeout) of the resident's own reading, e.g. the final one for
+        last month after which the target moved on: nothing to change."""
+        return (
             target is not None
             and target.period_code != period.period_code
             and period.status == PeriodStatus.OPEN_FOR_RESIDENTS
@@ -387,13 +483,17 @@ class MetersService:
             and request.reason is None
             # The same start too: adding, changing or dropping the bill's reading is a change.
             and self._keeps_start(request, existing)
-        ):
-            # A retry (double click, timeout) of the resident's own reading, e.g. the final one
-            # for last month after which the target moved on: nothing to change.
-            span.set_attribute("meters.reading_source", ReadingSource.RESIDENT.value)
-            return self._reading_response(existing, period), "unchanged"
-        source = self._authorize_submission(user, membership, period, target)
-        span.set_attribute("meters.reading_source", source.value)
+        )
+
+    async def _check_reading_is_free(
+        self,
+        source: ReadingSource,
+        existing: MeterReading | None,
+        meter: MeterDevice,
+        period: ReadingPeriod,
+    ) -> None:
+        """A resident cannot change the board's correction, and nobody a month before a later
+        reading of the meter."""
         if (
             source == ReadingSource.RESIDENT
             and existing is not None
@@ -411,98 +511,52 @@ class MetersService:
                 message="A later period already has a reading for this meter.",
             )
 
-        previous_value, origin = await self._previous(meter, period)
-        if previous_value is None:
-            # A meter without a start (epic E13 R3b): the reading of the last bill when given,
-            # else this reading starts the meter (no consumption, so no anomaly check).
-            # A correction that leaves it out keeps the bill's reading given before; only an
-            # explicit null drops it (owner, 2026-11-21: fixing a typo must not erase it).
-            if request.previous_value is not None:
-                previous_value, origin = request.previous_value, PreviousOrigin.SUBMITTED
-            elif (
-                not _drops_previous(request)
-                and existing is not None
-                and existing.previous_origin == PreviousOrigin.SUBMITTED
-            ):
-                previous_value, origin = existing.previous_value, PreviousOrigin.SUBMITTED
-            else:
-                previous_value, origin = request.value, PreviousOrigin.START
-        elif request.previous_value is not None:
+    async def _reading_start(
+        self,
+        meter: MeterDevice,
+        period: ReadingPeriod,
+        request: ReadingSubmitRequest,
+        existing: MeterReading | None,
+    ) -> tuple[Decimal, PreviousOrigin]:
+        """Where the reading's consumption starts (the rule: `reading_start` in policies.py)."""
+        known_value, known_origin = await self._previous(meter, period)
+        kept = (
+            existing.previous_value
+            if existing is not None and existing.previous_origin == PreviousOrigin.SUBMITTED
+            else None
+        )
+        start = reading_start(
+            (known_value, known_origin) if known_value is not None else None,
+            value=request.value,
+            given=request.previous_value,
+            drops_given=_drops_previous(request),
+            kept=kept,
+        )
+        if start is None:
             raise DomainError(
                 status_code=422,
                 error_code="PREVIOUS_VALUE_NOT_ALLOWED",
                 message="Only the first reading of a meter without a start takes a previous value.",
             )
-        average = calculate_rolling_average_delta(
-            await self._history_deltas(meter.id, period), NO_HISTORY_AVERAGE
-        )
-        check = validate_reading_delta(
-            previous_value,
-            request.value,
-            meter.max_monthly_delta,
-            average,
-            request.confirmation_level,
-        )
-        if check.status == ReadingCheckStatus.ERR_BELOW_PREV:
-            self._raise_for_check(check, previous_value, request.value, average, meter)
+        return start
 
-        # 4. Nothing would change (a double click): no audit row, no event.
-        target = (
-            request.value,
-            previous_value,
-            origin,
-            check.consumption_delta,
-            source,
-            check.is_anomaly_confirmed,
-            user.id,
-        )
-        if (
-            existing is not None
-            and check.status == ReadingCheckStatus.OK
-            and request.reason is None
-            and self._state_of(existing) == target
-        ):
-            return self._reading_response(existing, period), "unchanged"
-
-        if source == ReadingSource.ADMIN_OVERRIDE and existing is not None and not request.reason:
-            raise DomainError(
-                status_code=422,
-                error_code="REASON_REQUIRED",
-                message="A board change to an existing reading needs a reason.",
-            )
-        self._raise_for_check(check, previous_value, request.value, average, meter)
-
-        # 5. Upsert, audit row, event.
-        old_value = existing.value if existing is not None else None
+    async def _store_reading(
+        self,
+        meter: MeterDevice,
+        period: ReadingPeriod,
+        existing: MeterReading | None,
+        state: _ReadingState,
+    ) -> MeterReading:
+        """The meter's reading of the period with this state, new or updated."""
         reading = existing or MeterReading(
             building_id=meter.building_id, meter_id=meter.id, period_id=period.id
         )
-        reading.value = request.value
-        reading.previous_value = previous_value
-        reading.previous_origin = origin
-        reading.consumption_delta = check.consumption_delta
-        reading.source = source
-        reading.is_anomaly_confirmed = check.is_anomaly_confirmed
-        reading.submitted_by_user_id = user.id
+        for field, value in state._asdict().items():
+            setattr(reading, field, value)
         if existing is None:
             self.session.add(reading)
         await self.session.flush()
-
-        self.session.add(
-            MeterReadingLog(
-                reading_id=reading.id,
-                old_value=old_value,
-                new_value=reading.value,
-                source=source,
-                changed_by_user_id=user.id,
-                reason=request.reason or self._default_reason(source, old_value),
-            )
-        )
-        await self.session.flush()
-        self._add_submitted_event(reading, meter, period)
-        return self._reading_response(reading, period), (
-            "created" if existing is None else "updated"
-        )
+        return reading
 
     @staticmethod
     def _keeps_start(request: ReadingSubmitRequest, existing: MeterReading) -> bool:
@@ -514,16 +568,8 @@ class MetersService:
         return not (submitted and _drops_previous(request))
 
     @staticmethod
-    def _state_of(reading: MeterReading) -> tuple:
-        return (
-            reading.value,
-            reading.previous_value,
-            reading.previous_origin,
-            reading.consumption_delta,
-            reading.source,
-            reading.is_anomaly_confirmed,
-            reading.submitted_by_user_id,
-        )
+    def _state_of(reading: MeterReading) -> _ReadingState:
+        return _ReadingState(*(getattr(reading, field) for field in _ReadingState._fields))
 
     @staticmethod
     def _authorize_submission(
@@ -1140,78 +1186,15 @@ class MetersService:
                 message="Missing readings can only be estimated during the board review.",
                 extra={"period_status": PeriodStatus(period.status).value},
             )
-        meters = list(
-            await self.session.scalars(
-                select(MeterDevice)
-                .where(
-                    MeterDevice.building_id == user.building_id,
-                    MeterDevice.apartment_id.is_not(None),
-                    MeterDevice.is_active.is_(True),
-                )
-                .order_by(MeterDevice.id)
-                .with_for_update()
-            )
-        )
-        with_reading = set(
-            await self.session.scalars(
-                select(MeterReading.meter_id).where(MeterReading.period_id == period.id)
-            )
-        )
-        # A later reading's consumption already covers this month (its previous_value is the
-        # reading before this period): an estimate here would count the month twice.
-        with_later_reading = set(
-            await self.session.scalars(
-                select(MeterReading.meter_id)
-                .join(ReadingPeriod, ReadingPeriod.id == MeterReading.period_id)
-                .where(
-                    MeterReading.building_id == user.building_id,
-                    ReadingPeriod.period_code > period.period_code,
-                )
-            )
-        )
-
         estimated = []
         skipped_without_start: list[uuid.UUID] = []
-        for meter in (m for m in meters if m.id not in with_reading | with_later_reading):
-            previous_value, origin = await self._previous(meter, period)
-            if previous_value is None:
+        for meter in await self._meters_to_estimate(user.building_id, period):
+            reading = await self._estimate(meter, period)
+            if reading is None:
                 # Nothing to estimate from: its first reading starts the meter (epic E13 R3b).
                 skipped_without_start.append(meter.id)
                 continue
-            average = calculate_rolling_average_delta(
-                await self._history_deltas(meter.id, period), NO_HISTORY_AVERAGE
-            )
-            if previous_value + average > METER_VALUE_MAX:
-                raise DomainError(
-                    status_code=422,
-                    error_code="ESTIMATE_OUT_OF_RANGE",
-                    message="The estimate does not fit NUMERIC(12, 3); enter this reading by hand.",
-                    extra={"meter_id": str(meter.id)},
-                )
-            reading = MeterReading(
-                building_id=meter.building_id,
-                meter_id=meter.id,
-                period_id=period.id,
-                value=canonical_meter_value(previous_value + average),
-                previous_value=previous_value,
-                previous_origin=origin,
-                consumption_delta=average,
-                source=ReadingSource.AUTO_ESTIMATED,
-                is_anomaly_confirmed=False,
-                submitted_by_user_id=None,
-            )
-            self.session.add(reading)
-            await self.session.flush()
-            self.session.add(
-                MeterReadingLog(
-                    reading_id=reading.id,
-                    old_value=None,
-                    new_value=reading.value,
-                    source=ReadingSource.AUTO_ESTIMATED,
-                    changed_by_user_id=user.id,
-                    reason=ESTIMATE_REASON,
-                )
-            )
+            self._log_change(reading, None, ReadingSource.AUTO_ESTIMATED, user.id, ESTIMATE_REASON)
             estimated.append((reading, meter))
         await self.session.flush()
         for reading, meter in estimated:
@@ -1231,6 +1214,93 @@ class MetersService:
                 for reading, meter in estimated
             ],
             skipped_without_start=skipped_without_start,
+        )
+
+    async def _meters_to_estimate(
+        self, building_id: uuid.UUID, period: ReadingPeriod
+    ) -> list[MeterDevice]:
+        """The active apartment meters without a reading for the period, locked in id order.
+
+        A later reading's consumption already covers this month (its previous_value is the
+        reading before this period): an estimate there would count the month twice.
+        """
+        meters = await self.session.scalars(
+            select(MeterDevice)
+            .where(
+                MeterDevice.building_id == building_id,
+                MeterDevice.apartment_id.is_not(None),
+                MeterDevice.is_active.is_(True),
+            )
+            .order_by(MeterDevice.id)
+            .with_for_update()
+        )
+        with_reading = set(
+            await self.session.scalars(
+                select(MeterReading.meter_id).where(MeterReading.period_id == period.id)
+            )
+        )
+        with_later_reading = set(
+            await self.session.scalars(
+                select(MeterReading.meter_id)
+                .join(ReadingPeriod, ReadingPeriod.id == MeterReading.period_id)
+                .where(
+                    MeterReading.building_id == building_id,
+                    ReadingPeriod.period_code > period.period_code,
+                )
+            )
+        )
+        return [m for m in meters if m.id not in with_reading | with_later_reading]
+
+    async def _estimate(self, meter: MeterDevice, period: ReadingPeriod) -> MeterReading | None:
+        """The meter's estimated reading of the period (its start plus the rolling average),
+        stored; None for a meter without a start."""
+        previous_value, origin = await self._previous(meter, period)
+        if previous_value is None:
+            return None
+        average = calculate_rolling_average_delta(
+            await self._history_deltas(meter.id, period), NO_HISTORY_AVERAGE
+        )
+        if previous_value + average > METER_VALUE_MAX:
+            raise DomainError(
+                status_code=422,
+                error_code="ESTIMATE_OUT_OF_RANGE",
+                message="The estimate does not fit NUMERIC(12, 3); enter this reading by hand.",
+                extra={"meter_id": str(meter.id)},
+            )
+        reading = MeterReading(
+            building_id=meter.building_id,
+            meter_id=meter.id,
+            period_id=period.id,
+            value=canonical_meter_value(previous_value + average),
+            previous_value=previous_value,
+            previous_origin=origin,
+            consumption_delta=average,
+            source=ReadingSource.AUTO_ESTIMATED,
+            is_anomaly_confirmed=False,
+            submitted_by_user_id=None,
+        )
+        self.session.add(reading)
+        await self.session.flush()
+        return reading
+
+    def _log_change(
+        self,
+        reading: MeterReading,
+        old_value: Decimal | None,
+        source: ReadingSource,
+        user_id: uuid.UUID,
+        reason: str,
+    ) -> None:
+        """The audit row of a reading's change (docs/SCHEMA.md, meters_reading_logs)."""
+        self.session.add(
+            MeterReadingLog(
+                reading_id=reading.id,
+                old_value=old_value,
+                new_value=reading.value,
+                source=source,
+                changed_by_user_id=user_id,
+                reason=reason,
+            )
         )
 
     # --- Period status --------------------------------------------------------------------------

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from src.modules.meters.schemas import (
     METER_PRECISION,
     PeriodStatus,
+    PreviousOrigin,
     ReadingSource,
     SubmissionStatus,
     canonical_meter_value,
@@ -272,3 +273,29 @@ def submission_target(
     ):
         return SubmissionTarget(previous_period_code(current), final=True)
     return SubmissionTarget(current, final=False)
+
+
+def reading_start(
+    known: tuple[Decimal, PreviousOrigin] | None,
+    *,
+    value: Decimal,
+    given: Decimal | None,
+    drops_given: bool,
+    kept: Decimal | None,
+) -> tuple[Decimal, PreviousOrigin] | None:
+    """Where a reading's consumption starts, as (previous value, its origin).
+
+    `known` is the meter's own start (its latest earlier reading or its initial value), None for
+    a meter without a start (epic E13 R3b). Such a meter starts at the reading of the last bill
+    when one is `given`, else at the bill's reading `kept` by the reading being corrected (a
+    correction that leaves it out keeps it; only an explicit null, `drops_given`, drops it:
+    owner, 2026-11-21), else at the reading itself (no consumption, so no anomaly check).
+    None: a previous value was given for a meter that has a start (PREVIOUS_VALUE_NOT_ALLOWED).
+    """
+    if known is not None:
+        return None if given is not None else known
+    if given is not None:
+        return given, PreviousOrigin.SUBMITTED
+    if not drops_given and kept is not None:
+        return kept, PreviousOrigin.SUBMITTED
+    return value, PreviousOrigin.START
