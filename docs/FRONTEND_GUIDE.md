@@ -810,3 +810,31 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
   {valid_until}". To the chairman and the board only; the preferences matrix now has **56** rows
   (it had 52).
 
+
+## 22. Translation of user content (epic E15, docs/API.md section 15)
+
+- **Whether to show it:** ask `GET /api/v1/translations` once per session (and after the
+  chairman changes `translation.enabled`); show a small "Translate" button only while `available`
+  is `true`. Where: next to the text of a post (emergency banner, official notice, forum topic,
+  board topic, board-apartment thread), of a comment, of an issue report and of a poll. Never on
+  the caller's own content (`is_mine` of posts and comments, `mine` of issues): the server
+  refuses it with `403 OWN_CONTENT`.
+- **One click, one language:** `POST /api/v1/translations` with `target_locale` = the language of
+  the interface (`session.lang`). There is no language picker. A clear answer `same_language:
+  true` means "already in your language": show a short note and keep the original.
+- **Showing it:** the translated `fields` replace the original in place, as **plain text only**
+  (no `v-html`, no Markdown, links not made clickable), with the mark "Machine translation" and a
+  "Show original" toggle. A poll: replace the title, the description, and each question's text
+  and option's value by their ids; the answers and their ids do not change.
+- **Keeping it:** per entity, `target_locale` and `content_version`, in memory only (never
+  `localStorage`). Drop it when the entity's `edited_at` changes or the language of the interface
+  changes; cancel a running request on a change of route or language (`AbortController`).
+- **Errors:** `403 TRANSLATION_DISABLED` hide the buttons (ask `GET` again later);
+  `404 SOURCE_NOT_FOUND` "This text is no longer available"; `422 NOTHING_TO_TRANSLATE` hide the
+  button for that item; `422 TEXT_TOO_LONG` "Too long to translate"; `429 RATE_LIMITED` "You have
+  translated a lot today; try again in {retry_after_seconds}" (by `reason`: an hour, a day, the
+  association's month); `503 AI_UNAVAILABLE` "Translation is not available right now; try again
+  later".
+- **The chairman:** the settings screen shows `translation.enabled` with the help text "Residents
+  can translate posts, comments, issue reports and polls into the language of their app. The
+  texts are sent to an AI translation service."

@@ -19,13 +19,16 @@ src/
 │   ├── documents/             # The association's documents
 │   ├── chat/                  # The building chat
 │   ├── files/                 # Shared file storage (core_files), used by documents and issues
+│   ├── ai/                    # The AI layer: AiGate, quotas and usage by capability (E15)
+│   ├── translation/           # Translation of user content on a click (E15)
 │   └── building_settings/     # Settings per building (core_building_settings)
 ├── app/                       # Assembly: demo data, the demo switcher, filling the building,
 │                              # the models registry, the OpenAPI export; imported by main.py,
 │                              # CLIs and tests only
 ├── plugins/                   # Plugin names are dotted paths: "common.csv_export"
 │   ├── registry.py            # Protocol definitions & dynamic plugin loader
-│   ├── common/                # Generic: csv_export, email_smtp, telegram, webpush, fcm_push
+│   ├── common/                # Generic: csv_export, email_smtp, telegram, webpush, fcm_push,
+│   │                          # ai_google (E15)
 │   └── countries/             # Country-specific adapters (ISO 3166-1 alpha-2)
 │       └── ee/                # Estonia: the building register
 └── main.py                    # create_app: routers, the event bus, background loops
@@ -699,3 +702,101 @@ building of a new installation").
 - **A meter without a start (R3b):** `meters_devices.initial_value` may be `NULL`; module
   `meters` then takes the first reading's `previous_value` from the request or starts the meter
   with it, and records the origin in `meters_readings.previous_origin` (docs/API.md section 2).
+
+## 16. Rules for every AI capability (epic E15)
+
+Design: docs/epics/E15_AI_TRANSLATION.md. A *capability* is one narrow task a language model does
+for the platform: the translation of user content (section 18) is the first, reading a meter from
+a photo (E6) the next candidate. Every capability keeps these rules:
+1. **Its input is only something already stored that the caller may read** (a record, a stored
+   file), loaded by the server through the owning module's read method. No endpoint takes a text
+   or a file "for the AI".
+2. **A narrow task:** its instruction in code (in English, with a `prompt_version`), an answer
+   schema, and checks of the answer in the feature module. **There is no general "complete this
+   prompt" method** in any protocol, plugin, gateway or endpoint: this is what keeps the server
+   from becoming a proxy to the provider.
+3. **A quota in the capability's own unit**, charged before the call through `AiGate`
+   (section 17); a failed call still counts, a cached answer never does.
+4. **Off by default, twice:** a provider plugin offering the capability, and the chairman's
+   building setting of the feature module.
+5. **The answer is a suggestion or a translation, never an action:** nothing is stored or sent in
+   a person's name without that person's confirmation.
+6. **Nothing of it in logs, spans or errors:** neither the input, nor the answer, nor the
+   provider's text. Counters carry the capability and a result code only.
+7. **A new capability** is a member of `Capability`, a `Protocol` with its field on `AiProvider`
+   and an accessor of `PluginRegistry` (`src/plugins/registry.py`), its instruction in the
+   provider plugin, an endpoint in the gateway protocol, its unit (`UNITS`) and server switch
+   (`SWITCHES` and an `AI_<CAPABILITY>_ENABLED` setting), and a migration that adds it to the
+   `capability` checks of the `ai_*` tables (`CAPABILITY_CHECK`). The quotas, the counters and
+   the code of `AiGate` do not change. Guard tests fail while one of these places is missing.
+
+## 17. Module `ai` (the AI layer, epic E15 task T1)
+
+Tables: docs/SCHEMA.md section 15. Settings: docs/DEPLOYMENT.md, "AI providers".
+- **Capabilities:** `Capability` (`TRANSLATION`) in `src/plugins/registry.py`, which plugins
+  share; the unit of each (`CHARACTERS`) in `ai/schemas.py`. The contracts are `typing.Protocol`s
+  in `src/plugins/registry.py`:
+  `TextTranslation.translate(fields, target_locale) -> TranslationResult`. Every result carries
+  `AiUsage` (units, tokens in and out, model, prompt version) for the counters.
+- **One AI provider** (`AiProvider`: `name`, `capabilities`, and the implementations) is
+  registered by a plugin (`common.ai_google`, later `common.ai_gateway`); a second one fails at
+  start-up. The registry has one accessor per capability (`text_translation()`), which returns
+  the implementation or `None`; `ai_capabilities()` lists what the provider offers.
+- **`AiGate`** (`ai/service.py`), the only way a feature module reaches the provider:
+  `available(capability)` (a provider offers it and `AI_<CAPABILITY>_ENABLED` is on), and
+  `await gate.run(user_id, capability, units, limits, call)`, which charges the quota
+  (docs/SCHEMA.md section 15) on the request's session and commits it before the call (the
+  caller has no unsaved changes then), so a failed call still counts and no transaction stays
+  open while the provider answers; then it takes a slot of the installation's semaphore
+  (`AI_MAX_CONCURRENT_CALLS`), applies the deadline (`AI_TIMEOUT_SECONDS`), makes `call` and
+  turns a provider failure into `503 AI_UNAVAILABLE`. `failed_check(capability, usage)` counts an
+  answer the feature module refused and returns the same 503. The limits
+  (`AiLimits`: calls per user per hour, units per user per day, units per installation per month,
+  `None` for no monthly limit; the month is counted either way)
+  come from the feature module's settings, so each capability has its own.
+- **Errors:** `429 RATE_LIMITED` with `capability`, `reason` (`USER_HOURLY`, `USER_DAILY`,
+  `INSTALLATION_MONTHLY`), `retry_after_seconds` and `Retry-After`; `503 AI_UNAVAILABLE`. A plugin
+  raises `AiProviderError(code)` with a machine code only (`UNREACHABLE`, `BAD_STATUS`,
+  `REFUSED`, `BAD_ANSWER`, `BAD_REQUEST` for a call the plugin cannot make), never the
+  provider's text; the gate adds `TIMEOUT`. `run` itself refuses a capability that is not
+  available (503), so a feature module cannot skip the server's switch.
+- **The janitor** (`ai/janitor.py`, `AI_JANITOR_ENABLED`, hourly under
+  `pg_try_advisory_xact_lock`) deletes the per-user usage older than 2 days.
+- **Observability:** the log line `ai_call` (capability, result code, units, tokens, duration;
+  never text) and the counters `ai.calls{capability, result}` and `ai.units{capability}`.
+- **Shared text helpers** in `src/core/text_masking.py`: `mask(fields)` replaces e-mail addresses,
+  phone numbers, IBANs and links by placeholders `⟦n⟧` and returns the map to restore them;
+  `numbers(text)` is the multiset of digit groups for the check of an answer. Any text capability
+  uses them.
+
+## 18. Module `translation` (epic E15 task T2)
+
+Table: docs/SCHEMA.md section 16. API: docs/API.md section 15.
+- **Sources:** `translation/sources.py` holds a table keyed by `EntityType` (`POST`, `COMMENT`,
+  `ISSUE`, `POLL`); each entry calls the owning module's public read method
+  (`CommunicationService.translatable_post` and `translatable_comment`,
+  `IssuesService.translatable_issue`, `GovernanceService.translatable_poll`), which applies the same
+  visibility as that module's `GET` and returns a `TranslatableText` (the fields, whether the caller
+  wrote it). The DTO lives in `src/core/translatable.py` so the modules of the content do not depend
+  on `translation`. A test checks that every member has a source.
+- **The order of a request** (`TranslationService.translate`): the switches (server, building
+  setting `translation.enabled`); the source (`404 SOURCE_NOT_FOUND`); own content (`403`); the
+  length rules (`422`); the hash; `same_language` for a clear case (Cyrillic for `ru`) without a
+  call; the cache; the single flight (below) and the cache again; masking; `AiGate.run` with the
+  characters of the masked fields; the checks of the answer (`translation/policies.py`: same keys,
+  no empty field, the same placeholders, no link or contact added (every one of the source is a
+  placeholder), the same numbers, length 0.3-3x); a language the provider reports outside `en`,
+  `et`, `ru` becomes `other`; unmasking; storing the row and deleting the entity's rows with another
+  hash.
+- **Single flight in the process:** an installation is one process (docs/PERFORMANCE.md), so
+  requests for the same cache key wait for the first one in memory (`translation/flight.py`)
+  and then read its row. A follower ends its read transaction before it waits, so no database
+  connection is held during the call; when the provider failed the leader (503), its followers
+  answer the same without a call of their own. Should two processes ever
+  translate the same key, the second insert is ignored (`ON CONFLICT DO NOTHING`).
+- **The instruction** (`prompt_version` `t1`) is the provider plugin's, in English, one for every
+  target language; the module sends the fields as JSON data, never inside the instruction.
+- **The janitor** (`translation/janitor.py`, `TRANSLATION_JANITOR_ENABLED`, hourly under
+  `pg_try_advisory_xact_lock`) deletes rows older than `AI_TRANSLATION_CACHE_DAYS`.
+- **Privacy:** only the translatable fields are sent; never names, badges, apartments or the user
+  id. No text or translation in logs, spans or errors.

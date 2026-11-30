@@ -7,6 +7,7 @@ Each module that introduces models MUST add its import here (see docs/BACKEND_CO
 from src.core.database import Base
 from src.core.domain_events import DomainEventRecord  # noqa: F401
 from src.core.instance import InstanceRecord  # noqa: F401
+from src.modules.ai.models import AiUsageMonth, AiUserUsage  # noqa: F401
 from src.modules.auth.models import (  # noqa: F401
     AuthAttempt,
     AuthInvitation,
@@ -46,5 +47,6 @@ from src.modules.property.models import (  # noqa: F401
     RegistryCallDay,
     User,
 )
+from src.modules.translation.models import TranslationCacheRow  # noqa: F401
 
 __all__ = ["Base"]

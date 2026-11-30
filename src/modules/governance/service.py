@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
+from src.core.translatable import TranslatableText
 from src.modules.governance.events import PollOpened
 from src.modules.governance.models import (
     Ballot,
@@ -378,6 +379,24 @@ class GovernanceService:
 
     async def get_poll(self, user: CurrentUserDTO, poll_id: uuid.UUID) -> PollView:
         return await self._view(user, await self._visible_poll(user, poll_id))
+
+    async def translatable_poll(
+        self, user: CurrentUserDTO, poll_id: uuid.UUID
+    ) -> TranslatableText | None:
+        """The texts of a poll the caller sees (GET /polls/{id}), for the translation
+        (docs/ARCHITECTURE.md 18): title, description, then each question followed by its
+        options, in the order of the poll. None when it is not visible."""
+        try:
+            poll = await self._visible_poll(user, poll_id)
+        except DomainError:  # its only error is the not found of GET
+            return None
+        questions, options = await self._questions(poll.id)
+        fields = {"title": poll.title, "description": poll.description or ""}
+        for question in questions:
+            fields[f"question:{question.id}"] = question.text
+            for option in options.get(question.id, []):
+                fields[f"option:{option.id}"] = option.value
+        return TranslatableText(fields=fields, is_own=poll.created_by_user_id == user.id)
 
     async def get_results(self, user: CurrentUserDTO, poll_id: uuid.UUID) -> PollResults:
         """Totals of a poll: the board from opening, everyone else who sees it after closing.

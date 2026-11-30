@@ -966,3 +966,67 @@ the document's id; this table holds what the document is and who may see it.*
 - **Not in backups:** database backups (docs/BACKLOG.md B-3) leave out the data of this table
   (`pg_dump --exclude-table-data=chat_messages`), so a message never outlives its 2 hours there.
 - Seeding writes no messages.
+
+## 15. Module: `ai` (the AI layer, epic E15 task T1)
+
+*Migration 040. The usage of the installation's AI provider, by capability (docs/ARCHITECTURE.md
+section 17). Counts only: no text, no image, no answer of the provider.*
+
+### Table: `ai_usage_months`
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `capability` | `VARCHAR(32)` | `PK (with month), CHECK IN ('TRANSLATION')` | The capability; E6 adds its own |
+| `month` | `DATE` | `PK (with capability), CHECK day = 1` | The first day of the UTC month |
+| `units` | `BIGINT` | `NOT NULL, CHECK >= 0` | Units charged this month (characters for `TRANSLATION`) |
+| `calls` | `INTEGER` | `NOT NULL, CHECK >= 0` | Calls to the provider this month |
+
+### Table: `ai_user_usage`
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `user_id` | `UUID` | `PK (with capability, hour), FK(core_users.id) ON DELETE CASCADE` | Who asked; never exported or shown |
+| `capability` | `VARCHAR(32)` | `PK, CHECK IN ('TRANSLATION')` | |
+| `hour` | `TIMESTAMPTZ` | `PK, CHECK whole hour` | The UTC hour |
+| `units` | `INTEGER` | `NOT NULL, CHECK >= 0` | Units charged in that hour |
+| `calls` | `INTEGER` | `NOT NULL, CHECK >= 0` | Calls in that hour |
+
+- **Charging** (`AiGate`): before a call, on the request's session and committed before the call, an
+  atomic `INSERT ... ON CONFLICT DO UPDATE ... WHERE` per table checks the user's calls of the hour,
+  the user's units of the UTC day (the sum of that day's hours) and the installation's units of the
+  month against the limits; one refused limit rolls the charge back and answers `429`. The call is
+  made after the commit, so a failed call still counts.
+- Rows of `ai_user_usage` older than 2 days are deleted by the charge of the same user on the way
+  (never another user's, so charges of different users do not lock each other) and by the hourly
+  loop `ai/janitor.py` (`AI_JANITOR_ENABLED`, under `pg_try_advisory_xact_lock`). `ai_usage_months`
+  keeps one small row per capability and month and is not cleaned.
+
+## 16. Module: `translation` (epic E15 task T2)
+
+*Migration 041. API: docs/API.md section 15.*
+
+### Table: `trans_cache`
+*(Translations of user content, shared by every reader of the entity. Resident content like their
+sources: never logged.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PK` | |
+| `entity_type` | `VARCHAR(16)` | `NOT NULL, CHECK IN ('POST', 'COMMENT', 'ISSUE', 'POLL')` | |
+| `entity_id` | `UUID` | `NOT NULL` | No foreign key: the sources live in four modules; rows of a source that is gone are never served and expire |
+| `target_locale` | `VARCHAR(2)` | `NOT NULL, CHECK IN ('en', 'et', 'ru')` | |
+| `content_sha256` | `VARCHAR(64)` | `NOT NULL, CHECK ~ '^[0-9a-f]{64}$'` | SHA-256 (hex) of the source fields with their keys and order; the API's `content_version` |
+| `prompt_version` | `VARCHAR(16)` | `NOT NULL` | Version of the instruction and checks; a new one makes new rows |
+| `source_locale` | `VARCHAR(8)` | `NOT NULL, CHECK IN ('en', 'et', 'ru', 'other')` | The language the model found |
+| `fields` | `JSONB` | `NOT NULL` | The translated fields by their keys (`title`, `body`, `description`, `question:<id>`, `option:<id>`); `{}` when the model found the text already in the target language |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL` | |
+
+- `uq_trans_cache_key`: `UNIQUE (entity_type, entity_id, target_locale, content_sha256,
+  prompt_version)`; `ix_trans_cache_created`: `(created_at)` for the expiry.
+- **Single flight:** in the process (docs/ARCHITECTURE.md section 18): a second request for the
+  same key waits for the first and reads its row; an insert of a key that exists is ignored
+  (`ON CONFLICT DO NOTHING`).
+- **Stale rows:** storing a translation of an entity deletes its rows with another
+  `content_sha256` (in every language). A request that read the text just before an edit and
+  stores just after it deletes the new version's rows; nothing wrong is ever served (the key has
+  the hash), the next reader only pays for one more translation; accepted for the simpler
+  rule. The loop `translation/janitor.py` (hourly, under `pg_try_advisory_xact_lock`) deletes
+  rows older than `AI_TRANSLATION_CACHE_DAYS` (30).
+- Seeding writes no rows.

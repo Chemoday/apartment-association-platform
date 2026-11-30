@@ -1,12 +1,14 @@
-"""Bounded outbound requests of plugins that read public registers (docs/ARCHITECTURE.md 13).
+"""Bounded outbound requests of plugins (docs/ARCHITECTURE.md 13 and 17).
 
-Only the hosts a caller allows, no redirects, a short timeout, a capped response read as a
-stream, a generic User-Agent without data of the association or the user. Errors carry no
-provider text and no URL (a URL can hold a query).
+Only the hosts a caller allows, https only, no redirects, one deadline for the whole exchange, a
+capped response read as a stream, a generic User-Agent without data of the association or the
+user. Errors carry no provider text and no URL (a URL can hold a query), and never the headers
+(they can hold a key).
 """
 
 import asyncio
 import json
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -36,14 +38,53 @@ async def get_json(
     A 4xx answer with a JSON body is returned (the caller decides, e.g. "not found"); a 5xx, a
     body that is not JSON or is larger than MAX_RESPONSE_BYTES raises.
     """
+    return await _json_exchange(
+        "GET", url, allowed_hosts, transport, TIMEOUT_SECONDS, params=params
+    )
+
+
+async def post_json(
+    url: str,
+    allowed_hosts: frozenset[str],
+    *,
+    json_body: Mapping[str, Any] | None = None,
+    form: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
+    deadline_seconds: float = TIMEOUT_SECONDS,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[int, Any]:
+    """POST a JSON body (or a form) to `url` and return (status, parsed JSON), like get_json.
+
+    `headers` may carry a credential; it is never logged nor part of an error.
+    """
+    return await _json_exchange(
+        "POST",
+        url,
+        allowed_hosts,
+        transport,
+        deadline_seconds,
+        json_body=json_body,
+        form=form,
+        headers=headers,
+    )
+
+
+async def _json_exchange(
+    method: str,
+    url: str,
+    allowed_hosts: frozenset[str],
+    transport: httpx.AsyncBaseTransport | None,
+    deadline_seconds: float,
+    **request: Any,
+) -> tuple[int, Any]:
     host = httpx.URL(url).host
     if host not in allowed_hosts or not url.startswith("https://"):
         raise OutboundError("HOST_NOT_ALLOWED")
     try:
         # One deadline for the whole exchange: httpx's timeout is per phase, so a source that
         # trickles bytes would otherwise keep the request open.
-        async with asyncio.timeout(TIMEOUT_SECONDS):
-            status, raw = await _exchange(url, params, transport)
+        async with asyncio.timeout(deadline_seconds):
+            status, raw = await _exchange(method, url, transport, deadline_seconds, **request)
     except TimeoutError:
         raise OutboundError("UNREACHABLE") from None
     if status >= 500 or 300 <= status < 400:
@@ -57,11 +98,19 @@ async def get_json(
 
 
 async def _exchange(
-    url: str, params: dict[str, str], transport: httpx.AsyncBaseTransport | None
+    method: str,
+    url: str,
+    transport: httpx.AsyncBaseTransport | None,
+    deadline_seconds: float,
+    *,
+    params: dict[str, str] | None = None,
+    json_body: Mapping[str, Any] | None = None,
+    form: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes]:
     try:
         async with httpx.AsyncClient(
-            timeout=TIMEOUT_SECONDS,
+            timeout=deadline_seconds,
             follow_redirects=False,
             transport=transport,
             # identity: the size cap then counts what arrives, no compressed bomb is inflated
@@ -71,7 +120,14 @@ async def _exchange(
                 "Accept-Encoding": "identity",
             },
         ) as client:
-            async with client.stream("GET", url, params=params) as response:
+            async with client.stream(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                data=form,
+                headers=dict(headers or {}),
+            ) as response:
                 chunks: list[bytes] = []
                 size = 0
                 async for chunk in response.aiter_raw():

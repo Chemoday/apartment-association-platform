@@ -62,6 +62,8 @@ Section 7 adds `INVALID_CREDENTIALS`, `SESSION_EXPIRED` (401), `CSRF_CHECK_FAILE
 
 Section 14 (the building chat) adds `CHAT_DISABLED` (409) and reuses `FORBIDDEN` (403), `INVALID_AUTHOR_APARTMENT` (422) and `RATE_LIMITED` (429).
 
+Section 15 (translation of user content, epic E15) adds `OWN_CONTENT`, `TRANSLATION_DISABLED` (403), `SOURCE_NOT_FOUND` (404), `NOTHING_TO_TRANSLATE`, `TEXT_TOO_LONG` (422) and `AI_UNAVAILABLE` (503), and reuses `RATE_LIMITED` (429).
+
 Section 1 ("Building register facts", epic E12) adds `REGISTRY_NOT_ENABLED`, `REGISTRY_BUILDING_NOT_FOUND` (404), `NO_REGISTRY_PROPOSAL` (409) and `REGISTRY_UNAVAILABLE` (503).
 
 ### Author badge rules (`property.policies.format_author_badge`)
@@ -2622,6 +2624,7 @@ Every endpoint needs a signed-in user of the building.
 | `maintenance.overdue_reminder_days` | `INTEGER` | 7 | 1..30 | Days between the reminders of an overdue maintenance task (epic E10) |
 | `chat.enabled` | `BOOLEAN` | `false` | | The building chat of section 14 is on; turning it off hides its messages at once (deleted within a minute) |
 | `auth.privacy_notice_url` | `URL` | `""` | | The association's own privacy notice, linked by the join page instead of the platform's template (section 7, epic E13 R4c) |
+| `translation.enabled` | `BOOLEAN` | `false` | | Residents may translate posts, comments, issue reports and polls into the language of their interface (section 15, epic E15); the texts are sent to the server's AI provider |
 
 ### `GET /api/v1/settings` (chairman and board)
 `{"settings": [SettingView, ...]}`, every declared setting, ordered by `key`. Anyone else:
@@ -3421,3 +3424,85 @@ is off (both checked before the body and the apartment).
 | 409 | `CHAT_DISABLED` |
 | 422 | `VALIDATION_ERROR`, `INVALID_AUTHOR_APARTMENT` |
 | 429 | `RATE_LIMITED` |
+
+## 15. Translation of user content (`translation`), epic E15
+
+A resident translates a text of the building into the language of their interface with one
+click (docs/epics/E15_AI_TRANSLATION.md). The server reads the text itself: no endpoint accepts a
+text to translate. Every endpoint needs a signed-in user of the building.
+- **Available** only when the server has an AI provider for the translation (docs/DEPLOYMENT.md,
+  "AI providers") and the chairman turned on the building setting `translation.enabled`
+  (section 9, `false` by default).
+- **What can be translated** (`entity_type`): `POST` (any post type: `title`, `body`),
+  `COMMENT` (`body`), `ISSUE` (`title`, `description`), `POLL` (`title`, `description`, the
+  `text` of each question, the `value` of each option). The caller must be able to read it
+  exactly as through its own `GET`; a hidden comment has no text to translate.
+- **Never the caller's own content:** `403 OWN_CONTENT`.
+- **Shared cache:** a translation is stored per entity, target language and version of the text,
+  and served to every reader of the entity; a cached answer costs no quota. An edit makes a new
+  version.
+- The translation is made by a language model; links, e-mail addresses, phone numbers and IBANs
+  are kept as they are and never sent to the provider. The answer is plain text.
+
+### `GET /api/v1/translations`
+```json
+{"available": true, "max_chars": 12000}
+```
+- `available`: the server offers the translation and the building has it on. The client shows
+  the "Translate" button only then.
+- `max_chars`: the largest text (all fields together) that can be translated at once.
+
+### `POST /api/v1/translations`
+```json
+{"entity_type": "POST", "entity_id": "uuid", "target_locale": "ru"}
+```
+- `target_locale`: `en`, `et` or `ru`; the client sends the language of its interface.
+- Response `200` (`TranslationView`):
+```json
+{
+  "entity_type": "POST",
+  "entity_id": "uuid",
+  "target_locale": "ru",
+  "source_locale": "et",
+  "same_language": false,
+  "content_version": "9f2c...e1",
+  "fields": {
+    "title": "...",
+    "body": "...",
+    "description": null,
+    "questions": null
+  }
+}
+```
+- `source_locale`: the language the model found, `en`, `et`, `ru` or `other`.
+- `same_language: true`: the text is already in `target_locale`; `fields` then hold the original
+  text. When the server sees it without asking the provider (a Russian text for `ru`), no quota
+  is used; when the model says so, the call counted like any other.
+- `content_version`: the SHA-256 (hex) of the source fields; it changes when the text is edited.
+  The client keeps a translation per entity and version.
+- `fields`: the fields of the entity type, the others `null`. For a poll, `questions` is
+  `[{"question_id": "uuid", "text": "...", "options": [{"option_id": "uuid", "value": "..."}]}]`
+  in the order of the poll. An empty field of the source (a poll without a description) is
+  `""` and is not sent to the provider.
+- **Quotas** (server settings, docs/DEPLOYMENT.md): new translations per user per hour,
+  characters per user per UTC day, and characters per installation per UTC month when the operator
+  sets that limit (none by default). A translation is
+  counted before the provider is asked, so a failed one counts too; a cached one never does.
+  Exceeded: `429 RATE_LIMITED` with `capability: "TRANSLATION"`, `reason` (`USER_HOURLY`,
+  `USER_DAILY`, `INSTALLATION_MONTHLY`), `retry_after_seconds` and a `Retry-After` header.
+- `403 TRANSLATION_DISABLED`: the server has no provider for it, or the building has it off.
+- `404 SOURCE_NOT_FOUND`: no such entity, or the caller may not read it.
+- `422 NOTHING_TO_TRANSLATE`: fewer than 4 characters, no letter, or a hidden comment.
+  `422 TEXT_TOO_LONG`: the fields together are longer than `max_chars`.
+- `503 AI_UNAVAILABLE`: the provider did not answer in time, refused, or its answer failed the
+  checks (a field missing or empty, a number, link or contact changed, a link or contact added,
+  a length far from the source). Nothing is cached then; the client may offer to try again later.
+
+### Error codes of this section
+| Status | `error_code` |
+| :--- | :--- |
+| 403 | `OWN_CONTENT`, `TRANSLATION_DISABLED` |
+| 404 | `SOURCE_NOT_FOUND` |
+| 422 | `VALIDATION_ERROR`, `NOTHING_TO_TRANSLATE`, `TEXT_TOO_LONG` |
+| 429 | `RATE_LIMITED` |
+| 503 | `AI_UNAVAILABLE` |

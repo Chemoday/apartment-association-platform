@@ -52,6 +52,7 @@ _MODULE_SETTING_MODULES = (
     "src.modules.issues.settings",
     "src.modules.maintenance.settings",
     "src.modules.chat.settings",
+    "src.modules.translation.settings",
 )
 
 MAX_VALUES_PER_REQUEST = 50

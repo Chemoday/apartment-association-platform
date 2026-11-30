@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from src.plugins import outbound
-from src.plugins.outbound import OutboundError, get_json
+from src.plugins.outbound import OutboundError, get_json, post_json
 from tests.plugins.streams import streamed
 
 URL = "https://register.example/api"
@@ -95,4 +95,57 @@ async def test_one_deadline_for_a_source_that_trickles(monkeypatch: pytest.Monke
         await get_json(
             URL, {}, HOSTS, transport(lambda request: httpx.Response(200, stream=Trickle()))
         )
+    assert caught.value.reason == "UNREACHABLE"
+
+
+# --- POST (the AI providers, epic E15) ----------------------------------------------------------
+
+
+async def test_post_sends_json_and_the_headers_of_the_caller() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return streamed(200, json_body={"ok": 1})
+
+    answer = await post_json(
+        URL,
+        HOSTS,
+        json_body={"a": "\u00e4"},
+        headers={"x-goog-api-key": "secret"},
+        transport=transport(handler),
+    )
+
+    assert answer == (200, {"ok": 1})
+    (request,) = seen
+    assert request.method == "POST"
+    assert json.loads(request.content) == {"a": "\u00e4"}
+    assert request.headers["x-goog-api-key"] == "secret"
+    assert "secret" not in str(request.url)
+
+
+async def test_post_sends_a_form() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return streamed(200, json_body={})
+
+    await post_json(URL, HOSTS, form={"grant_type": "x"}, transport=transport(handler))
+
+    assert seen[0].content == b"grant_type=x"
+    assert seen[0].headers["content-type"] == "application/x-www-form-urlencoded"
+
+
+async def test_post_only_to_allowed_hosts_and_with_its_own_deadline() -> None:
+    with pytest.raises(OutboundError) as caught:
+        await post_json("https://elsewhere.example/x", HOSTS, json_body={})
+    assert caught.value.reason == "HOST_NOT_ALLOWED"
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(1)
+        return streamed(200, json_body={})
+
+    with pytest.raises(OutboundError) as caught:
+        await post_json(URL, HOSTS, json_body={}, deadline_seconds=0.1, transport=transport(slow))
     assert caught.value.reason == "UNREACHABLE"

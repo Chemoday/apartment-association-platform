@@ -18,6 +18,7 @@ from src.core.frontend import mount_frontend
 from src.core.headers import SecurityHeadersMiddleware
 from src.core.health import router as health_router
 from src.core.telemetry import configure_logging, setup_telemetry, shutdown_tracing
+from src.modules.ai.janitor import run_janitor_loop as run_ai_janitor_loop
 from src.modules.auth.background import BackgroundWork
 from src.modules.auth.cleanup import run_cleanup_loop
 from src.modules.auth.mail import auth_catalog
@@ -57,6 +58,9 @@ from src.modules.notifications.scheduler import Scheduler, run_scheduler_loop
 from src.modules.notifications.service import NotificationsSubscriber
 from src.modules.property.registry_watch import RegistryWatch, run_watch_loop
 from src.modules.property.router import router as property_router
+from src.modules.translation.flight import Flights
+from src.modules.translation.janitor import run_janitor_loop as run_translation_janitor_loop
+from src.modules.translation.router import router as translation_router
 from src.plugins.registry import build_plugin_registry
 
 
@@ -130,6 +134,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 run_chat_purge_loop(lambda: app.state.chat_session_factory), name="chat-purge"
             )
         )
+    if settings.AI_JANITOR_ENABLED:
+        loops.append(
+            asyncio.create_task(
+                run_ai_janitor_loop(lambda: app.state.ai_session_factory), name="ai-janitor"
+            )
+        )
+    if settings.TRANSLATION_JANITOR_ENABLED:
+        loops.append(
+            asyncio.create_task(
+                run_translation_janitor_loop(
+                    lambda: app.state.translation_session_factory,
+                    settings.AI_TRANSLATION_CACHE_DAYS,
+                ),
+                name="translation-janitor",
+            )
+        )
     await app.state.auth_passwords.warm_up()  # the dummy hash for unknown e-mails
     yield
     await app.state.auth_background.drain(
@@ -175,6 +195,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(maintenance_router)
     app.include_router(documents_router)
     app.include_router(chat_router)
+    app.include_router(translation_router)
+    app.state.translation_flights = Flights()  # one flight per text at a time (E15)
+    app.state.translation_session_factory = async_session_factory  # the janitor; tests swap it
     # Posts go out even without notifications; the factory is read on every tick (tests swap it).
     app.state.maintenance_session_factory = async_session_factory
     app.state.maintenance_publisher = Publisher(
@@ -206,6 +229,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lambda: app.state.settings,
     )
     app.state.auth_passwords = PasswordHashing()  # at most 2 Argon2id hashes at once
+    # The AI provider's calls at once per installation (docs/ARCHITECTURE.md 17).
+    app.state.ai_semaphore = asyncio.Semaphore(settings.AI_MAX_CONCURRENT_CALLS)
+    app.state.ai_session_factory = async_session_factory  # the AI janitor; tests swap it
     if settings.NOTIFICATIONS_ENABLED:
         validate_channel_settings(settings, plugins)
         app.include_router(notifications_router)
