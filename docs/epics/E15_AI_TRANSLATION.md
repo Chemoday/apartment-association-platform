@@ -54,7 +54,7 @@ commit; where they differ, the contract wins.
 | 3 | "Write, translate, delete" (the server as a proxy) | Own content is refused (`403 OWN_CONTENT`). A second account needs an invitation or a join code from the chairman, and a post is seen by the whole building. Quotas per resident (calls per hour, characters per day) and per installation (characters per month) are charged **before** the call, so a failing call still counts. A resident at the daily limit every day spends at most what the monthly quota of the installation allows (cents at Flash-Lite prices). |
 | 4 | Edits to bypass the cache | A new text is a new translation and costs quota. |
 | 5 | Prompt injection: the text tells the model to write something else (a phishing link, "no outage", other numbers) | The text is sent as JSON data next to a fixed instruction, the answer must match a JSON schema with the same keys, and the module checks it: no empty field, length within 0.3-3x of the source, the same placeholders, no link or contact added, the same numbers. Links, e-mail addresses and phone numbers are replaced by placeholders before the call, so the model can neither see nor change them. A failed check is `503 AI_UNAVAILABLE` and is not cached. The client shows the result as plain text, marked as a machine translation, with "Show original". |
-| 6 | Personal data in the text reaches the provider | E-mail addresses, phone numbers, IBANs and links are masked (rule 5). Names in free text cannot be masked reliably; the chairman's screen says that texts are sent to the provider, and the association's privacy notice names it. Only paid terms (no training on the data, a data processing addendum). Where the text is processed is the operator's choice of location: an EU region where the model is offered, or `global`, where Google decides (open, section 10). |
+| 6 | Personal data in the text reaches the provider | E-mail addresses, phone numbers, IBANs and links are masked (rule 5). Names in free text cannot be masked reliably; the chairman's screen says that texts are sent to the provider, and the association's privacy notice names it. Only paid terms (no training on the data, a data processing addendum). Where the text is processed is the operator's choice of location: `global` by the owner's decision (Google decides), or an EU region where the model is offered (section 10). |
 | 7 | Text in logs, spans or errors | Never: neither the source, nor the translation, nor the provider's answer. Logs carry codes and counts only. |
 | 8 | A leaked key | The key lives in `.env` like the other secrets, is sent in a header (never `?key=` in a URL), is never logged. The operator's documented limits: a project only for this, a budget alert and a lowered requests-per-minute quota (a budget does not stop spending, a quota does); an AI Studio key restricted to the server's IP and the one API. With a gateway the installations hold no key at all. |
 | 9 | A slow provider holds the server | One deadline for the whole call, at most `AI_MAX_CONCURRENT_CALLS` calls at a time per installation, no database transaction open during the call. |
@@ -155,7 +155,8 @@ capability shares, a plugin knows the provider.
 
 - The association is the controller; the provider is a processor (or a sub-processor of a
   hosting company). Only paid terms of the provider; with Vertex AI an EU region where the model
-  is offered (on 2026-11-30 the 3.x Flash-Lite models answered only on `global`, see section 10).
+  is offered, or `global` (the owner's choice for now: the 3.x Flash-Lite models answer only
+  there, section 10).
 - The chairman turns the translation on knowing that texts are sent to the provider: the help
   text of the setting says so. The association names the provider in its own privacy notice;
   the platform's template notice (epic E13 R4c) covers join requests only, which are never
@@ -208,11 +209,9 @@ PR 1:
   `thinkingLevel` `MINIMAL`; a notice of two fields costs about 340 tokens in and 70 out (about
   $0.0003). Open: whether a regular Vertex AI project with billing gets the models in an EU
   region; retention for abuse monitoring; the retirement date of 3.5 Flash-Lite.
-- **Open for the owner (data residency):** with today's models `global` is the only location
-  that works, so the text of a translation may be processed outside the EU. Either accept
-  `global` (and say so in the chairman's help text and the privacy guidance), or require an EU
-  region and wait for, or pay for, a project where the model is offered there.
-- **Open:** whether an express mode key of a Google AI Studio project runs on paid terms (no
-  training on the data, the data processing addendum) or on a free tier; check the project's
-  billing before real texts are sent.
+- **Decided by the owner (2026-11-30):** the location `global` is accepted: Google, the provider
+  the associations trust, decides where a translation is processed; no EU region is required.
+  The provider project runs with billing (Vertex AI does not run without it), so its paid terms
+  apply. The model stays `gemini-3.5-flash-lite`: it translated well in the live check, and 2.5
+  Flash-Lite is no longer offered on Vertex AI.
 - Whether an AI Studio key can be restricted to an IP address for the Gemini API.
