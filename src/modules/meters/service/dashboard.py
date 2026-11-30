@@ -21,7 +21,8 @@ from src.modules.meters.schemas import (
     NextSubmission,
     PeriodStatus,
 )
-from src.modules.meters.service.common import MeterHistories, ReadingStore, period_dto, summary
+from src.modules.meters.service.common import MeterHistories, period_dto, summary
+from src.modules.meters.service.store import ReadingStore
 from src.modules.property.schemas import CurrentUserDTO
 
 

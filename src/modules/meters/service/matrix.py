@@ -17,7 +17,8 @@ from src.modules.meters.schemas import (
     ResourceBalance,
     canonical_meter_value,
 )
-from src.modules.meters.service.common import ReadingStore, period_dto, summary
+from src.modules.meters.service.common import period_dto, summary
+from src.modules.meters.service.store import ReadingStore
 from src.modules.property.schemas import CurrentUserDTO, ObjectKind
 from src.modules.property.service import BuildingService
 from src.plugins.registry import ReadingExporter, ReadingExportRow

@@ -26,7 +26,8 @@ from src.modules.meters.schemas import (
     ReadingSource,
     ReadingSubmitRequest,
 )
-from src.modules.meters.service.common import NO_HISTORY_AVERAGE, STAFF_VIEW_ROLES, ReadingStore
+from src.modules.meters.service.common import NO_HISTORY_AVERAGE, STAFF_VIEW_ROLES
+from src.modules.meters.service.store import ReadingStore
 from src.modules.property.schemas import BILLING_ROLES, ApartmentMembershipDTO, CurrentUserDTO
 
 OVERRIDE_ROLES = BILLING_ROLES

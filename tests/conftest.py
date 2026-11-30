@@ -81,10 +81,10 @@ METERS_TEST_NOW = datetime(2026, 10, 15, 9, 0, tzinfo=UTC)
 
 @pytest.fixture(autouse=True)
 def meters_now(monkeypatch: pytest.MonkeyPatch) -> Callable[[datetime], None]:
-    """Sets the meters clock (`src.modules.meters.service.common._now`) for the rest of the test."""
+    """Sets the meters clock (`src.modules.meters.service.store._now`) for the rest of the test."""
 
     def set_now(now: datetime) -> None:
-        monkeypatch.setattr("src.modules.meters.service.common._now", lambda: now)
+        monkeypatch.setattr("src.modules.meters.service.store._now", lambda: now)
 
     set_now(METERS_TEST_NOW)
     return set_now

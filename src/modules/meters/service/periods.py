@@ -23,7 +23,8 @@ from src.modules.meters.schemas import (
     PeriodStatus,
     PeriodStatusUpdateResponse,
 )
-from src.modules.meters.service.common import ReadingStore, period_dto
+from src.modules.meters.service.common import period_dto
+from src.modules.meters.service.store import ReadingStore
 from src.modules.property.schemas import CurrentUserDTO
 
 

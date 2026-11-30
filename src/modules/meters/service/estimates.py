@@ -17,7 +17,8 @@ from src.modules.meters.schemas import (
     ReadingSource,
     canonical_meter_value,
 )
-from src.modules.meters.service.common import NO_HISTORY_AVERAGE, ReadingStore
+from src.modules.meters.service.common import NO_HISTORY_AVERAGE
+from src.modules.meters.service.store import ReadingStore
 from src.modules.property.schemas import CurrentUserDTO
 
 ESTIMATE_REASON = "3-month avg estimate"

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.security import DEMO_USER_HEADER
 from src.modules.meters.models import MeterReading, ReadingPeriod
 from src.modules.meters.schemas import PeriodStatus, ReadingSource, ResourceType
-from src.modules.meters.service.common import ReadingStore
+from src.modules.meters.service.store import ReadingStore
 from tests import factories
 
 CODES = [f"2026-{month:02d}" for month in range(1, 11)]  # 2026-10 is open, the rest locked
