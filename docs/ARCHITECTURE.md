@@ -228,11 +228,11 @@ dispatcher's own deadline rule.
 
 Guard tests keep the three parts complete: every `NotificationEventType` has a spec and either a check or a
 place in the explicit `NO_CHECK` set, and every domain event the module handles has a route or one of the
-three handlers.
+three handlers, and every type has its text function in `messages.TEXTS`.
 
 **Adding a notification event:** the domain event in the source module; the `NotificationEventType` value;
 its `EVENT_SPECS` line; a route and a check in `routes/<source module>.py`; a dedup key in `policies.py`; the
-texts in `messages.csv`; docs/API.md section 6. **Adding a channel:** its plugin (3.2), the `Channel` value,
+texts in `messages.csv` and their function in `messages.TEXTS`; docs/API.md section 6. **Adding a channel:** its plugin (3.2), the `Channel` value,
 `CHANNEL_PLUGINS`, the address in `Dispatcher._address`, and the specs that switch it on by default.
 
 ### 3.7 Privacy and observability

@@ -7,6 +7,7 @@ import pytest
 from src.modules.issues.schemas import BoardStatus, IssueCategory
 from src.modules.notifications.messages import (
     SIGNATURE_SEPARATOR,
+    TEXTS,
     MessageCatalog,
     MessageCatalogError,
     compose,
@@ -204,3 +205,8 @@ def test_a_new_poll_says_when_to_answer_by_but_never_what() -> None:
     assert message.subject == "New poll from the board"
     assert "Please answer by 13.11.2026." in message.body, "the local date in Tallinn"
     assert "Debt" not in message.body + message.subject
+
+
+def test_every_event_type_has_its_own_subject_and_text() -> None:
+    # A new type without an entry must fail here, not fall into another type's wording.
+    assert set(TEXTS) == set(NotificationEventType)
