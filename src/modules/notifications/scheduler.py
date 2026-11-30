@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import Settings
 from src.core.domain_events import SessionFactory
 from src.modules.meters.schemas import DuePeriodRefDTO
-from src.modules.meters.service import MetersService
+from src.modules.meters.service import ReadingPeriodService
 from src.modules.notifications.models import (
     ChannelBinding,
     Delivery,
@@ -127,7 +127,7 @@ class Scheduler:
     async def _remind(self, session: AsyncSession, now: datetime) -> int:
         days_before = self._settings.READING_REMINDER_DAYS_BEFORE
         audience = AudienceService(session)
-        meters = MetersService(session)
+        meters = ReadingPeriodService(session)
         # Every period whose deadline day starts within the lead time (one extra day covers the
         # local day boundary); reminder_due decides exactly.
         candidates = await meters.open_periods_due_within(
@@ -147,7 +147,7 @@ class Scheduler:
     async def _remind_period(
         self,
         session: AsyncSession,
-        meters: MetersService,
+        meters: ReadingPeriodService,
         audience: AudienceService,
         period: DuePeriodRefDTO,
         now: datetime,

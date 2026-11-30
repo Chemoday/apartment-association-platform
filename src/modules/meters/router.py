@@ -25,7 +25,20 @@ from src.modules.meters.schemas import (
     ReadingResponse,
     ReadingSubmitRequest,
 )
-from src.modules.meters.service import MetersService, get_meters_service
+from src.modules.meters.service import (
+    ReadingDashboardService,
+    ReadingEstimateService,
+    ReadingHistoryService,
+    ReadingMatrixService,
+    ReadingPeriodService,
+    ReadingSubmissionService,
+    get_reading_dashboard_service,
+    get_reading_estimate_service,
+    get_reading_history_service,
+    get_reading_matrix_service,
+    get_reading_period_service,
+    get_reading_submission_service,
+)
 from src.modules.property.schemas import (
     BILLING_ROLES,
     STAFF_ROLES,
@@ -54,7 +67,7 @@ period_manager = require_building_roles(*sorted(BILLING_ROLES))
 async def my_dashboard(
     period_code: Annotated[str | None, Query(pattern=PERIOD_CODE_PATTERN)] = None,
     user: CurrentUserDTO = Depends(get_current_user),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingDashboardService = Depends(get_reading_dashboard_service),
 ) -> DashboardResponse:
     return await service.get_dashboard(user, period_code)
 
@@ -82,7 +95,7 @@ async def my_dashboard(
 async def submit_reading(
     body: ReadingSubmitRequest,
     user: CurrentUserDTO = Depends(get_current_user),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingSubmissionService = Depends(get_reading_submission_service),
 ) -> ReadingResponse:
     return await service.submit_reading(user, body)
 
@@ -95,7 +108,7 @@ async def submit_reading(
 async def reading_history(
     reading_id: uuid.UUID,
     user: CurrentUserDTO = Depends(get_current_user),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingHistoryService = Depends(get_reading_history_service),
 ) -> ReadingHistoryResponse:
     return await service.get_history(user, reading_id)
 
@@ -108,7 +121,7 @@ async def reading_history(
 async def apartment_readings(
     apartment_id: uuid.UUID,
     user: CurrentUserDTO = Depends(get_current_user),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingHistoryService = Depends(get_reading_history_service),
 ) -> ApartmentReadingsResponse:
     """An apartment's readings across the latest periods: staff, or the apartment's members."""
     return await service.get_apartment_readings(user, apartment_id)
@@ -133,7 +146,7 @@ async def apartment_consumption(
     apartment_id: uuid.UUID,
     months: MonthsQuery = CONSUMPTION_MONTHS_DEFAULT,
     user: CurrentUserDTO = Depends(get_current_user),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingHistoryService = Depends(get_reading_history_service),
 ) -> ApartmentConsumptionResponse:
     """An apartment's consumption per month for a chart: staff, or the apartment's members."""
     return await service.get_apartment_consumption(user, apartment_id, months)
@@ -147,7 +160,7 @@ async def apartment_consumption(
 async def building_consumption(
     months: MonthsQuery = CONSUMPTION_MONTHS_DEFAULT,
     user: CurrentUserDTO = Depends(staff_viewer),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingHistoryService = Depends(get_reading_history_service),
 ) -> BuildingConsumptionResponse:
     """The building's consumption and averages per month: chairman, board and accountant."""
     return await service.get_building_consumption(user, months)
@@ -156,7 +169,7 @@ async def building_consumption(
 @router.get("/periods", response_model=PeriodListResponse)
 async def list_periods(
     user: CurrentUserDTO = Depends(get_current_user),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingPeriodService = Depends(get_reading_period_service),
 ) -> PeriodListResponse:
     return await service.list_periods(user)
 
@@ -174,7 +187,7 @@ async def period_matrix(
         None, description="Only the objects of this kind (the balances stay the building's)."
     ),
     user: CurrentUserDTO = Depends(staff_viewer),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingMatrixService = Depends(get_reading_matrix_service),
 ) -> MatrixResponse:
     return await service.get_matrix(user, period_code, kind)
 
@@ -194,7 +207,7 @@ async def period_matrix(
 async def estimate_missing(
     period_code: PeriodCodePath,
     user: CurrentUserDTO = Depends(period_manager),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingEstimateService = Depends(get_reading_estimate_service),
 ) -> EstimateResponse:
     return await service.estimate_missing(user, period_code)
 
@@ -215,7 +228,7 @@ async def change_period_status(
     period_code: PeriodCodePath,
     body: PeriodStatusUpdateRequest,
     user: CurrentUserDTO = Depends(period_manager),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingPeriodService = Depends(get_reading_period_service),
 ) -> PeriodStatusUpdateResponse:
     return await service.change_period_status(user, period_code, body.status)
 
@@ -240,7 +253,7 @@ async def change_period_status(
 async def export_csv(
     period_code: PeriodCodePath,
     user: CurrentUserDTO = Depends(staff_viewer),
-    service: MetersService = Depends(get_meters_service),
+    service: ReadingMatrixService = Depends(get_reading_matrix_service),
     plugins: PluginRegistry = Depends(get_plugin_registry),
 ) -> StreamingResponse:
     try:

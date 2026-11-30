@@ -10,9 +10,9 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.security import DEMO_USER_HEADER
-from src.modules.meters import service as meters_service
 from src.modules.meters.models import MeterDevice
 from src.modules.meters.schemas import ReadingSource
+from src.modules.meters.service import history as meters_history
 from src.modules.property.models import ApartmentMembership, User
 from tests.factories import (
     create_apartment,
@@ -154,7 +154,7 @@ async def test_only_the_latest_periods_are_returned(
     world: MetersWorld,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(meters_service, "APARTMENT_HISTORY_PERIODS", 2)
+    monkeypatch.setattr(meters_history, "APARTMENT_HISTORY_PERIODS", 2)
 
     # A replaced meter whose only reading is older than the window is left out.
     old = await create_meter(db_session, world.building, None)

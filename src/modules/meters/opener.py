@@ -16,7 +16,7 @@ import structlog
 from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
-from src.modules.meters.service import MetersService
+from src.modules.meters.service import ReadingPeriodService
 from src.modules.property.service import BuildingService
 
 logger = structlog.get_logger(__name__)
@@ -50,7 +50,7 @@ class PeriodOpener:
             try:
                 async with factory() as session, transaction(session):
                     outbox = session_outbox(session, self._bus_provider())
-                    service = MetersService(session, outbox)
+                    service = ReadingPeriodService(session, outbox)
                     period_id = await service.open_current_period(building_id, deadline_day, now)
             except Exception:
                 failed += 1
