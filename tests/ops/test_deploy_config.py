@@ -97,8 +97,11 @@ def test_dev_and_prod_are_the_public_demo_with_their_own_installation_ids() -> N
     assert (dev["INSTANCE_ID"], prod["INSTANCE_ID"]) == ("project-dev", "project-prod")
     # Uploads in demo mode on dev only (epic E11).
     assert (dev["FILES_IN_DEMO"], prod["FILES_IN_DEMO"]) == ("true", "false")
-    # Epic E12: countries.ee.building_registry on dev; prod keeps the default plugins.
-    assert dev["ENABLED_PLUGINS"] == "common.csv_export,countries.ee.building_registry"
+    # Epic E12: countries.ee.building_registry on dev, epic E15: the AI provider on dev (its
+    # account in /opt/aap/dev/.env); prod keeps the default plugins.
+    assert dev["ENABLED_PLUGINS"] == (
+        "common.csv_export,countries.ee.building_registry,common.ai_google"
+    )
     assert prod["ENABLED_PLUGINS"] == "common.csv_export"
 
 
