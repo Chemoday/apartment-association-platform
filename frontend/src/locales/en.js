@@ -1042,6 +1042,18 @@ export default {
     NO_REGISTRY_PROPOSAL: 'Fetch a building proposal from the register first.',
     REGISTRY_UNAVAILABLE: 'The register does not answer right now; try again later.',
     REGISTRY_RATE_LIMITED: 'The register may be asked only a few times a day; try again tomorrow.',
+    OWN_CONTENT: 'You cannot translate your own text.',
+    TRANSLATION_DISABLED: 'Translation is currently turned off for this building.',
+    SOURCE_NOT_FOUND: 'This text is no longer available.',
+    NOTHING_TO_TRANSLATE: 'There is no text to translate here.',
+    TEXT_TOO_LONG: 'This text is too long to translate.',
+    AI_UNAVAILABLE: 'Translation is not available right now; try again later.',
+    RATE_LIMITED_USER_HOURLY:
+      'You have translated a lot this hour; try again in {seconds} seconds.',
+    RATE_LIMITED_USER_DAILY:
+      'You have translated a lot today; try again in {seconds} seconds.',
+    RATE_LIMITED_INSTALLATION_MONTHLY:
+      'The association’s monthly translation limit has been reached; try again later.',
     DEFAULT: 'Request could not be completed.{trace_suffix}',
   },
   auth: {
@@ -2056,6 +2068,7 @@ export default {
       chat: 'Building chat',
       issues: 'Issue reports',
       maintenance: 'Maintenance calendar',
+      translation: 'Translation',
       general: 'General',
     },
     chatDisableConfirm: {
@@ -2091,6 +2104,12 @@ export default {
         overdue_reminder_days: {
           label: 'Days between overdue maintenance reminders',
           help: 'Days between reminders of an overdue maintenance task in the board room.',
+        },
+      },
+      translation: {
+        enabled: {
+          label: 'Translate posts, comments, issues and polls',
+          help: 'Residents can translate posts, comments, issue reports and polls into the language of their app. The texts are sent to an AI translation service.',
         },
       },
     },
@@ -2775,6 +2794,14 @@ export default {
       KATUS: 'Roof covering',
       KYTE: 'Heating system',
     },
+  },
+  translation: {
+    translate: 'Translate',
+    translating: 'Translating…',
+    showOriginal: 'Show original',
+    machineTranslation: 'Machine translation',
+    alreadyInYourLanguage: 'Already in your language',
+    tryAgain: 'Try again',
   },
 }
 

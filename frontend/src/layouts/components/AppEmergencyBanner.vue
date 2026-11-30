@@ -3,8 +3,10 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useEmergencies } from '@/composables/useEmergencies.js'
 import { useRole } from '@/composables/useRole.js'
+import { useEntityTranslation } from '@/composables/useTranslation.js'
 import { useSessionStore } from '@/stores/session.js'
 import { formatTargetKindsList } from '@/utils/objectName.js'
+import TranslateButton from '@/components/domain/TranslateButton.vue'
 
 const router = useRouter()
 const session = useSessionStore()
@@ -14,6 +16,20 @@ const { unacknowledgedEmergencies, acknowledge, resolve } = useEmergencies()
 const busyId = ref<string>('')
 
 const primaryEmergency = computed(() => unacknowledgedEmergencies.value[0] || null)
+
+const emergencyTranslation = useEntityTranslation({
+  entityType: 'POST',
+  entityId: () => primaryEmergency.value?.id,
+  editedAt: () => primaryEmergency.value?.edited_at,
+  isMine: () => Boolean(primaryEmergency.value?.is_mine),
+})
+
+const displayTitle = computed<string>(
+  () => emergencyTranslation.translatedFields.value?.title ?? primaryEmergency.value?.title ?? '',
+)
+const displayBody = computed<string>(
+  () => emergencyTranslation.translatedFields.value?.body ?? primaryEmergency.value?.body ?? '',
+)
 
 const targetLabel = computed<string>(() => {
   const item = primaryEmergency.value
@@ -74,12 +90,14 @@ function viewDetails(id: string): void {
           <span class="font-label-lg text-label-lg font-bold uppercase tracking-wide text-error mr-1.5">
             {{ targetLabel }}
           </span>
-          <span class="font-semibold">{{ primaryEmergency.title }}</span>
-          <span class="hidden md:inline"> — {{ primaryEmergency.body }}</span>
+          <span class="font-semibold">{{ displayTitle }}</span>
+          <span class="hidden md:inline"> — {{ displayBody }}</span>
         </p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
+        <TranslateButton :controller="emergencyTranslation" variant="compact" />
+
         <button
           type="button"
           class="font-label-md text-label-md underline underline-offset-4 text-on-error-container hover:text-on-surface transition-colors"

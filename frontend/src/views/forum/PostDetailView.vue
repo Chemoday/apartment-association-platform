@@ -34,7 +34,9 @@ import BaseChip from '@/components/base/BaseChip.vue'
 import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import PostOriginBadge from '@/components/domain/PostOriginBadge.vue'
+import TranslateButton from '@/components/domain/TranslateButton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
+import { useEntityTranslation } from '@/composables/useTranslation.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -42,6 +44,19 @@ const session = useSessionStore()
 const { canDeleteForumTopic, canModerateForum } = useRole()
 
 const post = ref(null)
+const postTranslation = useEntityTranslation({
+  entityType: 'POST',
+  entityId: () => post.value?.id,
+  editedAt: () => post.value?.edited_at,
+  isMine: () => Boolean(post.value?.is_mine),
+  disabled: () => Boolean(post.value?.hidden_at),
+})
+const displayPostTitle = computed(
+  () => postTranslation.translatedFields.value?.title ?? post.value?.title ?? '',
+)
+const displayPostBody = computed(
+  () => postTranslation.translatedFields.value?.body ?? post.value?.body ?? '',
+)
 const loading = ref(false)
 const error = ref(null)
 const confirmingDelete = ref(false)
@@ -761,7 +776,7 @@ onMounted(() => {
 
         <div>
           <h1 class="text-xl sm:text-2xl font-bold text-on-surface leading-snug mb-4">
-            {{ post.title }}
+            {{ displayPostTitle }}
           </h1>
 
           <div class="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-surface-container-high">
@@ -783,12 +798,15 @@ onMounted(() => {
           </div>
         </div>
 
-        <p
-          class="text-sm sm:text-base leading-relaxed whitespace-pre-line"
-          :class="post.hidden_at ? 'text-on-surface-variant' : 'text-on-surface'"
-        >
-          {{ post.body ?? '' }}
-        </p>
+        <div class="space-y-3">
+          <p
+            class="text-sm sm:text-base leading-relaxed whitespace-pre-line"
+            :class="post.hidden_at ? 'text-on-surface-variant' : 'text-on-surface'"
+          >
+            {{ displayPostBody }}
+          </p>
+          <TranslateButton :controller="postTranslation" />
+        </div>
 
         <!-- Discussion & Reply Section -->
         <div class="pt-6 border-t border-surface-container-high space-y-5">

@@ -109,12 +109,19 @@ export interface ErrorResponse {
   [key: string]: unknown
 }
 
+export interface DemoObjectView {
+  kind: ObjectKind
+  number: string
+  relation: RelationType
+}
+
 export interface DemoUserView {
   user_id: string
   label: string
   building_role: BuildingRole
   apartment_number: string | null
   relation_type: RelationType | null
+  objects?: DemoObjectView[]
 }
 
 export interface BuildingResponse {
@@ -1729,6 +1736,54 @@ export interface PrivacyNotice {
   locale: Locale
   text: string | null
 }
+
+// ---------------------------------------------------------------------------
+// Translation of user content (E15)
+// ---------------------------------------------------------------------------
+
+export type EntityType = 'POST' | 'COMMENT' | 'ISSUE' | 'POLL'
+
+export type TranslationSourceLocale = Locale | 'other'
+
+export interface OptionTranslation {
+  option_id: string
+  value: string
+}
+
+export interface QuestionTranslation {
+  question_id: string
+  text: string
+  options: OptionTranslation[]
+}
+
+export interface TranslatedFields {
+  title?: string | null
+  body?: string | null
+  description?: string | null
+  questions?: QuestionTranslation[] | null
+}
+
+export interface TranslationRequest {
+  entity_type: EntityType
+  entity_id: string
+  target_locale: Locale
+}
+
+export interface TranslationState {
+  available: boolean
+  max_chars: number
+}
+
+export interface TranslationView {
+  entity_type: EntityType
+  entity_id: string
+  target_locale: Locale
+  source_locale: TranslationSourceLocale
+  same_language: boolean
+  content_version: string
+  fields: TranslatedFields
+}
+
 
 
 

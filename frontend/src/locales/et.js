@@ -1043,6 +1043,18 @@ export default {
     REGISTRY_UNAVAILABLE: 'Ehitisregister ei vasta praegu; proovi hiljem uuesti.',
     REGISTRY_RATE_LIMITED:
       'Ehitisregistrist saab andmeid küsida vaid paar korda päevas; proovi homme uuesti.',
+    OWN_CONTENT: 'Enda teksti ei saa tõlkida.',
+    TRANSLATION_DISABLED: 'Tõlkimine on selles majas praegu välja lülitatud.',
+    SOURCE_NOT_FOUND: 'See tekst ei ole enam saadaval.',
+    NOTHING_TO_TRANSLATE: 'Siin pole tõlgitavat teksti.',
+    TEXT_TOO_LONG: 'See tekst on tõlkimiseks liiga pikk.',
+    AI_UNAVAILABLE: 'Tõlge pole praegu saadaval; proovige hiljem uuesti.',
+    RATE_LIMITED_USER_HOURLY:
+      'Olete sel tunnil palju tõlkinud; proovige uuesti {seconds} sekundi pärast.',
+    RATE_LIMITED_USER_DAILY:
+      'Olete täna palju tõlkinud; proovige uuesti {seconds} sekundi pärast.',
+    RATE_LIMITED_INSTALLATION_MONTHLY:
+      'Ühistu selle kuu tõlkelimiit on täis; proovige hiljem uuesti.',
     DEFAULT: 'Päring ebaõnnestus.{trace_suffix}',
   },
   auth: {
@@ -2057,6 +2069,7 @@ export default {
       chat: 'Maja vestlus',
       issues: 'Probleemiteated',
       maintenance: 'Hoolduskalender',
+      translation: 'Tõlkimine',
       general: 'Üldine',
     },
     chatDisableConfirm: {
@@ -2092,6 +2105,12 @@ export default {
         overdue_reminder_days: {
           label: 'Päevi tähtaja ületanud hooldustöö meeldetuletuste vahel',
           help: 'Mitu päeva jääb tähtaja ületanud hooldustöö meeldetuletuste vahele juhatuse toas.',
+        },
+      },
+      translation: {
+        enabled: {
+          label: 'Postituste, kommentaaride, probleemiteadete ja küsitluste tõlkimine',
+          help: 'Elanikud saavad tõlkida postitusi, kommentaare, probleemiteateid ja küsitlusi oma rakenduse keelde. Tekstid saadetakse tehisintellekti tõlketeenusele.',
         },
       },
     },
@@ -2776,6 +2795,14 @@ export default {
       KATUS: 'Katusekatte materjal',
       KYTE: 'Soojusvarustuse liik',
     },
+  },
+  translation: {
+    translate: 'Tõlgi',
+    translating: 'Tõlkimine…',
+    showOriginal: 'Kuva originaal',
+    machineTranslation: 'Masintõlge',
+    alreadyInYourLanguage: 'Juba teie keeles',
+    tryAgain: 'Proovi uuesti',
   },
 }
 

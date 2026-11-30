@@ -21,7 +21,10 @@ import {
 } from '@/utils/pollValidation.js'
 import { localizeError } from '@/locales/index.js'
 import { formatTargetScopeLabel, objectName, resolveAutoPickedObjectId } from '@/utils/objectName.js'
+import { buildPollContentRevision, indexPollQuestionTranslations } from '@/utils/translations.js'
+import { useEntityTranslation } from '@/composables/useTranslation.js'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
+import TranslateButton from '@/components/domain/TranslateButton.vue'
 import PollResults from '@/views/polls/components/PollResults.vue'
 
 const route = useRoute()
@@ -29,6 +32,22 @@ const router = useRouter()
 const session = useSessionStore()
 
 const poll = ref(null)
+const pollTranslation = useEntityTranslation({
+  entityType: 'POLL',
+  entityId: () => poll.value?.id,
+  editedAt: () => buildPollContentRevision(poll.value),
+})
+const displayPollTitle = computed(
+  () => pollTranslation.translatedFields.value?.title ?? poll.value?.title ?? '',
+)
+const displayPollDescription = computed(() => {
+  const translated = pollTranslation.translatedFields.value?.description
+  if (typeof translated === 'string') return translated
+  return poll.value?.description ?? ''
+})
+const pollQuestionTranslationMaps = computed(() =>
+  indexPollQuestionTranslations(pollTranslation.translatedFields.value?.questions),
+)
 const loading = ref(false)
 const loadError = ref(null)
 const notFound = ref(false)
@@ -108,7 +127,19 @@ const whyCannotAnswerText = computed(() => {
 })
 
 function questionPromptText(q) {
+  if (q?.id) {
+    const translated = pollQuestionTranslationMaps.value.questionTextById.get(q.id)
+    if (translated !== undefined) return translated
+  }
   return q?.text || q?.prompt || ''
+}
+
+function optionDisplayValue(opt, question, langOverride) {
+  if (opt?.id) {
+    const translated = pollQuestionTranslationMaps.value.optionValueById.get(opt.id)
+    if (translated !== undefined) return translated
+  }
+  return formatPollValue(opt?.value, question?.value_type, langOverride || session.lang)
 }
 
 function formatApartmentLabel(apartmentId) {
@@ -204,7 +235,7 @@ function resolveSavedAnswerDisplay(question, ballot) {
     return ids
       .map((optId) => {
         const opt = (question.options || []).find((o) => o.id === optId)
-        return opt ? formatPollValue(opt.value, question.value_type, session.lang) : null
+        return opt ? optionDisplayValue(opt, question) : null
       })
       .filter(Boolean)
   }
@@ -634,15 +665,19 @@ onMounted(() => {
         </div>
 
         <h1 class="mt-3 font-headline-md text-2xl font-bold tracking-tight text-on-surface">
-          {{ poll.title }}
+          {{ displayPollTitle }}
         </h1>
 
         <p
-          v-if="poll.description"
+          v-if="displayPollDescription"
           class="mt-2 whitespace-pre-line text-sm leading-relaxed text-on-surface-variant"
         >
-          {{ poll.description }}
+          {{ displayPollDescription }}
         </p>
+
+        <div class="mt-3">
+          <TranslateButton :controller="pollTranslation" />
+        </div>
 
         <!-- Poll Metadata Grid -->
         <dl class="mt-5 grid grid-cols-1 gap-3 border-t border-surface-container pt-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
@@ -785,6 +820,7 @@ onMounted(() => {
           v-if="isResultsTab"
           :poll-id="poll.id"
           :poll="poll"
+          :translation-maps="pollQuestionTranslationMaps"
         />
 
         <template v-else>
@@ -990,7 +1026,7 @@ onMounted(() => {
                       @change="selectSingleChoice(q.id, opt.id)"
                     />
                     <span class="font-medium text-on-surface">
-                      {{ formatPollValue(opt.value, q.value_type, session.lang) }}
+                      {{ optionDisplayValue(opt, q) }}
                     </span>
                   </label>
 
@@ -1027,7 +1063,7 @@ onMounted(() => {
                       @change="toggleMultipleChoice(q.id, opt.id, $event.target.checked)"
                     />
                     <span class="font-medium text-on-surface">
-                      {{ formatPollValue(opt.value, q.value_type, session.lang) }}
+                      {{ optionDisplayValue(opt, q) }}
                     </span>
                   </label>
                 </div>
@@ -1163,7 +1199,7 @@ onMounted(() => {
                     <span class="material-symbols-outlined text-[16px] text-on-surface-variant">
                       {{ q.answer_mode === 'SINGLE_CHOICE' ? 'radio_button_unchecked' : 'check_box_outline_blank' }}
                     </span>
-                    <span>{{ formatPollValue(opt.value, q.value_type, session.locale) }}</span>
+                    <span>{{ optionDisplayValue(opt, q, session.locale) }}</span>
                   </li>
                 </ul>
               </div>
