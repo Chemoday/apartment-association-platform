@@ -66,7 +66,19 @@ builds the whole app. Tests over the imports keep the direction (`tests/core/tes
 | `MembershipService` | changes to people for `auth` (4.2): creating users, opening and ending memberships, roles, closing accounts, the people lock | auth |
 | `PeopleService` | reads about people for `auth` (4.2): active users by id or e-mail, memberships, owners and tenants, people of the building, connection rows | auth, communication |
 
-Module `auth` splits its invitations the same way (`auth/invitations/`, 4.1).
+Module `auth` splits its invitations the same way (`auth/invitations/`, 4.1). Module `meters` has seven services over a shared `ReadingStore` (`meters/service/common.py`: periods and their locks, targets, histories, the audit row, the reading event and the clock):
+
+| Service | Responsible for | Main callers |
+| :--- | :--- | :--- |
+| `MeterDeviceService` | the meters of a building: whether it has any, creating them | the filling of the building |
+| `ReadingPeriodService` | the monthly periods: opening, listing, status changes, and the reads for the reading reminders | the period opener, the notifications scheduler, the router |
+| `ReadingSubmissionService` | submitting a reading (the resident's and the board's), its checks and locks | the router |
+| `ReadingEstimateService` | the board's estimates of the missing readings during the review | the router |
+| `ReadingDashboardService` | the resident's meters screen | the router |
+| `ReadingMatrixService` | the chairman matrix of a period and its export | the router |
+| `ReadingHistoryService` | an apartment's readings and consumption, the building's consumption, the audit trail | the router |
+
+Every path that locks a period and its meters takes the period first, then the meters (`ReadingStore.period`), so a submission, an estimate and a status change never deadlock.
 
 **A long service method becomes an orchestrator of named steps** (Q-12). A method over about 100 lines is split into private steps in the same file; pure decisions go to `policies.py` with unit tests; the order of locks and checks stays visible in the orchestrator. A branch per member of an enum (texts, checks) is a table keyed by the enum, with a test that every member is covered.
 
@@ -491,10 +503,10 @@ API: docs/API.md section 2 ("Monthly periods and which month a reading belongs t
   subscribes, it is the record). It never fills in missed months.
 - **The month of a resident's reading** is a pure function, `policies.submission_target`, of
   now, the previous month's period (status and `due_date`) and whether the meter already has a
-  reading for it or later. `MetersService` evaluates it after taking the period and meter locks,
+  reading for it or later. `ReadingSubmissionService` evaluates it after taking the period and meter locks,
   so a concurrent status change or a second submission sees the result of the first.
-- **Time:** months are local months of `INSTANCE_TIMEZONE`; "now" comes from `service._now()`,
-  which tests replace.
+- **Time:** months are local months of `INSTANCE_TIMEZONE`; "now" comes from `service/common._now()`
+  (through `ReadingStore.now()`), which tests replace.
 
 ## 10. File storage (`src/modules/files/`, `src/core/images.py`), epic E11
 

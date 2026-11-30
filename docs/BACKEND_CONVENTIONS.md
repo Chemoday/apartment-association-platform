@@ -139,7 +139,7 @@ async def domain_error_handler(
         **exc.extra,
     }
     return JSONResponse(status_code=exc.status_code, content=payload)
-Example usage for the 2-Step Anomaly Warning in meters/service.py:
+Example usage for the 2-Step Anomaly Warning in meters/service/submission.py:
 code
 Python
 raise DomainError(
