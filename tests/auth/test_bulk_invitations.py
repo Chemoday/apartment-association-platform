@@ -18,10 +18,10 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
-from src.modules.auth import invitations as invitations_module
 from src.modules.auth import queue as queue_module
 from src.modules.auth.bulk import BulkListTooLong, parse_bulk_list
-from src.modules.auth.invitations import InvitationService, QueuedMail
+from src.modules.auth.invitations import InvitationQueueService, QueuedMail
+from src.modules.auth.invitations import store as invitations_module
 from src.modules.auth.mail import auth_catalog
 from src.modules.auth.models import AuthInvitation, AuthToken
 from src.modules.auth.policies import (
@@ -74,7 +74,7 @@ async def claim_one(
     session: AsyncSession, settings: Settings, invitation_id: str, now: datetime | None = None
 ) -> QueuedMail:
     """Claim the due e-mails as the queue would and return the one of this invitation."""
-    claimed, _ = await InvitationService(session, settings).claim_due(
+    claimed, _ = await InvitationQueueService(session, settings).claim_due(
         now or datetime.now(UTC), 1000
     )
     found = [q for q in claimed if str(q.invitation_id) == invitation_id]
@@ -474,7 +474,7 @@ async def test_a_stale_result_never_overwrites_a_newer_queue_state(
         json={"kind": "OWNER", "email": unique("stale"), "apartment_number": "2"},
         headers=as_(world, world.chairman),
     )
-    service = InvitationService(db_session, mail_settings)
+    service = InvitationQueueService(db_session, mail_settings)
     now = datetime.now(UTC)
     claimed = [
         q
@@ -515,7 +515,7 @@ async def test_accepting_takes_the_invitation_out_of_the_queue(
     row = await row_of(db_session, created.json()["invitation_id"])
     assert row.accepted_at is not None and row.send_due_at is None
     assert await db_session.scalar(select(User.id).where(User.email == email)) is not None
-    service = InvitationService(db_session, mail_settings)
+    service = InvitationQueueService(db_session, mail_settings)
     assert await service.record_send(claimed, outcome="sent", now=datetime.now(UTC)) is False
 
 
@@ -553,7 +553,7 @@ async def test_a_claim_whose_lease_ran_out_is_claimed_again_and_its_result_ignor
     invitation_id = created.json()["invitation_id"]
     now = datetime.now(UTC)
     first = await claim_one(db_session, mail_settings, invitation_id, now)
-    service = InvitationService(db_session, mail_settings)
+    service = InvitationQueueService(db_session, mail_settings)
     assert (await service.claim_due(now + timedelta(minutes=5), 1000))[0] == []  # still leased
     later = now + INVITATION_SEND_LEASE + timedelta(seconds=1)
     second = await claim_one(db_session, mail_settings, invitation_id, later)
@@ -575,7 +575,7 @@ async def test_an_invitation_that_no_longer_applies_is_not_sent(
         update(User).where(User.id == world.chairman.id).values(building_role="USER")
     )
     now = datetime.now(UTC)
-    claimed, looked = await InvitationService(db_session, mail_settings).claim_due(now, 1000)
+    claimed, looked = await InvitationQueueService(db_session, mail_settings).claim_due(now, 1000)
     assert claimed == [] and looked >= 1
     row = await row_of(db_session, created.json()["invitation_id"])
     assert (row.send_due_at, row.send_attempts) == (now + timedelta(hours=3), 0)
@@ -593,7 +593,7 @@ async def test_an_invitation_that_expires_unsent_leaves_the_queue(
     await db_session.execute(
         update(AuthInvitation).values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
     )
-    claimed, _ = await InvitationService(db_session, mail_settings).claim_due(
+    claimed, _ = await InvitationQueueService(db_session, mail_settings).claim_due(
         datetime.now(UTC), 1000
     )
     assert claimed == []

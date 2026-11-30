@@ -13,12 +13,10 @@ from httpx import AsyncClient
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.event_bus import EventOutbox, InMemoryEventBus
 from src.core.security import DEMO_USER_HEADER
 from src.modules.meters.models import MeterReading, ReadingPeriod
 from src.modules.meters.schemas import PeriodStatus, ReadingSource, ResourceType
-from src.modules.meters.service import MetersService
-from src.modules.property.service import PropertyService
+from src.modules.meters.service.store import ReadingStore
 from tests import factories
 
 CODES = [f"2026-{month:02d}" for month in range(1, 11)]  # 2026-10 is open, the rest locked
@@ -79,20 +77,17 @@ async def _building(session: AsyncSession, meters: int, neighbours: int = 0):
 
 async def test_the_batched_history_answers_like_the_per_meter_queries(db_session: AsyncSession):
     owner, meters, periods = await _building(db_session, meters=2)
-    service = MetersService(
-        db_session, PropertyService(db_session), EventOutbox(InMemoryEventBus())
-    )
-    histories = await service._meter_histories([meter.id for meter in meters])
+    store = ReadingStore(db_session)
+    histories = await store.meter_histories([meter.id for meter in meters])
 
     for meter in meters:
         for period in [None, *periods.values()]:
             assert (
-                histories.previous_value(meter, period)
-                == (await service._previous(meter, period))[0]
+                histories.previous_value(meter, period) == (await store.previous(meter, period))[0]
             )
             if period is None:
                 continue
-            assert histories.history_deltas(meter.id, period) == await service._history_deltas(
+            assert histories.history_deltas(meter.id, period) == await store.history_deltas(
                 meter.id, period
             )
             previous_delta = await db_session.scalar(  # the dashboard's former query
@@ -129,14 +124,12 @@ async def _dashboard_queries(api_client: AsyncClient, db_session: AsyncSession, 
 async def test_the_dashboard_loads_only_the_readings_of_the_user_meters(db_session: AsyncSession):
     """The dashboard used to load the readings of the whole building for the period."""
     _, own, periods = await _building(db_session, meters=1, neighbours=5)
-    service = MetersService(
-        db_session, PropertyService(db_session), EventOutbox(InMemoryEventBus())
-    )
+    store = ReadingStore(db_session)
     current = periods[CODES[-1]]
 
-    assert len(await service._readings_by_meter(current)) == 5  # the neighbours' readings
-    assert await service._readings_by_meter(current, [own[0].id]) == {}
-    previous = await service._readings_by_meter(periods[CODES[-2]], [own[0].id])
+    assert len(await store.readings_by_meter(current)) == 5  # the neighbours' readings
+    assert await store.readings_by_meter(current, [own[0].id]) == {}
+    previous = await store.readings_by_meter(periods[CODES[-2]], [own[0].id])
     assert list(previous) == [own[0].id]
 
 

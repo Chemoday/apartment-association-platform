@@ -11,7 +11,7 @@ from src.core.security import DEMO_USER_HEADER
 from src.modules.communication.service import CommunicationService
 from src.modules.property.models import User
 from src.modules.property.schemas import ObjectKind, TargetDTO, apartment_in_target
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService, ProfileService
 from tests.factories import create_apartment, create_membership, create_user
 from tests.issues.conftest import IssueWorld, build_issue_world
 
@@ -68,11 +68,12 @@ async def test_who_sees_a_post_follows_the_shared_targeting_rule(
         target.get("target_entrance"),
         [apartments[n].id for n in target.get("apartments", [])],
     )
-    properties = PropertyService(db_session)
-    communication = CommunicationService(db_session, properties)
+    audience = AudienceService(db_session)
+    profile = ProfileService(db_session)
+    communication = CommunicationService(db_session)
     recipients = {
         recipient.user_id
-        for recipient in await properties.resolve_recipients(world.building.id, rule)
+        for recipient in await audience.resolve_recipients(world.building.id, rule)
     }
 
     members = (
@@ -83,7 +84,7 @@ async def test_who_sees_a_post_follows_the_shared_targeting_rule(
         two_entrances,
     )
     for user in members:
-        current = await properties.get_current_user(user.id)
+        current = await profile.get_current_user(user.id)
         assert current is not None
         expected = any(
             apartment_in_target(
@@ -105,7 +106,7 @@ async def test_who_sees_a_post_follows_the_shared_targeting_rule(
         assert (user.id in recipients) is expected, (user.full_name, target)
 
     # Staff without an apartment see a whole-building post, but are never its recipients.
-    accountant = await properties.get_current_user(world.accountant.id)
+    accountant = await profile.get_current_user(world.accountant.id)
     assert accountant is not None
     assert await communication.can_read_post(accountant, published.json()["id"]) is (
         target["target_scope"] == "ALL_BUILDING"

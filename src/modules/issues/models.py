@@ -1,7 +1,7 @@
 """Private SQLAlchemy models of the issue tracker. NEVER import them from another module.
 
 docs/SCHEMA.md section 10. Users and apartments are referenced by id and read only through
-PropertyService.
+the property services.
 """
 
 import uuid

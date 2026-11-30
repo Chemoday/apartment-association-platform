@@ -13,7 +13,7 @@ from src.core.exceptions import DomainError
 from src.modules.maintenance.models import LogEntry
 from src.modules.maintenance.schemas import DoneRequest, PeriodUnit, TaskCreate
 from src.modules.maintenance.service import MaintenanceService
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 from tests.db_utils import MigratedDatabase
 from tests.maintenance.conftest import MaintWorld, build_maint_world, local_today
 
@@ -46,8 +46,8 @@ async def committed(
 
 
 async def service_for(session: AsyncSession, user_id):
-    properties = PropertyService(session)
-    return MaintenanceService(session, properties), await properties.get_current_user(user_id)
+    profile = ProfileService(session)
+    return MaintenanceService(session), await profile.get_current_user(user_id)
 
 
 async def test_two_done_marks_of_one_occurrence_make_one_entry(committed) -> None:

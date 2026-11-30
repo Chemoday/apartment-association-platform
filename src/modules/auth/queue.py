@@ -21,7 +21,7 @@ from sqlalchemy import func, select
 
 from src.core.config import Settings
 from src.core.domain_events import SessionFactory
-from src.modules.auth.invitations import InvitationService, QueuedMail
+from src.modules.auth.invitations import InvitationQueueService, QueuedMail
 from src.modules.auth.mail import EMAIL_CHANNEL, mail_allowed, send_auth_email
 from src.modules.auth.models import AuthAttempt
 from src.modules.auth.policies import INVITATION_SEND_BATCH, INVITATION_SEND_TIMEOUT
@@ -94,14 +94,14 @@ async def queue_tick(
     if room <= 0:
         return 0
     async with session_factory() as session:
-        claimed, looked = await InvitationService(session, settings).claim_due(
+        claimed, looked = await InvitationQueueService(session, settings).claim_due(
             now, min(room, INVITATION_SEND_BATCH)
         )
         await session.commit()
     for queued in claimed:
         outcome = await _send(plugins, settings, queued)
         async with session_factory() as session:
-            recorded = await InvitationService(session, settings).record_send(
+            recorded = await InvitationQueueService(session, settings).record_send(
                 queued, outcome=_RECORDED.get(outcome, outcome), now=_now()
             )
             await session.commit()

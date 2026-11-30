@@ -18,7 +18,7 @@ from src.modules.notifications.policies import (
 from src.modules.notifications.routing import Fanout, Fresh, SendContext, check, route
 from src.modules.notifications.schemas import NotificationEventType, SubjectType
 from src.modules.property.schemas import BOARD_ROLES, TargetDTO, TargetScope
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService, BuildingService, ProfileService
 
 # Candidates for APARTMENT_MESSAGE_TO_BOARD; communication's visibility rule has the last word.
 _THREAD_BOARD_ROLES = BOARD_ROLES
@@ -27,19 +27,17 @@ _NOTICE_BOARD_ROLES = BOARD_ROLES
 
 
 async def _can_read(
-    properties: PropertyService,
+    profile: ProfileService,
     communication: CommunicationService,
     user_id: uuid.UUID,
     post_id: uuid.UUID,
 ) -> bool:
-    user = await properties.get_current_user(user_id)
+    user = await profile.get_current_user(user_id)
     return user is not None and await communication.can_read_post(user, post_id)
 
 
 @route(ApartmentMessagePosted)
-async def apartment_message(
-    session: AsyncSession, properties: PropertyService, event: ApartmentMessagePosted
-) -> list[Fanout]:
+async def apartment_message(session: AsyncSession, event: ApartmentMessagePosted) -> list[Fanout]:
     """A new thread or reply: the apartment's members who see it, and the board quietly.
 
     Candidates come from property, and communication's visibility rule decides who of them
@@ -47,29 +45,32 @@ async def apartment_message(
     sending. A message notifies on every channel the person wants: there is no "once until
     read", the threads are low volume (owner decision, E8).
     """
-    communication = CommunicationService(session, properties)
+    audience = AudienceService(session)
+    buildings = BuildingService(session)
+    profile = ProfileService(session)
+    communication = CommunicationService(session)
     thread = await communication.get_thread_ref(event.post_id)
     if thread is None:
         return []
-    apartment = await properties.apartment_ref(thread.apartment_id)
+    apartment = await buildings.apartment_ref(thread.apartment_id)
     if apartment is None:
         return []
-    members = await properties.resolve_recipients(
+    members = await audience.resolve_recipients(
         thread.building_id,
         TargetDTO.of(TargetScope.APARTMENT_LIST, None, [thread.apartment_id]),
     )
-    board = await properties.users_with_roles(thread.building_id, _THREAD_BOARD_ROLES)
+    board = await audience.users_with_roles(thread.building_id, _THREAD_BOARD_ROLES)
     candidates = {r.user_id: r for r in (*members, *board)}
     # Both groups pass the one visibility rule: the roles only narrow the candidates.
     readers = [
         r.user_id
         for r in members
-        if await _can_read(properties, communication, r.user_id, thread.post_id)
+        if await _can_read(profile, communication, r.user_id, thread.post_id)
     ]
     board_readers = [
         r.user_id
         for r in board
-        if await _can_read(properties, communication, r.user_id, thread.post_id)
+        if await _can_read(profile, communication, r.user_id, thread.post_id)
     ]
     residents, board_only = split_message_recipients(
         event.author_user_id, event.from_board, readers, board_readers
@@ -98,13 +99,12 @@ async def apartment_message(
 
 
 @route(OfficialNoticePublished)
-async def notice_published(
-    session: AsyncSession, properties: PropertyService, event: OfficialNoticePublished
-) -> list[Fanout]:
+async def notice_published(session: AsyncSession, event: OfficialNoticePublished) -> list[Fanout]:
     """Every official notice: the active users of its target and the board (also without an
     apartment), once each, never its author. The text never leaves the app; the message says
     only that there is a notice."""
-    residents = await properties.resolve_recipients(
+    audience = AudienceService(session)
+    residents = await audience.resolve_recipients(
         event.building_id,
         TargetDTO.of(
             event.target_scope,
@@ -113,7 +113,7 @@ async def notice_published(
             event.target_kinds,
         ),
     )
-    board = await properties.users_with_roles(event.building_id, _NOTICE_BOARD_ROLES)
+    board = await audience.users_with_roles(event.building_id, _NOTICE_BOARD_ROLES)
     recipients = {r.user_id: r for r in (*residents, *board)}
     recipients.pop(event.published_by_user_id, None)
     return [
@@ -136,7 +136,7 @@ async def post_still_readable(ctx: SendContext) -> str | Fresh:
     """The post's visibility rule again: someone who moved out of its target or left the board
     since it was posted is not told. The text never carries the message or the notice."""
     user = await ctx.user()
-    communication = CommunicationService(ctx.session, ctx.properties)
+    communication = CommunicationService(ctx.session)
     if user is None or not await communication.can_read_post(user, ctx.subject_id):
         return "SUBJECT_NOT_FOUND"
     return Fresh()
@@ -147,7 +147,7 @@ async def emergency_still_relevant(ctx: SendContext) -> str | Fresh:
     """An alert resolved meanwhile is not sent any more. The alert's own text goes out: its target
     must still hold the person (who moved out of the target meanwhile, or lost the role, is not
     told)."""
-    communication = CommunicationService(ctx.session, ctx.properties)
+    communication = CommunicationService(ctx.session)
     ref = await communication.get_emergency_ref(ctx.subject_id)
     if ref is None:
         return "SUBJECT_NOT_FOUND"

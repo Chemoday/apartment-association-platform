@@ -1,6 +1,6 @@
 """Private SQLAlchemy models of the maintenance calendar. NEVER import them from another module.
 
-docs/SCHEMA.md section 11. Users are referenced by id and read only through PropertyService.
+docs/SCHEMA.md section 11. Users are referenced by id and read only through the property services.
 """
 
 import uuid

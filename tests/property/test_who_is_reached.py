@@ -11,7 +11,7 @@ from src.core.security import DEMO_USER_HEADER
 from src.modules.communication.service import CommunicationService
 from src.modules.property.models import User
 from src.modules.property.schemas import TargetDTO
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService, ProfileService
 from tests.factories import MixedBuilding, create_mixed_building
 
 POSTS = "/api/v1/communication/posts"
@@ -76,8 +76,9 @@ async def test_who_sees_an_emergency_and_is_notified_of_it(
     )
     assert published.status_code == 201, published.text
     post_id = published.json()["id"]
-    properties = PropertyService(db_session)
-    communication = CommunicationService(db_session, properties)
+    audience = AudienceService(db_session)
+    profile = ProfileService(db_session)
+    communication = CommunicationService(db_session)
     stored = published.json()
     rule = TargetDTO.of(
         stored["target_scope"],
@@ -85,12 +86,12 @@ async def test_who_sees_an_emergency_and_is_notified_of_it(
         stored["target_apartment_ids"],
         stored["target_kinds"],
     )
-    recipients = {r.user_id for r in await properties.resolve_recipients(mixed.building.id, rule)}
+    recipients = {r.user_id for r in await audience.resolve_recipients(mixed.building.id, rule)}
 
     seen = set()
     for name in PEOPLE:
         user = mixed.people[name]
-        current = await properties.get_current_user(user.id)
+        current = await profile.get_current_user(user.id)
         assert current is not None
         feed = await api_client.get(POSTS, headers=as_user(user))
         banner = await api_client.get(
@@ -105,7 +106,7 @@ async def test_who_sees_an_emergency_and_is_notified_of_it(
 
     assert seen == set(reached.split())
     # The accountant sees by the role what reaches at least the apartments, never a recipient.
-    accountant = await properties.get_current_user(mixed.accountant.id)
+    accountant = await profile.get_current_user(mixed.accountant.id)
     assert accountant is not None
     assert await communication.can_read_post(accountant, post_id) == (
         target["target_scope"] in ("ALL_BUILDING", "ALL_OBJECTS")

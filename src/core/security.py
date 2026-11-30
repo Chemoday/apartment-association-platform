@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import Settings, get_settings
 from src.core.exceptions import DomainError
 from src.modules.property.schemas import BuildingRole, CurrentUserDTO
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import ProfileService, get_profile_service
 
 DEMO_USER_HEADER = "X-Demo-User-Id"
 
@@ -112,18 +112,18 @@ async def _from_bearer(
     request: Request,
     bearer: HTTPAuthorizationCredentials,
     settings: Settings,
-    property_service: PropertyService,
+    profile: ProfileService,
 ) -> uuid.UUID:
     claims = decode_access_token(bearer.credentials, settings)
-    await _check_session(property_service.session, claims, settings)
+    await _check_session(profile.session, claims, settings)
     request.state.auth_claims = claims  # read by the auth router (sessions, recency)
     if claims.session_id is not None:
         trace.get_current_span().set_attribute("auth.session_id", str(claims.session_id))
     return claims.user_id
 
 
-async def _load_user(property_service: PropertyService, user_id: uuid.UUID) -> CurrentUserDTO:
-    current_user = await property_service.get_current_user(user_id)
+async def _load_user(profile: ProfileService, user_id: uuid.UUID) -> CurrentUserDTO:
+    current_user = await profile.get_current_user(user_id)
     if current_user is None:
         raise _unauthorized("UNKNOWN_USER", "The user does not exist or is deactivated.")
 
@@ -140,11 +140,11 @@ async def get_current_user(
     bearer: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     demo_user_id: str | None = Depends(demo_user_header),
     settings: Settings = Depends(get_settings),
-    property_service: PropertyService = Depends(get_property_service),
+    profile: ProfileService = Depends(get_profile_service),
 ) -> CurrentUserDTO:
     """Resolve the caller. A Bearer token wins over the demo header if both are present."""
     if bearer is not None:
-        user_id = await _from_bearer(request, bearer, settings, property_service)
+        user_id = await _from_bearer(request, bearer, settings, profile)
     elif demo_user_id is not None and settings.DEMO_MODE_ENABLED:
         try:
             user_id = uuid.UUID(demo_user_id)
@@ -152,14 +152,14 @@ async def get_current_user(
             raise _unauthorized("UNKNOWN_USER", f"{DEMO_USER_HEADER} is not a valid id.") from exc
     else:
         raise _unauthorized("NOT_AUTHENTICATED", "Authentication is required.")
-    return await _load_user(property_service, user_id)
+    return await _load_user(profile, user_id)
 
 
 async def get_bearer_user(
     request: Request,
     bearer: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     settings: Settings = Depends(get_settings),
-    property_service: PropertyService = Depends(get_property_service),
+    profile: ProfileService = Depends(get_profile_service),
 ) -> CurrentUserDTO:
     """Like get_current_user, but only a Bearer token from a sign-in; never the demo header (the
     account endpoints of docs/API.md section 7)."""
@@ -167,9 +167,7 @@ async def get_bearer_user(
         raise _unauthorized(
             "NOT_AUTHENTICATED", "Sign in first; the demo header does not reach this endpoint."
         )
-    return await _load_user(
-        property_service, await _from_bearer(request, bearer, settings, property_service)
-    )
+    return await _load_user(profile, await _from_bearer(request, bearer, settings, profile))
 
 
 def require_building_roles(

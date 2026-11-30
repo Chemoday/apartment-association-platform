@@ -19,7 +19,7 @@ from src.modules.communication.schemas import PostCategory, PostType
 from src.modules.notifications.models import Delivery, Preference
 from src.modules.notifications.service import NotificationsService, NotificationsSubscriber
 from src.modules.property.schemas import TargetScope
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 from tests.factories import create_membership, create_user
 from tests.notifications.conftest import NotifWorld
 
@@ -537,9 +537,7 @@ async def test_channel_reasons_outside_demo_mode(
         def is_enabled(self, name: str) -> bool:
             return name in {"common.email_smtp", "common.webpush"}
 
-    service = NotificationsService(
-        db_session, PropertyService(db_session), demo_mode=False, plugins=Plugins()
-    )
+    service = NotificationsService(db_session, demo_mode=False, plugins=Plugins())
 
     def reasons(response) -> dict[str, str | None]:
         return {c.channel.value: c.reason for c in response.channels}
@@ -556,7 +554,7 @@ async def test_channel_reasons_outside_demo_mode(
 
 
 async def _current(db_session: AsyncSession, user):
-    current = await PropertyService(db_session).get_current_user(user.id)
+    current = await ProfileService(db_session).get_current_user(user.id)
     assert current is not None
     return current
 

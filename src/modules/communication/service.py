@@ -1,8 +1,8 @@
-"""Public facade of the communication module: emergency alerts, official notices, the forum and
+"""The public service of the communication module: emergency alerts, official notices, the forum and
 the board <-> apartment threads (epic E8).
 
 Rules live in docs/API.md (section 4) and docs/ROADMAP_MVP.md (section D). Apartments and author
-badges come from PropertyService; property models are never imported or joined.
+badges come from the property services; property models are never imported or joined.
 """
 
 import uuid
@@ -85,7 +85,12 @@ from src.modules.property.schemas import (
     apartment_in_target,
     first_object_in,
 )
-from src.modules.property.service import AuthorKey, PropertyService, get_property_service
+from src.modules.property.service import (
+    AudienceService,
+    AuthorBadgeService,
+    AuthorKey,
+    PeopleService,
+)
 
 
 def _post_not_found() -> DomainError:
@@ -142,11 +147,12 @@ class CommunicationService:
     def __init__(
         self,
         session: AsyncSession,
-        property_service: PropertyService,
         outbox: EventOutbox | None = None,
     ):
         self.session = session
-        self.property_service = property_service
+        self.audience = AudienceService(session)
+        self.badges = AuthorBadgeService(session)
+        self.people = PeopleService(session)
         # Events go out only after the request's transaction commits (docs/BACKEND_CONVENTIONS.md).
         # None only for system-level readers (e.g. notifications), which never write.
         self.outbox = outbox
@@ -161,7 +167,7 @@ class CommunicationService:
         the maintenance calendar, epic E10)."""
         if problem := target_problem(PostType.OFFICIAL_NOTICE, target):
             return problem, {}
-        return await self.property_service.target_problem_in_building(building_id, target)
+        return await self.audience.target_problem_in_building(building_id, target)
 
     async def get_emergency_ref(
         self, post_id: uuid.UUID, *, lock_for_share: bool = False
@@ -370,44 +376,8 @@ class CommunicationService:
     ) -> PostView:
         """A post by the caller. `origin` is set only by other modules' services (never by a
         request): MAINTENANCE for what the maintenance calendar publishes as a board member."""
-        if not can_publish(request.post_type, user.building_role):
-            raise DomainError(
-                status_code=403,
-                error_code="FORBIDDEN",
-                message="Only the board publishes emergencies, official notices and board topics.",
-            )
-        target = TargetDTO.of(
-            request.target_scope,
-            request.target_entrance,
-            request.target_apartment_ids,
-            request.target_kinds,
-        )
-        # Before any check of the target, so a resident learns nothing about other objects.
-        if not may_address(request.post_type, target, user.building_role, user_kinds(user)):
-            raise DomainError(
-                status_code=403,
-                error_code="FORBIDDEN",
-                message="You can address only the objects of your own kinds.",
-            )
-        if problem := target_problem(request.post_type, target):
-            raise _invalid_target(problem)
-        if missing := await self.property_service.target_problem_in_building(
-            user.building_id, target
-        ):
-            message, extra = missing
-            raise _invalid_target(message, **extra)
-        if request.post_type == PostType.APARTMENT_THREAD:
-            author_apartment_id = await self._check_new_thread(user, request)
-        elif request.post_type == PostType.BOARD_TOPIC:
-            author_apartment_id = self._as_themselves(request.author_apartment_id)
-        else:
-            author_apartment_id = self._author_apartment(
-                user,
-                request.author_apartment_id,
-                target,
-                default_to_membership=request.post_type == PostType.FORUM_TOPIC,
-            )
-
+        target = await self._checked_target(user, request)
+        author_apartment_id = await self._new_post_author_apartment(user, request, target)
         post = Post(
             building_id=user.building_id,
             author_user_id=user.id,
@@ -429,7 +399,64 @@ class CommunicationService:
         )
         self.session.add(post)
         await self.session.flush()
+        self._publish_new_post(post, request, user, author_apartment_id)
+        key = (user.id, author_apartment_id)
+        named = post.post_type == PostType.BOARD_TOPIC
+        badges = await self._badges(user.building_id, named, [key])
+        return self._post_view(user, post, badges[key], comments_count=0)
 
+    async def _checked_target(self, user: CurrentUserDTO, request: PostCreateRequest) -> TargetDTO:
+        """Whether the caller may publish this kind of post to this target, in this order: the
+        role, then whom they may address, and only then the target itself."""
+        if not can_publish(request.post_type, user.building_role):
+            raise DomainError(
+                status_code=403,
+                error_code="FORBIDDEN",
+                message="Only the board publishes emergencies, official notices and board topics.",
+            )
+        target = TargetDTO.of(
+            request.target_scope,
+            request.target_entrance,
+            request.target_apartment_ids,
+            request.target_kinds,
+        )
+        # Before any check of the target, so a resident learns nothing about other objects.
+        if not may_address(request.post_type, target, user.building_role, user_kinds(user)):
+            raise DomainError(
+                status_code=403,
+                error_code="FORBIDDEN",
+                message="You can address only the objects of your own kinds.",
+            )
+        if problem := target_problem(request.post_type, target):
+            raise _invalid_target(problem)
+        if missing := await self.audience.target_problem_in_building(user.building_id, target):
+            message, extra = missing
+            raise _invalid_target(message, **extra)
+        return target
+
+    async def _new_post_author_apartment(
+        self, user: CurrentUserDTO, request: PostCreateRequest, target: TargetDTO
+    ) -> uuid.UUID | None:
+        """The apartment the new post is signed with (docs/API.md section 4)."""
+        if request.post_type == PostType.APARTMENT_THREAD:
+            return await self._check_new_thread(user, request)
+        if request.post_type == PostType.BOARD_TOPIC:
+            return self._as_themselves(request.author_apartment_id)
+        return self._author_apartment(
+            user,
+            request.author_apartment_id,
+            target,
+            default_to_membership=request.post_type == PostType.FORUM_TOPIC,
+        )
+
+    def _publish_new_post(
+        self,
+        post: Post,
+        request: PostCreateRequest,
+        user: CurrentUserDTO,
+        author_apartment_id: uuid.UUID | None,
+    ) -> None:
+        """The event of a new emergency, official notice or apartment thread."""
         if post.post_type == PostType.EMERGENCY:
             assert self.outbox is not None, "writes need the request outbox"
             self.outbox.add(
@@ -459,10 +486,6 @@ class CommunicationService:
             )
         elif post.post_type == PostType.APARTMENT_THREAD:
             self._message_posted(post, None, user.id, author_apartment_id)
-        key = (user.id, author_apartment_id)
-        named = post.post_type == PostType.BOARD_TOPIC
-        badges = await self._badges(user.building_id, named, [key])
-        return self._post_view(user, post, badges[key], comments_count=0)
 
     async def add_comment(
         self, user: CurrentUserDTO, post_id: uuid.UUID, request: CommentCreateRequest
@@ -747,7 +770,7 @@ class CommunicationService:
         targeted = and_(
             Post.post_type.not_in([PostType.APARTMENT_THREAD, PostType.BOARD_TOPIC]),
             # The staff also see by their role what reaches at least the apartments.
-            PropertyService.targeting_clause(
+            AudienceService.targeting_clause(
                 user,
                 scope=Post.target_scope,
                 entrance=Post.target_entrance,
@@ -856,7 +879,7 @@ class CommunicationService:
                 error_code="FORBIDDEN",
                 message="You can write to the board only from an apartment you belong to.",
             )
-        if not await self.property_service.has_active_members(apartment_id):
+        if not await self.people.has_active_members(apartment_id):
             raise DomainError(
                 status_code=422,
                 error_code="APARTMENT_HAS_NO_RESIDENTS",
@@ -901,8 +924,8 @@ class CommunicationService:
         if not keys:
             return {}
         if not by_name:
-            return await self.property_service.get_masked_author_badges(keys)
-        named = await self.property_service.get_named_author_badges(
+            return await self.badges.get_masked_author_badges(keys)
+        named = await self.badges.get_named_author_badges(
             building_id, (user_id for user_id, _ in keys)
         )
         return {key: named[key[0]] for key in keys}
@@ -998,7 +1021,6 @@ class CommunicationService:
 
 def get_communication_service(
     session: DbSession,
-    property_service: PropertyService = Depends(get_property_service),
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> CommunicationService:
-    return CommunicationService(session, property_service, outbox)
+    return CommunicationService(session, outbox)

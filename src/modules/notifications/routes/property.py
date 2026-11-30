@@ -7,19 +7,20 @@ from src.modules.notifications.routing import Fanout, check, on_board, route
 from src.modules.notifications.schemas import NotificationEventType, SubjectType
 from src.modules.property.events import EnergyCertificateExpiring
 from src.modules.property.schemas import BOARD_ROLES
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService
 
 
 @route(EnergyCertificateExpiring)
 async def energy_certificate_expiring(
-    session: AsyncSession, properties: PropertyService, event: EnergyCertificateExpiring
+    session: AsyncSession, event: EnergyCertificateExpiring
 ) -> list[Fanout]:
     """The building passport's energy certificate reached a threshold: the chairman and the
     board."""
+    audience = AudienceService(session)
     return [
         Fanout(
             event_type=NotificationEventType.ENERGY_CERTIFICATE_EXPIRING,
-            recipients=await properties.users_with_roles(event.building_id, BOARD_ROLES),
+            recipients=await audience.users_with_roles(event.building_id, BOARD_ROLES),
             dedup_key=certificate_reminder_key(
                 event.building_id, event.valid_until, event.threshold
             ),

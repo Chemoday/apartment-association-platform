@@ -10,9 +10,15 @@ from src.modules.meters.policies import (
     calculate_rolling_average_delta,
     can_transition_period,
     meter_submission_status,
+    reading_start,
     validate_reading_delta,
 )
-from src.modules.meters.schemas import PeriodStatus, ReadingSource, SubmissionStatus
+from src.modules.meters.schemas import (
+    PeriodStatus,
+    PreviousOrigin,
+    ReadingSource,
+    SubmissionStatus,
+)
 
 D = Decimal
 MAX = D("25.000")
@@ -268,3 +274,41 @@ def test_meter_submission_status(source, anomaly: bool, expected) -> None:
 def test_apartment_status_is_the_most_urgent_meter_status(statuses, expected: str) -> None:
     result = apartment_submission_status(SubmissionStatus(s) for s in statuses)
     assert result == SubmissionStatus(expected)
+
+
+# --- Where a reading starts (epic E13 R3b) --------------------------------------------------------
+
+
+def start(known=None, *, value="12", given=None, drops_given=False, kept=None):  # noqa: ANN001, ANN201
+    return reading_start(
+        known,
+        value=D(value),
+        given=None if given is None else D(given),
+        drops_given=drops_given,
+        kept=None if kept is None else D(kept),
+    )
+
+
+def test_a_meter_with_a_start_counts_from_it() -> None:
+    assert start((D("10"), PreviousOrigin.HISTORY)) == (D("10"), PreviousOrigin.HISTORY)
+    assert start((D("5"), PreviousOrigin.INITIAL), kept="3") == (D("5"), PreviousOrigin.INITIAL)
+
+
+def test_a_meter_with_a_start_refuses_a_previous_value() -> None:
+    assert start((D("10"), PreviousOrigin.HISTORY), given="9") is None
+
+
+def test_a_meter_without_a_start_takes_the_given_bill_reading() -> None:
+    assert start(given="9", kept="7") == (D("9"), PreviousOrigin.SUBMITTED)
+
+
+def test_a_correction_that_leaves_the_bill_reading_out_keeps_it() -> None:
+    assert start(kept="7") == (D("7"), PreviousOrigin.SUBMITTED)
+
+
+def test_only_an_explicit_null_drops_the_kept_bill_reading() -> None:
+    assert start(kept="7", drops_given=True) == (D("12"), PreviousOrigin.START)
+
+
+def test_without_any_start_the_reading_starts_the_meter() -> None:
+    assert start() == (D("12"), PreviousOrigin.START)

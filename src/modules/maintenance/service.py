@@ -1,6 +1,6 @@
 """The maintenance calendar: tasks, their occurrences and the log (docs/API.md section 11).
 
-Users and badges come only from PropertyService; the notice target is checked by
+Users and badges come only from the property services; the notice target is checked by
 CommunicationService. The date rules are pure functions in policies.py.
 """
 
@@ -73,7 +73,7 @@ from src.modules.property.schemas import (
     TargetDTO,
     TargetScope,
 )
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import AudienceService, AuthorBadgeService, ProfileService
 
 
 def _money(amount: Decimal) -> str:
@@ -147,16 +147,17 @@ class MaintenanceService:
     def __init__(
         self,
         session: AsyncSession,
-        property_service: PropertyService,
         outbox: EventOutbox | None = None,
     ):
         self.session = session
-        self.property_service = property_service
+        self.audience = AudienceService(session)
+        self.badges = AuthorBadgeService(session)
+        self.profile = ProfileService(session)
         # Posts and events go out only after the transaction commits. None only where nothing
         # is published.
         self.outbox = outbox
         # Publishes the notices and checks their targets (docs/ARCHITECTURE.md 8).
-        self.communication = CommunicationService(session, property_service, outbox)
+        self.communication = CommunicationService(session, outbox)
         settings = get_settings()
         self.timezone = ZoneInfo(settings.INSTANCE_TIMEZONE)
         self.locale = settings.DEFAULT_LOCALE
@@ -722,12 +723,12 @@ class MaintenanceService:
     async def _author(self, task: Task) -> CurrentUserDTO | None:
         """Who the posts are published as: the creator while on the board, else the chairman,
         else a board member (the first by id); None when the building has nobody."""
-        creator = await self.property_service.get_current_user(task.created_by_user_id)
+        creator = await self.profile.get_current_user(task.created_by_user_id)
         if creator is not None and creator.building_role in BOARD_ROLES:
             return creator
         for role in (BuildingRole.CHAIRMAN, BuildingRole.BOARD):
-            for recipient in await self.property_service.users_with_roles(task.building_id, [role]):
-                if user := await self.property_service.get_current_user(recipient.user_id):
+            for recipient in await self.audience.users_with_roles(task.building_id, [role]):
+                if user := await self.profile.get_current_user(recipient.user_id):
                     return user
         return None
 
@@ -977,7 +978,7 @@ class MaintenanceService:
         people = {entry.recorded_by_user_id for entry in entries} | {
             entry.updated_by_user_id for entry in entries if entry.updated_by_user_id
         }
-        badges = await self.property_service.get_named_author_badges(building_id, people)
+        badges = await self.badges.get_named_author_badges(building_id, people)
         return [
             LogEntryView(
                 id=entry.id,
@@ -1024,7 +1025,6 @@ def _notice_view(task: Task) -> NoticeView | None:
 
 def get_maintenance_service(
     session: DbSession,
-    property_service: PropertyService = Depends(get_property_service),
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> MaintenanceService:
-    return MaintenanceService(session, property_service, outbox)
+    return MaintenanceService(session, outbox)

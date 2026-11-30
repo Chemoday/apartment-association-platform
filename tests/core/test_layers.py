@@ -1,6 +1,7 @@
 """The three layers keep their direction (docs/ARCHITECTURE.md section 1, issue #205): core imports
 no module, neither a module nor a plugin imports the assembly layer, and a module never reads
-another module's tables through its models. Every import counts, also one inside a function.
+another module's tables through its models; modules use each other only through their public
+files (section 2). Every import counts, also one inside a function.
 Not covered: imports by name through importlib (the event registry, the settings loader and the
 plugin loader), which read fixed lists of their own."""
 
@@ -71,6 +72,64 @@ def test_no_module_imports_the_models_of_another_module() -> None:
             if parts[:2] == ["src", "modules"] and len(parts) > 3 and parts[3] == "models":
                 if parts[2] != own:
                     wrong.append(f"{path.relative_to(SRC).as_posix()}: {name}")
+    assert wrong == []
+
+
+# What a module offers the others (docs/ARCHITECTURE.md section 2). A service that grew into a
+# package offers only what its `__init__.py` lists in `__all__`; its files stay private. A plain
+# file offers what it defines. A name with a leading underscore is never offered. Not covered:
+# reaching a private part through an attribute (`import src.modules.x.service`, then `.common`).
+PUBLIC_FILES = ("service", "schemas", "events")
+
+
+def _defined(path: Path) -> set[str]:
+    """The names a file defines at its top level (not the ones it imports)."""
+    names: set[str] = set()
+    for node in _parsed(path).body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, ast.TypeAlias):
+            names.add(node.name.id)
+    return names
+
+
+def _offered(module: str, public: str, name: str) -> bool:
+    if name.startswith("_"):
+        return False
+    package = SRC / "modules" / module / public / "__init__.py"
+    if not package.is_file():
+        # A plain file offers what it defines, not what it imports from elsewhere.
+        return name in _defined(SRC / "modules" / module / f"{public}.py")
+    for node in _parsed(package).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
+        ):
+            return name in ast.literal_eval(node.value)
+    return False
+
+
+def test_modules_use_each_other_only_through_service_schemas_and_events() -> None:
+    wrong = []
+    for path in _files("modules"):
+        own = path.relative_to(SRC / "modules").parts[0]
+        for node in ast.walk(_parsed(path)):
+            if isinstance(node, ast.Import):
+                targets = [(alias.name, []) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                targets = [(node.module, [alias.name for alias in node.names])]
+            else:
+                continue
+            for name, imported in targets:
+                parts = name.split(".")
+                if parts[:2] != ["src", "modules"] or len(parts) < 3 or parts[2] == own:
+                    continue
+                public = len(parts) == 4 and parts[3] in PUBLIC_FILES
+                if not public or not all(_offered(parts[2], parts[3], i) for i in imported):
+                    wrong.append(f"{path.relative_to(SRC).as_posix()}:{node.lineno} {name}")
     assert wrong == []
 
 

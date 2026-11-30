@@ -15,7 +15,7 @@ from src.core.config import Settings, get_settings
 from src.core.security import DEMO_USER_HEADER, create_access_token, require_building_roles
 from src.modules.property.models import ApartmentMembership
 from src.modules.property.schemas import BuildingRole, CurrentUserDTO, DisplayMode, RoleBadge
-from src.modules.property.service import UNKNOWN_AUTHOR_BADGE, PropertyService
+from src.modules.property.service import UNKNOWN_AUTHOR_BADGE, AuthorBadgeService, ProfileService
 from tests.factories import (
     DemoBuilding,
     create_apartment,
@@ -347,10 +347,9 @@ async def test_masked_author_badges_follow_each_membership_mode(
 ) -> None:
     second_apartment = await create_apartment(db_session, demo.building, "15", entrance=2)
     await create_membership(db_session, demo.owner_14, second_apartment, mode=DisplayMode.FULL_NAME)
-    service = PropertyService(db_session)
     ghost = uuid.uuid4()
 
-    badges = await service.get_masked_author_badges(
+    badges = await AuthorBadgeService(db_session).get_masked_author_badges(
         [
             (demo.owner_14.id, demo.apt_14.id),
             (demo.owner_14.id, second_apartment.id),
@@ -373,7 +372,7 @@ async def test_masked_author_badges_follow_each_membership_mode(
 async def test_masked_author_badge_single_lookup(
     db_session: AsyncSession, demo: DemoBuilding
 ) -> None:
-    badge = await PropertyService(db_session).get_masked_author_badge(
+    badge = await AuthorBadgeService(db_session).get_masked_author_badge(
         demo.owner_14.id, demo.apt_14.id
     )
 
@@ -398,10 +397,8 @@ async def test_name_consent_in_one_apartment_does_not_leak_to_posts_without_apar
     # FULL_NAME. Posts without an apartment context must keep the most private mode.
     apt_3 = await create_apartment(db_session, demo.building, "3", entrance=1)
     await create_membership(db_session, demo.owner_14, apt_3, mode=DisplayMode.FULL_NAME)
-    service = PropertyService(db_session)
-
-    badge = await service.get_masked_author_badge(demo.owner_14.id, None)
-    current_user = await service.get_current_user(demo.owner_14.id)
+    badge = await AuthorBadgeService(db_session).get_masked_author_badge(demo.owner_14.id, None)
+    current_user = await ProfileService(db_session).get_current_user(demo.owner_14.id)
 
     assert badge.display_label == "Resident"
     assert current_user.privacy_display_mode == DisplayMode.APARTMENT_ONLY
@@ -415,10 +412,10 @@ async def test_memberships_in_another_building_are_ignored(
     await create_membership(
         db_session, demo.owner_14, foreign_apartment, mode=DisplayMode.FULL_NAME
     )
-    service = PropertyService(db_session)
-
-    current_user = await service.get_current_user(demo.owner_14.id)
-    badge = await service.get_masked_author_badge(demo.owner_14.id, foreign_apartment.id)
+    current_user = await ProfileService(db_session).get_current_user(demo.owner_14.id)
+    badge = await AuthorBadgeService(db_session).get_masked_author_badge(
+        demo.owner_14.id, foreign_apartment.id
+    )
 
     assert [m.apartment_number for m in current_user.memberships] == ["14"]
     assert badge.display_label == "Apt. 7"  # treated like a non-member: no name
@@ -431,7 +428,7 @@ async def test_memberships_are_ordered_naturally(
         apartment = await create_apartment(db_session, demo.building, number, entrance=2)
         await create_membership(db_session, demo.owner_14, apartment)
 
-    current_user = await PropertyService(db_session).get_current_user(demo.owner_14.id)
+    current_user = await ProfileService(db_session).get_current_user(demo.owner_14.id)
 
     assert [m.apartment_number for m in current_user.memberships] == ["9", "10", "14", "14A"]
 

@@ -60,7 +60,7 @@ from src.modules.auth.policies import (
 from src.modules.auth.schemas import AttemptKind, AuthMethod, IssuedSession
 from src.modules.auth.service import AuthService, sign_ins
 from src.modules.property.schemas import CurrentUserDTO
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService, PeopleService
 
 logger = structlog.get_logger(__name__)
 MAX_CONCURRENT_HASHES = 2
@@ -135,7 +135,7 @@ async def clear_password_refusal(
 ) -> None:
     """A sign-in with an e-mail link lifts the refusal after too many failed logins, and starts
     the daily count of the e-mail again (it counts failures since the last success)."""
-    contact = await PropertyService(session).get_delivery_contact(user_id)
+    contact = await AudienceService(session).get_delivery_contact(user_id)
     if contact is not None:
         session.add(
             AuthAttempt(
@@ -173,7 +173,8 @@ class PasswordService:
         self.session = session
         self.settings = settings
         self.hashing = hashing
-        self.properties = PropertyService(session)
+        self.audience = AudienceService(session)
+        self.people = PeopleService(session)
 
     def _hash(self, value: str) -> str:
         return keyed_hash(self.settings.AUTH_HASH_SECRET.get_secret_value(), value)
@@ -259,7 +260,7 @@ class PasswordService:
         self.session.add_all(reserved)
         await self.session.flush()
         if user_id is None:
-            found = await self.properties.find_active_user_by_email(email)
+            found = await self.people.find_active_user_by_email(email)
             user_id = found.user_id if found is not None else None
         # Always one lookup, so an unknown e-mail costs the same queries as a known one.
         identity = await self._identity(user_id or uuid.uuid4())
@@ -295,7 +296,7 @@ class PasswordService:
                 .values(secret_data=rehashed)
                 .execution_options(synchronize_session=False)
             )
-        if not await self.properties.is_user_active(user_id):  # closed meanwhile
+        if not await self.audience.is_user_active(user_id):  # closed meanwhile
             await self.session.rollback()
             return None
         return user_id
@@ -407,7 +408,7 @@ class PasswordService:
         # Closed while the hash ran? Then this insert must not outlive the closing (all identities
         # of a closed account are deleted). The insert holds a key-share lock on the user row, so a
         # closing that commits later still deletes it.
-        if not await self.properties.is_user_active(user.id):
+        if not await self.audience.is_user_active(user.id):
             raise unknown_user()
         return await self._after_change(user, claims)
 
@@ -441,7 +442,7 @@ class PasswordService:
             return
         if current_password is None:
             raise reauthentication_required()
-        contact = await self.properties.get_delivery_contact(user.id)
+        contact = await self.audience.get_delivery_contact(user.id)
         # An account always has an e-mail; the id is a stand-in that still counts per account.
         email = contact.email if contact is not None else f"user-id:{user.id}"
         checked = await self._check(
@@ -457,8 +458,8 @@ class PasswordService:
         await AuthService(self.session, self.settings).revoke_all(
             user.id, reason="password", keep=claims.session_id if claims else None
         )
-        contact = await self.properties.get_delivery_contact(user.id)
-        ref = await self.properties.user_ref(user.id)
+        contact = await self.audience.get_delivery_contact(user.id)
+        ref = await self.people.user_ref(user.id)
         if contact is None or ref is None:
             return None
         return AuthMail(

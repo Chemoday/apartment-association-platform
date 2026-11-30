@@ -1,6 +1,6 @@
 """The issue tracker: reporting, the list, "+1" and who sees what (docs/API.md section 10).
 
-Apartments, memberships and badges come only from PropertyService, settings from
+Apartments, memberships and badges come only from the property services, settings from
 BuildingSettings. The rules are pure functions in policies.py.
 """
 
@@ -87,7 +87,7 @@ from src.modules.property.schemas import (
     ObjectNotHeld,
     chosen_object,
 )
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import AuthorBadgeService, BuildingService
 
 
 def _now() -> datetime:
@@ -178,12 +178,12 @@ class IssuesService:
     def __init__(
         self,
         session: AsyncSession,
-        property_service: PropertyService,
         outbox: EventOutbox | None = None,
         files: FileStore | None = None,
     ):
         self.session = session
-        self.property_service = property_service
+        self.badges = AuthorBadgeService(session)
+        self.buildings = BuildingService(session)
         self.settings = BuildingSettings(session)
         # The photos (epic E11 F2). None only for system-level readers, which never show photos.
         self.files = files
@@ -276,18 +276,8 @@ class IssuesService:
         )
         self.session.add(issue)
         await self.session.flush()
-        self.session.add_all(
-            [
-                IssueFollower(issue_id=issue.id, user_id=user.id, created_at=now),
-                IssueStatusChange(
-                    issue_id=issue.id,
-                    from_status=None,
-                    to_status=IssueStatus.REPORTED,
-                    changed_by_user_id=user.id,
-                    changed_at=now,
-                ),
-            ]
-        )
+        self.session.add(IssueFollower(issue_id=issue.id, user_id=user.id, created_at=now))
+        self._record_change(issue.id, None, IssueStatus.REPORTED, user.id, now)
         await self.session.flush()
         self._publish(
             IssueReported(
@@ -327,15 +317,7 @@ class IssuesService:
     async def withdraw(self, user: CurrentUserDTO, issue_id: uuid.UUID) -> IssueView:
         issue = await self._own_reported_issue(user, issue_id)
         now = _now()
-        self.session.add(
-            IssueStatusChange(
-                issue_id=issue.id,
-                from_status=issue.status,
-                to_status=IssueStatus.WITHDRAWN,
-                changed_by_user_id=user.id,
-                changed_at=now,
-            )
-        )
+        self._record_change(issue.id, issue.status, IssueStatus.WITHDRAWN, user.id, now)
         issue.status, issue.ended_at, issue.updated_at = IssueStatus.WITHDRAWN, now, now
         await self.session.flush()
         await self._sync_photo_retention(issue)
@@ -394,60 +376,17 @@ class IssuesService:
             return await self._view(user, issue)
         original = None
         if request.status == BoardStatus.DUPLICATE:
-            original = locked.get(request.duplicate_of)  # type: ignore[arg-type]
-            if original is None or not can_be_original(
-                original.status,
-                ended_at=original.ended_at,
-                is_same_issue=original.id == issue.id,
-                now=now,
-            ):
-                raise _invalid_duplicate()
+            original = self._checked_original(locked, issue, request.duplicate_of, now)
             if original.status == IssueStatus.REPORTED:
-                # Others now follow it: its reporter may no longer rewrite or withdraw it.
-                started = IssueStatusChange(
-                    id=uuid.uuid4(),
-                    issue_id=original.id,
-                    from_status=IssueStatus.REPORTED,
-                    to_status=IssueStatus.IN_PROGRESS,
-                    changed_by_user_id=user.id,
-                    changed_at=now,
-                )
-                self.session.add(started)
-                original.status, original.updated_at = IssueStatus.IN_PROGRESS, now
-                self._publish(
-                    IssueStatusChanged(
-                        issue_id=original.id,
-                        building_id=original.building_id,
-                        change_id=started.id,
-                        changed_by_user_id=user.id,
-                        status=IssueStatus.IN_PROGRESS.value,
-                    )
-                )
+                self._start_original(original, user, now)
 
         target = IssueStatus(request.status.value)
-        change = IssueStatusChange(
-            id=uuid.uuid4(),
-            issue_id=issue.id,
-            from_status=issue.status,
-            to_status=target,
-            changed_by_user_id=user.id,
-            changed_at=now,
-        )
-        self.session.add(change)
+        change = self._record_change(issue.id, issue.status, target, user.id, now)
         issue.status, issue.updated_at = target, now
         issue.ended_at = None if is_open(target) else now
         issue.duplicate_of_id = original.id if original is not None else None
         if original is not None:
-            moved = select(
-                literal(original.id, UUID(as_uuid=True)),
-                IssueFollower.user_id,
-                literal(now, DateTime(timezone=True)),
-            ).where(IssueFollower.issue_id == issue.id)
-            await self.session.execute(
-                insert(IssueFollower)
-                .from_select(["issue_id", "user_id", "created_at"], moved)
-                .on_conflict_do_nothing(index_elements=["issue_id", "user_id"])
-            )
+            await self._move_followers(issue, original, now)
         await self.session.flush()
         await self._sync_photo_retention(issue)
         if original is not None:
@@ -461,16 +400,85 @@ class IssuesService:
                 )
             )
         else:
-            self._publish(
-                IssueStatusChanged(
-                    issue_id=issue.id,
-                    building_id=issue.building_id,
-                    change_id=change.id,
-                    changed_by_user_id=user.id,
-                    status=target.value,
-                )
-            )
+            self._publish_status_changed(issue, change, user)
         return await self._view(user, issue)
+
+    @staticmethod
+    def _checked_original(
+        locked: dict[uuid.UUID, Issue],
+        issue: Issue,
+        original_id: uuid.UUID | None,
+        now: datetime,
+    ) -> Issue:
+        """The issue a duplicate is merged into, if it may be one (open, not the same issue)."""
+        if original_id is None:
+            raise _invalid_duplicate()
+        original = locked.get(original_id)
+        if original is None or not can_be_original(
+            original.status,
+            ended_at=original.ended_at,
+            is_same_issue=original.id == issue.id,
+            now=now,
+        ):
+            raise _invalid_duplicate()
+        return original
+
+    def _start_original(self, original: Issue, user: CurrentUserDTO, now: datetime) -> None:
+        """A reported original goes IN_PROGRESS when a duplicate joins it: others now follow it,
+        so its reporter may no longer rewrite or withdraw it."""
+        started = self._record_change(
+            original.id, IssueStatus.REPORTED, IssueStatus.IN_PROGRESS, user.id, now
+        )
+        original.status, original.updated_at = IssueStatus.IN_PROGRESS, now
+        self._publish_status_changed(original, started, user)
+
+    async def _move_followers(self, issue: Issue, original: Issue, now: datetime) -> None:
+        """The duplicate's followers follow the original too (once each)."""
+        moved = select(
+            literal(original.id, UUID(as_uuid=True)),
+            IssueFollower.user_id,
+            literal(now, DateTime(timezone=True)),
+        ).where(IssueFollower.issue_id == issue.id)
+        await self.session.execute(
+            insert(IssueFollower)
+            .from_select(["issue_id", "user_id", "created_at"], moved)
+            .on_conflict_do_nothing(index_elements=["issue_id", "user_id"])
+        )
+
+    def _record_change(
+        self,
+        issue_id: uuid.UUID,
+        from_status: IssueStatus | None,
+        to_status: IssueStatus,
+        user_id: uuid.UUID,
+        now: datetime,
+        action: IssueAction = IssueAction.STATUS,
+    ) -> IssueStatusChange:
+        """A row of the issue's action log (with its id, for the event that names it)."""
+        change = IssueStatusChange(
+            id=uuid.uuid4(),
+            issue_id=issue_id,
+            from_status=from_status,
+            to_status=to_status,
+            action=action,
+            changed_by_user_id=user_id,
+            changed_at=now,
+        )
+        self.session.add(change)
+        return change
+
+    def _publish_status_changed(
+        self, issue: Issue, change: IssueStatusChange, user: CurrentUserDTO
+    ) -> None:
+        self._publish(
+            IssueStatusChanged(
+                issue_id=issue.id,
+                building_id=issue.building_id,
+                change_id=change.id,
+                changed_by_user_id=user.id,
+                status=IssueStatus(issue.status).value,
+            )
+        )
 
     async def clear_urgent(self, user: CurrentUserDTO, issue_id: uuid.UUID) -> IssueView:
         """The board clears a false urgent flag; logged in the action log."""
@@ -481,15 +489,8 @@ class IssuesService:
             raise _ended(issue.status)
         if issue.urgent:
             now = _now()
-            self.session.add(
-                IssueStatusChange(
-                    issue_id=issue.id,
-                    from_status=issue.status,
-                    to_status=issue.status,
-                    action=IssueAction.URGENT_CLEARED,
-                    changed_by_user_id=user.id,
-                    changed_at=now,
-                )
+            self._record_change(
+                issue.id, issue.status, issue.status, user.id, now, IssueAction.URGENT_CLEARED
             )
             issue.urgent, issue.updated_at = False, now
             await self.session.flush()
@@ -784,7 +785,7 @@ class IssuesService:
         raise _forbidden()  # pragma: no cover - _require_access already refused
 
     async def _entrances(self, building_id: uuid.UUID) -> list[int]:
-        apartments = await self.property_service.list_apartments(building_id)
+        apartments = await self.buildings.list_apartments(building_id)
         return sorted({a.entrance for a in apartments if a.entrance is not None})
 
     async def _check_entrance(self, building_id: uuid.UUID, entrance: int | None) -> None:
@@ -847,7 +848,7 @@ class IssuesService:
         )
         board = is_board(user.building_role)
         badges = (
-            await self.property_service.get_masked_author_badges(
+            await self.badges.get_masked_author_badges(
                 {(issue.reporter_user_id, issue.reporter_apartment_id) for issue in issues}
             )
             if board
@@ -922,7 +923,7 @@ class IssuesService:
                 for row in rows
                 if row.action == IssueAction.STATUS
             ]
-        badges = await self.property_service.get_masked_author_badges(
+        badges = await self.badges.get_masked_author_badges(
             {(row.changed_by_user_id, None) for row in rows}
         )
         return [
@@ -939,9 +940,6 @@ class IssuesService:
 def get_issues_service(
     request: Request,
     session: DbSession,
-    property_service: PropertyService = Depends(get_property_service),
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> IssuesService:
-    return IssuesService(
-        session, property_service, outbox, get_file_store_factory(request)(session)
-    )
+    return IssuesService(session, outbox, get_file_store_factory(request)(session))

@@ -1,6 +1,6 @@
 """The building chat (docs/API.md section 14; docs/ARCHITECTURE.md section 12).
 
-Who takes part comes from the caller (memberships, building role), badges from PropertyService,
+Who takes part comes from the caller (memberships, building role), badges from AuthorBadgeService,
 the switch from the core building settings. No events, no notifications, and the text of a
 message never goes into a log line or an error.
 """
@@ -8,7 +8,6 @@ message never goes into a log line or an error.
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,7 +34,7 @@ from src.modules.chat.schemas import (
 )
 from src.modules.chat.settings import CHAT_ENABLED
 from src.modules.property.schemas import CurrentUserDTO, first_object_in
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import AuthorBadgeService
 
 
 def _now() -> datetime:
@@ -78,11 +77,10 @@ class ChatService:
     def __init__(
         self,
         session: AsyncSession,
-        property_service: PropertyService,
         settings: BuildingSettings | None = None,
     ):
         self.session = session
-        self.property_service = property_service
+        self.badges = AuthorBadgeService(session)
         self.settings = settings or BuildingSettings(session)
 
     async def state(self, user: CurrentUserDTO) -> ChatState:
@@ -194,7 +192,7 @@ class ChatService:
         return first_object_in(user, BUILDING_ROOM)
 
     async def _views(self, user: CurrentUserDTO, rows: list[ChatMessage]) -> list[ChatMessageView]:
-        badges = await self.property_service.get_masked_author_badges(
+        badges = await self.badges.get_masked_author_badges(
             (row.author_user_id, row.author_apartment_id) for row in rows
         )
         return [
@@ -210,7 +208,5 @@ class ChatService:
         ]
 
 
-def get_chat_service(
-    session: DbSession, property_service: PropertyService = Depends(get_property_service)
-) -> ChatService:
-    return ChatService(session, property_service)
+def get_chat_service(session: DbSession) -> ChatService:
+    return ChatService(session)

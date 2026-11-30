@@ -1,4 +1,4 @@
-"""Loading the caller on every request (PropertyService.get_current_user, issue #168).
+"""Loading the caller on every request (ProfileService.get_current_user, issue #168).
 
 One query now loads the user and the memberships together; the result must stay what the two
 queries gave: only active memberships, only apartments of the user's own building, None for an
@@ -11,7 +11,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.property.schemas import BuildingRole, DisplayMode, RelationType
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 from tests import factories
 
 
@@ -27,7 +27,7 @@ async def _queries(session: AsyncSession, user_id) -> tuple[object, int]:
 
     event.listen(sync_connection, "before_cursor_execute", count)
     try:
-        result = await PropertyService(session).get_current_user(user_id)
+        result = await ProfileService(session).get_current_user(user_id)
     finally:
         event.remove(sync_connection, "before_cursor_execute", count)
     return result, len(statements)

@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import Settings
 from src.core.domain_events import SessionFactory
 from src.modules.meters.schemas import DuePeriodRefDTO
-from src.modules.meters.service import MetersService
+from src.modules.meters.service import ReadingPeriodService
 from src.modules.notifications.models import (
     ChannelBinding,
     Delivery,
@@ -49,7 +49,7 @@ from src.modules.notifications.policies import (
 )
 from src.modules.notifications.schemas import NotificationEventType, SubjectType
 from src.modules.notifications.service import NotificationsSubscriber, delete_user_rows
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService
 
 logger = structlog.get_logger(__name__)
 _meter = metrics.get_meter(__name__)
@@ -126,8 +126,8 @@ class Scheduler:
 
     async def _remind(self, session: AsyncSession, now: datetime) -> int:
         days_before = self._settings.READING_REMINDER_DAYS_BEFORE
-        properties = PropertyService(session)
-        meters = MetersService(session, properties)
+        audience = AudienceService(session)
+        meters = ReadingPeriodService(session)
         # Every period whose deadline day starts within the lead time (one extra day covers the
         # local day boundary); reminder_due decides exactly.
         candidates = await meters.open_periods_due_within(
@@ -139,7 +139,7 @@ class Scheduler:
                 continue
             try:
                 async with session.begin_nested():  # one broken period never blocks the others
-                    reminded += await self._remind_period(session, meters, properties, period, now)
+                    reminded += await self._remind_period(session, meters, audience, period, now)
             except Exception:
                 logger.exception("notification_reminder_failed", period_id=str(period.period_id))
         return reminded
@@ -147,8 +147,8 @@ class Scheduler:
     async def _remind_period(
         self,
         session: AsyncSession,
-        meters: MetersService,
-        properties: PropertyService,
+        meters: ReadingPeriodService,
+        audience: AudienceService,
         period: DuePeriodRefDTO,
         now: datetime,
     ) -> int:
@@ -157,7 +157,7 @@ class Scheduler:
         if await session.scalar(marked):
             return 0  # this period's reminders were created already
         apartments = await meters.apartments_missing_readings(period.period_id)
-        recipients = await properties.reading_submitters(apartments)
+        recipients = await audience.reading_submitters(apartments)
         if not recipients:
             return 0  # nothing missing, or nobody to ask (checked again on the next tick)
         await self._subscriber.notify(
@@ -214,7 +214,7 @@ class Scheduler:
         holders: set[uuid.UUID] = set()
         for model in (Delivery, ChannelBinding, Preference, LinkCode):
             holders.update(await session.scalars(select(model.user_id).distinct()))
-        closed = await PropertyService(session).inactive_user_ids(holders)
+        closed = await AudienceService(session).inactive_user_ids(holders)
         return await delete_user_rows(session, closed)
 
 

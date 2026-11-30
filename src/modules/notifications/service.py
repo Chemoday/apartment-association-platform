@@ -1,7 +1,7 @@
-"""Public facade of the notifications module: the in-app feed, preferences, and the subscriber
+"""The public service of the notifications module: the in-app feed, preferences, and the subscriber
 that turns domain events into notifications (docs/API.md section 6, docs/ARCHITECTURE.md 3).
 
-This module only consumes: it subscribes to events and calls PropertyService; no other module
+This module only consumes: it subscribes to events and calls the property services; no other module
 imports it. The subscriber stores rows; `in_app` rows are delivered by being stored, external ones
 (e-mail since N3) are sent by the dispatcher (dispatcher.py).
 """
@@ -66,7 +66,7 @@ from src.modules.property.schemas import (
     RecipientDTO,
     TargetDTO,
 )
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService
 from src.plugins.registry import PluginRegistry
 
 type StoredPreferences = dict[tuple[NotificationEventType, Channel], bool]
@@ -107,13 +107,12 @@ class NotificationsService:
     def __init__(
         self,
         session: AsyncSession,
-        property_service: PropertyService,
         *,
         demo_mode: bool,
         plugins: PluginRegistry,
     ) -> None:
         self.session = session
-        self.property_service = property_service
+        self.audience = AudienceService(session)
         self.demo_mode = demo_mode
         self.plugins = plugins
 
@@ -193,7 +192,7 @@ class NotificationsService:
                 )
             )
         )
-        has_email = await self.property_service.has_delivery_email(user.id)
+        has_email = await self.audience.has_delivery_email(user.id)
         channels = []
         for channel in Channel:
             reason = channel_unavailable_reason(
@@ -298,7 +297,7 @@ async def unsubscribe(session: AsyncSession, settings: Settings, token: str) -> 
         row is None
         or row.channel != Channel.EMAIL
         or is_mandatory(row.event_type)
-        or not await PropertyService(session).is_user_active(row.user_id)
+        or not await AudienceService(session).is_user_active(row.user_id)
     ):
         raise invalid_unsubscribe_link()
     await store_preference(session, row.user_id, row.event_type, Channel.EMAIL, False)
@@ -311,7 +310,6 @@ def get_notifications_service(request: Request, session: DbSession) -> Notificat
     settings: Settings = request.app.state.settings
     return NotificationsService(
         session,
-        PropertyService(session),
         demo_mode=settings.DEMO_MODE_ENABLED,
         plugins=request.app.state.plugin_registry,
     )
@@ -372,7 +370,7 @@ class NotificationsSubscriber:
         targets: dict[Channel, list[Target]] = {}
         channels = self._external_channels()
         if Channel.EMAIL in channels:
-            reachable = await PropertyService(session).with_delivery_email(by_user)
+            reachable = await AudienceService(session).with_delivery_email(by_user)
             targets[Channel.EMAIL] = [(r, None) for r in recipients if r.user_id in reachable]
         bound = [c for c in channels if c in _BINDING_CHANNELS]
         if bound and by_user:
@@ -406,7 +404,7 @@ class NotificationsSubscriber:
         route = ROUTES[type(event)]  # the events are flat: tests/notifications/test_routing.py
         trace.get_current_span().set_attribute("notifications.route", route.__name__)
         async with self._session() as session:
-            for fanout in await route(session, PropertyService(session), event):
+            for fanout in await route(session, event):
                 await self.notify(
                     session,
                     fanout.recipients,
@@ -425,18 +423,18 @@ class NotificationsSubscriber:
 
     async def on_emergency_published(self, event: EmergencyAlertPublished) -> None:
         async with self._session() as session:
-            properties = PropertyService(session)
+            audience = AudienceService(session)
             # Events are unordered (a failed handler is retried by the relay later), so check
             # the alert itself: a resolved one notifies nobody. The share lock makes a
             # concurrent resolve wait until these rows are stored, so its "resolved" handler
             # always finds them.
-            ref = await CommunicationService(session, properties).get_emergency_ref(
+            ref = await CommunicationService(session).get_emergency_ref(
                 event.post_id, lock_for_share=True
             )
             if ref is None or not ref.is_active:
                 return
             # Targeting comes from the stored alert, the one source of truth.
-            targeted = await properties.resolve_recipients(
+            targeted = await audience.resolve_recipients(
                 ref.building_id,
                 TargetDTO.of(
                     ref.target_scope,
@@ -445,7 +443,7 @@ class NotificationsSubscriber:
                     ref.target_kinds,
                 ),
             )
-            board = await properties.users_with_roles(ref.building_id, _EMERGENCY_ROLES)
+            board = await audience.users_with_roles(ref.building_id, _EMERGENCY_ROLES)
             recipients = {r.user_id: r for r in (*targeted, *board)}
             recipients.pop(ref.author_user_id, None)  # never the author
             rows = {

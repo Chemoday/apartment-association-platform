@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.event_bus import DomainEvent
 from src.modules.notifications.schemas import NotificationEventType, SubjectType
 from src.modules.property.schemas import BOARD_ROLES, CurrentUserDTO, RecipientDTO
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,6 @@ class SendContext:
     """What a check reads: the claimed delivery and the database, right before sending."""
 
     session: AsyncSession
-    properties: PropertyService
     user_id: uuid.UUID
     event_type: NotificationEventType
     subject_id: uuid.UUID
@@ -56,12 +55,12 @@ class SendContext:
     async def user(self) -> CurrentUserDTO | None:
         """The person as an active user with their memberships now, or None; loaded once."""
         if not self._user_loaded:
-            self._user = await self.properties.get_current_user(self.user_id)
+            self._user = await ProfileService(self.session).get_current_user(self.user_id)
             self._user_loaded = True
         return self._user
 
 
-type Route = Callable[[AsyncSession, PropertyService, Any], Awaitable[list[Fanout]]]
+type Route = Callable[[AsyncSession, Any], Awaitable[list[Fanout]]]
 # A skip code (the delivery is SKIPPED with it), or Fresh.
 type Check = Callable[[SendContext], Awaitable[str | Fresh]]
 

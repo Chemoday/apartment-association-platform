@@ -16,7 +16,7 @@ from src.modules.communication.models import Post
 from src.modules.maintenance.publisher import Publisher
 from src.modules.maintenance.schemas import NoticeDraft, PeriodUnit, TaskCreate
 from src.modules.maintenance.service import MaintenanceService
-from src.modules.property.service import PropertyService
+from src.modules.property.service import ProfileService
 from tests.db_utils import MigratedDatabase
 from tests.maintenance.conftest import build_maint_world, local_today
 
@@ -30,8 +30,8 @@ async def test_two_ticks_at_once_publish_one_topic_and_one_notice(
             due = local_today() + timedelta(days=2)
             async with AsyncSession(engine, expire_on_commit=False) as session:
                 world = await build_maint_world(session)
-                chairman = await PropertyService(session).get_current_user(world.chairman.id)
-                await MaintenanceService(session, PropertyService(session)).create_task(
+                chairman = await ProfileService(session).get_current_user(world.chairman.id)
+                await MaintenanceService(session).create_task(
                     chairman,
                     TaskCreate(
                         title="Gutters",

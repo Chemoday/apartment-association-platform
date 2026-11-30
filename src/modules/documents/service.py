@@ -1,7 +1,7 @@
 """Documents of the association (epic E11 task F3; docs/API.md section 13).
 
-Users, roles and badges come only from PropertyService; the PDF goes through the core FileStore
-(purpose `document`, owner = the document). The rules are pure functions in policies.py.
+Users, roles and badges come only from the property services; the PDF goes through the core
+FileStore (purpose `document`, owner = the document). The rules are pure functions in policies.py.
 """
 
 import asyncio
@@ -9,7 +9,7 @@ import uuid
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from fastapi import Depends, Request
+from fastapi import Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,7 +48,7 @@ from src.modules.files.service import (
     upload_removed,
 )
 from src.modules.property.schemas import CurrentUserDTO
-from src.modules.property.service import PropertyService, get_property_service
+from src.modules.property.service import AuthorBadgeService
 
 DOCUMENT = FilePurpose.DOCUMENT
 # The request body cap of the upload route (also the edge limit of deploy/edge/Caddyfile).
@@ -92,11 +92,9 @@ def _clean_title(title: str) -> str:
 
 
 class DocumentsService:
-    def __init__(
-        self, session: AsyncSession, property_service: PropertyService, files: FileStore
-    ) -> None:
+    def __init__(self, session: AsyncSession, files: FileStore) -> None:
         self.session = session
-        self.property_service = property_service
+        self.badges = AuthorBadgeService(session)
         self.files = files
 
     # --- Uploading ------------------------------------------------------------------------------
@@ -324,9 +322,7 @@ class DocumentsService:
             if document.uploaded_by_user_id is not None
         }
         badges = (
-            await self.property_service.get_masked_author_badges(uploaders)
-            if staff and uploaders
-            else {}
+            await self.badges.get_masked_author_badges(uploaders) if staff and uploaders else {}
         )
         return [
             DocumentView(
@@ -350,6 +346,5 @@ class DocumentsService:
 def get_documents_service(
     request: Request,
     session: DbSession,
-    property_service: PropertyService = Depends(get_property_service),
 ) -> DocumentsService:
-    return DocumentsService(session, property_service, get_file_store_factory(request)(session))
+    return DocumentsService(session, get_file_store_factory(request)(session))

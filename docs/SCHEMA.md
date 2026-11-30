@@ -4,7 +4,7 @@ All tables use `UUID` primary keys (`uuid4`), UTC timestamps (`TIMESTAMPTZ`), an
 
 ## 1. Users & Identity Providers (tables `core_*`: `core_users` owned by module `property`, `core_user_identities` by `auth`)
 
-> **Ownership rule:** the `core_users` and `core_user_identities` tables keep the `core_` prefix because every module references users by FK, but their SQLAlchemy models live in their owning modules (`User` in `src/modules/property/models.py`, `UserIdentity` in `src/modules/auth/models.py` since A5), as listed in `src/app/models_registry.py`. `src/core/` holds no domain models. Other modules never import these models: they read users only through DTOs: `CurrentUserDTO` from `get_current_user` (`src/core/security.py`) or `PropertyService` methods such as `get_masked_author_badge`.
+> **Ownership rule:** the `core_users` and `core_user_identities` tables keep the `core_` prefix because every module references users by FK, but their SQLAlchemy models live in their owning modules (`User` in `src/modules/property/models.py`, `UserIdentity` in `src/modules/auth/models.py` since A5), as listed in `src/app/models_registry.py`. `src/core/` holds no domain models. Other modules never import these models: they read users only through DTOs: `CurrentUserDTO` from `get_current_user` (`src/core/security.py`) or the property services (docs/ARCHITECTURE.md section 2), such as `AuthorBadgeService.get_masked_author_badge`.
 
 ### Table: `core_users`
 | Column | Type | Constraints | Description |
@@ -57,7 +57,7 @@ All tables use `UUID` primary keys (`uuid4`), UTC timestamps (`TIMESTAMPTZ`), an
 | `floor` | `INTEGER` | `NULLABLE`, no default | Floor number; may be negative for another kind (an underground parking is floor -1) |
 | `riser_group` | `VARCHAR(50)` | `NULLABLE` | Plumbing riser identifier |
 | `area_m2` | `NUMERIC(8, 2)` | `NULLABLE` | Heated area in m² (prepared for Phase 2 Billing); optional for another kind |
-| `on_paper` | `BOOLEAN` | `NOT NULL, DEFAULT false` | Marked by the chairman as worked on paper (epic E13 R4b, migration 033); shown in the connection overview (docs/API.md 7) and set through `PropertyService.set_on_paper` |
+| `on_paper` | `BOOLEAN` | `NOT NULL, DEFAULT false` | Marked by the chairman as worked on paper (epic E13 R4b, migration 033); shown in the connection overview (docs/API.md 7) and set through `BuildingService.set_on_paper` |
 | `CHECK` | `ck_property_apartments_kind_fields` | | An `APARTMENT` has an entrance, a floor and an area; another kind has no entrance |
 | `UNIQUE` | `(building_id, kind, number)` | | `uq_property_apartments_building_kind_number`: the number is unique per building and kind, so "Apartment 1" and "Garage 1" both exist |
 
@@ -70,7 +70,7 @@ Migration 037 (epic E14 K1) added `kind` (existing rows became `APARTMENT`), mad
 | `id` | `UUID` | `PK` | Membership ID |
 | `apartment_id` | `UUID` | `FK(property_apartments.id), INDEX` | Target apartment |
 | `user_id` | `UUID` | `FK(core_users.id), INDEX` | Linked user |
-| `relation_type` | `VARCHAR(32)` | `NOT NULL` | Enum: `OWNER` (Apartment Admin), `TENANT`, `RESIDENT`. `OWNER` and `TENANT` exist for every kind of object; `RESIDENT` for apartments only (`PropertyService.open_membership` refuses another kind) |
+| `relation_type` | `VARCHAR(32)` | `NOT NULL` | Enum: `OWNER` (Apartment Admin), `TENANT`, `RESIDENT`. `OWNER` and `TENANT` exist for every kind of object; `RESIDENT` for apartments only (`MembershipService.open_membership` refuses another kind) |
 | `can_submit_readings`| `BOOLEAN` | `NOT NULL, DEFAULT TRUE` | Allowed to submit water/utility readings |
 | `can_view_bills` | `BOOLEAN` | `NOT NULL, DEFAULT TRUE` | Allowed to see apartment invoices |
 | `can_vote` | `BOOLEAN` | `NOT NULL, DEFAULT FALSE` | `TRUE` only for `OWNER` |
@@ -473,7 +473,7 @@ Columns as in section 1, plus:
 - `ck_auth_invitations_target`: `apartment_id IS NOT NULL` exactly when `kind IN ('OWNER', 'TENANT')`, and `building_role IS NOT NULL` exactly when `kind = 'STAFF'`.
 - Partial unique index `uq_auth_invitations_open`: `UNIQUE NULLS NOT DISTINCT (kind, email, apartment_id, building_role) WHERE accepted_at IS NULL`. One open invitation per target, from anyone. A new invitation for a target whose open one has expired replaces it in the same transaction.
 - Partial index `ix_auth_invitations_send_due`: `(send_due_at) WHERE send_due_at IS NOT NULL`, for the queue worker. It claims due rows of unexpired, unaccepted invitations with `FOR UPDATE SKIP LOCKED`, oldest first, and at most as many as the pacing still allows: `AUTH_INVITATION_MAILS_PER_HOUR` minus the `INVITATION_MAIL` rows of `auth_attempts` within the last hour (one per e-mail the queue sent). Accepting clears `send_due_at`.
-- Partial index `ix_auth_invitations_open_tenants`: `(apartment_id) WHERE kind = 'TENANT' AND accepted_at IS NULL`, for the tenant limit. The limit counts unexpired rows together with the active tenant memberships, under a lock on the apartment's row (`SELECT … FOR UPDATE` through `PropertyService`).
+- Partial index `ix_auth_invitations_open_tenants`: `(apartment_id) WHERE kind = 'TENANT' AND accepted_at IS NULL`, for the tenant limit. The limit counts unexpired rows together with the active tenant memberships, under a lock on the apartment's row (`SELECT … FOR UPDATE` through `BuildingService.lock_apartment`).
 
 ### Table: `auth_tokens`
 *(One-time links. The plain token exists only in the e-mail and in memory while it is sent.)*
@@ -553,7 +553,7 @@ Columns as in section 1, plus:
 - sessions expired or revoked more than 7 days ago (their refresh tokens cascade);
 - open invitations whose `expires_at` is more than 30 days ago (one that no longer applies expires like any other);
 - join codes used, cancelled or expired more than 30 days ago (R4c); a join request older than 30 days, with an `EXPIRED` row in `auth_join_decisions` (R4c). Decisions are kept;
-- accepted invitations with a `membership_id`: 30 days after that membership ended (`PropertyService.membership_end_times`); an applied `STAFF` invitation (API `invited_email` of `GET /auth/users`): kept while `accepted_user_id` is active and holds that `building_role` (`PropertyService.building_roles`), then deleted by the next run; all other accepted invitations (`applied = false`): 30 days after acceptance.
+- accepted invitations with a `membership_id`: 30 days after that membership ended (`PeopleService.membership_end_times`); an applied `STAFF` invitation (API `invited_email` of `GET /auth/users`): kept while `accepted_user_id` is active and holds that `building_role` (`PeopleService.building_roles`), then deleted by the next run; all other accepted invitations (`applied = false`): 30 days after acceptance.
 
 ---
 
@@ -701,7 +701,7 @@ needs no migration and the settings module never knows another module's rules. M
 ## 10. Module: `issues` (epic E9: the building issue tracker)
 
 *Design: docs/epics/E9_ISSUE_TRACKER.md. API: docs/API.md section 10. Migration 018 (task I1).
-Users and apartments are referenced by id only; names and badges come from `PropertyService`.*
+Users and apartments are referenced by id only; names and badges come from the property services.*
 
 ### Table: `iss_issues`
 | Column | Type | Constraints | Description |
@@ -771,7 +771,7 @@ and per cleared urgent flag.)*
 ## 11. Module: `maintenance` (epic E10: the maintenance calendar and log)
 
 *Design: docs/epics/E10_MAINTENANCE_CALENDAR.md. API: docs/API.md section 11. Migration 020.
-Users are referenced by id only; names come from `PropertyService`.*
+Users are referenced by id only; names come from the property services.*
 
 ### Table: `maint_tasks`
 | Column | Type | Constraints | Description |

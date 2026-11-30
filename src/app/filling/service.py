@@ -13,9 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.filling.layout import BuildingLayout
 from src.core.instance import is_real_installation
 from src.modules.meters.schemas import NewMeter
-from src.modules.meters.service import MetersService
+from src.modules.meters.service import MeterDeviceService
 from src.modules.property.schemas import NewApartment
-from src.modules.property.service import PropertyService
+from src.modules.property.service import BuildingService
 
 FILLING_LOCK_KEY = 7_202_612_001
 
@@ -45,23 +45,23 @@ async def filling_target(session: AsyncSession) -> FillingTarget:
             "the installation is not marked as a real one (start the backend once without "
             "demo mode and without the seed)"
         )
-    properties = PropertyService(session)
-    building_ids = await properties.building_ids()
+    buildings = BuildingService(session)
+    building_ids = await buildings.building_ids()
     if not building_ids:
         raise FillingRefused("the installation has no building yet: run create-building first")
     building_id = building_ids[0]
-    meters = MetersService(session, properties)
-    if await properties.has_apartments(building_id) or await meters.has_meters(building_id):
+    meters = MeterDeviceService(session)
+    if await buildings.has_apartments(building_id) or await meters.has_meters(building_id):
         raise FillingRefused(
             "the building already has apartments or meters: a new building is filled once"
         )
-    return FillingTarget(building_id, await properties.building_country(building_id))
+    return FillingTarget(building_id, await buildings.building_country(building_id))
 
 
 async def lay_out(session: AsyncSession, target: FillingTarget, layout: BuildingLayout) -> None:
     """Every object and meter of the layout; the caller's transaction commits or not."""
-    properties = PropertyService(session)
-    ids = await properties.create_apartments(
+    buildings = BuildingService(session)
+    ids = await buildings.create_apartments(
         target.building_id,
         [
             NewApartment(
@@ -74,7 +74,7 @@ async def lay_out(session: AsyncSession, target: FillingTarget, layout: Building
             for a in layout.apartments
         ],
     )
-    await MetersService(session, properties).create_meters(
+    await MeterDeviceService(session).create_meters(
         target.building_id,
         [
             NewMeter(

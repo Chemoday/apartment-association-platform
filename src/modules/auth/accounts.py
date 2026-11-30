@@ -36,7 +36,12 @@ from src.modules.property.schemas import (
     RelationType,
     UserRefDTO,
 )
-from src.modules.property.service import PropertyService
+from src.modules.property.service import (
+    BuildingService,
+    MembershipService,
+    PeopleService,
+    ProfileService,
+)
 
 
 class AccountService:
@@ -44,14 +49,18 @@ class AccountService:
         self.session = session
         self.settings = settings
         self.outbox = outbox
-        self.properties = PropertyService(session)
+        self.buildings = BuildingService(session)
+        self.memberships = MembershipService(session)
+        # Not `people` or `residents`: those are this service's own methods.
+        self.people_reads = PeopleService(session)
+        self.profile = ProfileService(session)
         self.invitations = InvitationService(session, settings)
 
     # --- An apartment's residents (owners of the apartment, the chairman) ----------------------
 
     async def residents(self, caller: CurrentUserDTO, apartment_id: uuid.UUID) -> ResidentsResponse:
         await self._owner_or_chairman(caller, apartment_id)
-        residents = await self.properties.apartment_residents(apartment_id)
+        residents = await self.people_reads.apartment_residents(apartment_id)
         emails = await self.invitations.invited_emails_by_membership(
             caller.id, [r.membership_id for r in residents]
         )
@@ -90,7 +99,7 @@ class AccountService:
 
     async def people(self, caller: CurrentUserDTO) -> PeopleResponse:
         self._chairman(caller)
-        people = await self.properties.building_people(caller.building_id)
+        people = await self.people_reads.building_people(caller.building_id)
         by_membership = await self.invitations.invited_emails_by_membership(
             caller.id, [m.membership_id for p in people for m in p.memberships]
         )
@@ -129,10 +138,10 @@ class AccountService:
     ) -> None:
         self._chairman(caller)
         person = await self._person(caller, user_id)
-        membership = await self.properties.membership_ref(membership_id)
+        membership = await self.people_reads.membership_ref(membership_id)
         if membership is None or membership.user_id != person.user_id:
             raise membership_not_found()
-        if not await self.properties.end_membership(membership_id):
+        if not await self.memberships.end_membership(membership_id):
             await self._close(person.user_id, person.building_id)
 
     async def set_role(
@@ -141,10 +150,10 @@ class AccountService:
         """Change a role; USER for a person without a membership closes the account."""
         self._chairman(caller)
         person = await self._person(caller, user_id)
-        await self.properties.set_building_role(person.user_id, role)  # LAST_CHAIRMAN
+        await self.memberships.set_building_role(person.user_id, role)  # LAST_CHAIRMAN
         closed = False
         if role == BuildingRole.USER:
-            current = await self.properties.get_current_user(person.user_id)
+            current = await self.profile.get_current_user(person.user_id)
             if current is not None and not current.memberships:
                 await self._close(person.user_id, person.building_id)
                 closed = True
@@ -163,20 +172,20 @@ class AccountService:
             raise forbidden()
 
     async def _person(self, caller: CurrentUserDTO, user_id: uuid.UUID) -> UserRefDTO:
-        person = await self.properties.user_ref(user_id)
+        person = await self.people_reads.user_ref(user_id)
         if person is None or person.building_id != caller.building_id:
             raise user_not_found()
         return person
 
     async def _apartment(self, caller: CurrentUserDTO, apartment_id: uuid.UUID) -> ApartmentRefDTO:
-        apartment = await self.properties.apartment_ref(apartment_id)
+        apartment = await self.buildings.apartment_ref(apartment_id)
         if apartment is None or apartment.building_id != caller.building_id:
             raise forbidden()  # an unknown apartment answers like someone else's
         return apartment
 
     async def _owner(self, caller: CurrentUserDTO, apartment_id: uuid.UUID) -> ApartmentRefDTO:
         apartment = await self._apartment(caller, apartment_id)
-        if not await self.properties.is_owner_of(caller.id, apartment_id):
+        if not await self.people_reads.is_owner_of(caller.id, apartment_id):
             raise forbidden()
         return apartment
 
@@ -184,8 +193,9 @@ class AccountService:
         self, caller: CurrentUserDTO, apartment_id: uuid.UUID
     ) -> ApartmentRefDTO:
         apartment = await self._apartment(caller, apartment_id)
-        if caller.building_role != BuildingRole.CHAIRMAN and not await self.properties.is_owner_of(
-            caller.id, apartment_id
+        if (
+            caller.building_role != BuildingRole.CHAIRMAN
+            and not await self.people_reads.is_owner_of(caller.id, apartment_id)
         ):
             raise forbidden()
         return apartment
@@ -193,18 +203,18 @@ class AccountService:
     async def _end_tenant(
         self, apartment_id: uuid.UUID, user_id: uuid.UUID, building_id: uuid.UUID
     ) -> None:
-        membership = await self.properties.active_membership(user_id, apartment_id)
+        membership = await self.people_reads.active_membership(user_id, apartment_id)
         if membership is None or membership.relation_type != RelationType.TENANT:
             raise membership_not_found()
-        if not await self.properties.end_membership(membership.membership_id):
+        if not await self.memberships.end_membership(membership.membership_id):
             await self._close(user_id, building_id)
 
     async def _close(self, user_id: uuid.UUID, building_id: uuid.UUID) -> None:
         # The people lock before the invitation rows (the one lock order, see lock_people).
-        await self.properties.lock_people(building_id)
+        await self.memberships.lock_people(building_id)
         # The invitations to the e-mail are found while the account still has it.
         await self.invitations.drop_for_closed_account(user_id, building_id)
-        if not await self.properties.close_account(user_id):  # LAST_CHAIRMAN
+        if not await self.memberships.close_account(user_id):  # LAST_CHAIRMAN
             return
         await AuthService(self.session, self.settings).revoke_all(user_id, reason="account_closed")
         await delete_identities(self.session, user_id)

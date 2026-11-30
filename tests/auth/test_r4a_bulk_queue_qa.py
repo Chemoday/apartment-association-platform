@@ -21,7 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.core.config import Settings, get_settings
 from src.modules.auth.bulk import parse_bulk_list
-from src.modules.auth.invitations import InvitationService
+from src.modules.auth.invitations import (
+    BulkInvitationService,
+    InvitationQueueService,
+)
 from src.modules.auth.models import AuthAttempt, AuthInvitation
 from src.modules.auth.policies import invitation_retry_delay, mask_email
 from src.modules.auth.schemas import AttemptKind, BulkRowOutcome
@@ -469,7 +472,7 @@ async def test_two_bulk_sends_at_once_never_pass_the_building_limit_together(
 
     async def bulk(session: AsyncSession) -> None:
         text = "".join(f"{n};{unique('race')}\n" for n in ("1", "2", "1"))
-        await InvitationService(session, settings).bulk(
+        await BulkInvitationService(session, settings).bulk(
             await caller(session, chairman.id), text, send=True
         )
 
@@ -585,7 +588,7 @@ async def test_an_invitation_deleted_while_its_e_mail_is_out(
     claimed = await claim_one(db_session, mail_settings, invitation_id)
     deleted = await client.delete(f"{API}/invitations/{invitation_id}", headers=chairman)
     assert deleted.status_code == 204
-    service = InvitationService(db_session, mail_settings)
+    service = InvitationQueueService(db_session, mail_settings)
     assert await service.record_send(claimed, outcome="sent", now=datetime.now(UTC)) is False
     token = claimed.mail.link.rpartition("#")[2]
     refused = await redeem(client, token)
@@ -611,7 +614,7 @@ async def test_a_resend_while_the_e_mail_is_out_voids_its_link_and_sends_a_new_o
     assert (resent.status_code, resent.json()["delivery"]) == (200, "QUEUED")
     old_token = claimed.mail.link.rpartition("#")[2]
     assert (await redeem(client, old_token)).json()["error_code"] == "INVALID_LINK"
-    service = InvitationService(db_session, mail_settings)
+    service = InvitationQueueService(db_session, mail_settings)
     assert await service.record_send(claimed, outcome="sent", now=datetime.now(UTC)) is False
     row = await row_of(db_session, invitation_id)
     assert row.send_due_at is not None  # still queued for the resend

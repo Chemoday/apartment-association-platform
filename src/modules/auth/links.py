@@ -1,5 +1,5 @@
 """Sign-in links: issue after the response, redeem for a session (task E7/A3, docs/API.md 7).
-An invitation link (A4) is redeemed here too and handed to InvitationService.
+An invitation link (A4) is redeemed here too and handed to InvitationAcceptanceService.
 
 `POST /auth/magic-link` answers 202 at once and does the work in a background task, so neither the
 answer nor its timing tells whether an e-mail has an account. The limits are silent: over a limit
@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
 from src.modules.auth.errors import invalid_link, rate_limited
-from src.modules.auth.invitations import InvitationService
+from src.modules.auth.invitations import InvitationAcceptanceService
 from src.modules.auth.mail import AuthMail, mail_allowed, send_auth_mails
 from src.modules.auth.models import AuthAttempt, AuthToken
 from src.modules.auth.passwords import clear_password_refusal
@@ -46,7 +46,7 @@ from src.modules.auth.schemas import (
     TokenPurpose,
 )
 from src.modules.auth.service import AuthService, sign_ins
-from src.modules.property.service import PropertyService
+from src.modules.property.service import AudienceService, PeopleService
 from src.plugins.registry import PluginRegistry
 
 logger = structlog.get_logger(__name__)
@@ -113,13 +113,13 @@ class LinkService:
         for subject, since, limit in limits:
             if len(await self._attempts_since(AttemptKind.MAGIC_LINK, subject, since)) >= limit:
                 return []  # silent: still 202, nothing sent
-        user = await PropertyService(self.session).find_active_user_by_email(email)
+        user = await PeopleService(self.session).find_active_user_by_email(email)
         for subject, _, _ in limits:
             self._record(AttemptKind.MAGIC_LINK, subject, user is not None, now)
         if user is None:
-            return await InvitationService(self.session, self.settings).resend_for_sign_in(
-                email, now
-            )
+            return await InvitationAcceptanceService(
+                self.session, self.settings
+            ).resend_for_sign_in(email, now)
         token = secrets.token_urlsafe(TOKEN_BYTES)
         self.session.add(
             AuthToken(
@@ -156,7 +156,7 @@ class LinkService:
             span.set_attribute("auth.outcome", "throttled")
             sign_ins.add(1, {"method": AuthMethod.MAGIC_LINK.value, "outcome": "throttled"})
             raise rate_limited(wait)
-        invitations = InvitationService(self.session, self.settings)
+        invitations = InvitationAcceptanceService(self.session, self.settings)
         await invitations.lock_invitation_of(self._hash(token))  # before the token's row
         row = await self.session.scalar(
             select(AuthToken)
@@ -180,7 +180,7 @@ class LinkService:
             and row.used_at is None
             and row.expires_at > now
             and row.user_id is not None
-            and await PropertyService(self.session).is_user_active(row.user_id)
+            and await AudienceService(self.session).is_user_active(row.user_id)
         )
         self._record(AttemptKind.REDEEM, ip_subject(address), usable, now)
         if not usable or row is None or row.user_id is None:
