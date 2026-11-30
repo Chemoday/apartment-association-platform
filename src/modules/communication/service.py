@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
+from src.core.translatable import TranslatableText
 from src.modules.communication.events import (
     ApartmentMessagePosted,
     CommentHidden,
@@ -219,6 +220,32 @@ class CommunicationService:
             select(Post.id).where(Post.id == post_id, self._visible_to(user))
         )
         return visible is not None
+
+    async def translatable_post(
+        self, user: CurrentUserDTO, post_id: uuid.UUID
+    ) -> TranslatableText | None:
+        """The title and body of a post the caller sees (the rule of the feed and the API), for
+        the translation (docs/ARCHITECTURE.md 18); None when it is not visible."""
+        try:
+            post = await self._visible_post(user, post_id)
+        except DomainError:  # its only error is the not found of GET
+            return None
+        return TranslatableText(
+            fields={"title": post.title, "body": post.body}, is_own=post.author_user_id == user.id
+        )
+
+    async def translatable_comment(
+        self, user: CurrentUserDTO, comment_id: uuid.UUID
+    ) -> TranslatableText | None:
+        """The body of a comment under a post the caller sees, as the caller reads it: a hidden
+        comment has no text except for its author and the board. None when it is not visible."""
+        comment = await self.session.get(Comment, comment_id)
+        # Two queries: the visibility rule correlates its own subquery over comments.
+        if comment is None or not await self.can_read_post(user, comment.post_id):
+            return None
+        is_own = comment.author_user_id == user.id
+        readable = comment.hidden_at is None or sees_hidden_text(user.building_role, is_own)
+        return TranslatableText(fields={"body": comment.body} if readable else {}, is_own=is_own)
 
     # --- Emergencies ----------------------------------------------------------------------------
 

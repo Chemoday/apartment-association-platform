@@ -47,5 +47,6 @@ from src.modules.property.models import (  # noqa: F401
     RegistryCallDay,
     User,
 )
+from src.modules.translation.models import TranslationCacheRow  # noqa: F401
 
 __all__ = ["Base"]

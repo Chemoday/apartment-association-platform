@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
+from src.core.translatable import TranslatableText
 from src.modules.building_settings.service import BuildingSettings
 from src.modules.files.schemas import FileDTO, FilePurpose, PhotoVariant
 from src.modules.files.service import (
@@ -225,6 +226,20 @@ class IssuesService:
         except DomainError:
             return False
         return True
+
+    async def translatable_issue(
+        self, user: CurrentUserDTO, issue_id: uuid.UUID
+    ) -> TranslatableText | None:
+        """The title and description of an issue the caller sees (GET /issues/{id}), for the
+        translation (docs/ARCHITECTURE.md 18); None when it is not visible."""
+        try:
+            issue = await self._visible_issue(user, issue_id)
+        except DomainError:  # not found, or no shared access (403 there): never readable here
+            return None
+        return TranslatableText(
+            fields={"title": issue.title, "description": issue.description or ""},
+            is_own=issue.reporter_user_id == user.id,
+        )
 
     def _publish(self, event: IssueReported | IssueStatusChanged | IssueMerged) -> None:
         if self.outbox is None:

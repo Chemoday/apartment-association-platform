@@ -11811,6 +11811,164 @@
         }
       }
     },
+    "/api/v1/translations": {
+      "get": {
+        "tags": [
+          "translation"
+        ],
+        "summary": "Translation State",
+        "description": "Whether the translation is available to the caller (server and building).",
+        "operationId": "translation_state_api_v1_translations_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated. error_code: `NOT_AUTHENTICATED`, `INVALID_TOKEN`, `UNKNOWN_USER`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error. error_code: `INTERNAL_SERVER_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "translation"
+        ],
+        "summary": "Translate",
+        "description": "Translate a post, a comment, an issue report or a poll the caller may read into\n`target_locale` (the language of the interface). Never the caller's own text.",
+        "operationId": "translate_api_v1_translations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated. error_code: `NOT_AUTHENTICATED`, `INVALID_TOKEN`, `UNKNOWN_USER`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error. error_code: `INTERNAL_SERVER_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. error_code: `OWN_CONTENT`, `TRANSLATION_DISABLED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (or not visible to the caller). error_code: `SOURCE_NOT_FOUND`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input. error_code: `VALIDATION_ERROR`, `NOTHING_TO_TRANSLATE`, `TEXT_TOO_LONG`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests (see retry_after_seconds and the Retry-After header). error_code: `RATE_LIMITED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable. error_code: `AI_UNAVAILABLE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/api/v1/notifications/feed": {
       "get": {
         "tags": [
@@ -15678,6 +15836,16 @@
         "title": "EmergencyView",
         "description": "An active emergency for the banner; acknowledged_at is the caller's own acknowledgement."
       },
+      "EntityType": {
+        "type": "string",
+        "enum": [
+          "POST",
+          "COMMENT",
+          "ISSUE",
+          "POLL"
+        ],
+        "title": "EntityType"
+      },
       "ErrorResponse": {
         "properties": {
           "error_code": {
@@ -17975,6 +18143,25 @@
         ],
         "title": "OptionResult"
       },
+      "OptionTranslation": {
+        "properties": {
+          "option_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Option Id"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "option_id",
+          "value"
+        ],
+        "title": "OptionTranslation"
+      },
       "OptionView": {
         "properties": {
           "id": {
@@ -19678,6 +19865,33 @@
         "title": "QuestionResult",
         "description": "Totals of one question; at most one of options, number, dates and texts is set, by its\nkind (number stays null while nobody answered, texts are for the board only)."
       },
+      "QuestionTranslation": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Question Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/OptionTranslation"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question_id",
+          "text",
+          "options"
+        ],
+        "title": "QuestionTranslation"
+      },
       "QuestionView": {
         "properties": {
           "id": {
@@ -21346,6 +21560,160 @@
         ],
         "title": "TimelineEntry",
         "description": "`action` and `changed_by` are the board's action log; others get STATUS and null."
+      },
+      "TranslatedFields": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "questions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/QuestionTranslation"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Questions"
+          }
+        },
+        "type": "object",
+        "title": "TranslatedFields",
+        "description": "The fields of the entity type; the others are null."
+      },
+      "TranslationRequest": {
+        "properties": {
+          "entity_type": {
+            "$ref": "#/components/schemas/EntityType"
+          },
+          "entity_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entity Id"
+          },
+          "target_locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "et",
+              "ru"
+            ],
+            "title": "Target Locale"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entity_type",
+          "entity_id",
+          "target_locale"
+        ],
+        "title": "TranslationRequest"
+      },
+      "TranslationState": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "max_chars": {
+            "type": "integer",
+            "title": "Max Chars"
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "max_chars"
+        ],
+        "title": "TranslationState"
+      },
+      "TranslationView": {
+        "properties": {
+          "entity_type": {
+            "$ref": "#/components/schemas/EntityType"
+          },
+          "entity_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entity Id"
+          },
+          "target_locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "et",
+              "ru"
+            ],
+            "title": "Target Locale"
+          },
+          "source_locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "et",
+              "ru",
+              "other"
+            ],
+            "title": "Source Locale"
+          },
+          "same_language": {
+            "type": "boolean",
+            "title": "Same Language"
+          },
+          "content_version": {
+            "type": "string",
+            "title": "Content Version"
+          },
+          "fields": {
+            "$ref": "#/components/schemas/TranslatedFields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity_type",
+          "entity_id",
+          "target_locale",
+          "source_locale",
+          "same_language",
+          "content_version",
+          "fields"
+        ],
+        "title": "TranslationView"
       },
       "UnavailableReason": {
         "type": "string",

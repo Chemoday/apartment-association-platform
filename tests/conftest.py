@@ -22,6 +22,8 @@ if os.environ.get("PYTEST_XDIST_WORKER") or "FILES_DIR" not in os.environ:
     os.environ["FILES_DIR"] = tempfile.mkdtemp(prefix="aap-test-files-")
 os.environ.setdefault("FILES_JANITOR_ENABLED", "false")
 os.environ.setdefault("CHAT_PURGE_ENABLED", "false")  # tests call the chat purge tick directly
+os.environ.setdefault("TRANSLATION_JANITOR_ENABLED", "false")  # tests call its tick directly
+os.environ.setdefault("AI_JANITOR_ENABLED", "false")  # tests call its tick directly
 os.environ.setdefault("REGISTRY_WATCH_ENABLED", "false")  # tests call the watch tick directly
 os.environ.setdefault("FILES_IN_DEMO", "true")
 os.environ.setdefault(
@@ -261,6 +263,8 @@ def db_app(app: FastAPI, db_session: AsyncSession) -> Iterator[FastAPI]:
     app.state.files_session_factory = subscriber_session  # the files janitor's ticks
     app.state.chat_session_factory = subscriber_session  # the chat purge's ticks
     app.state.property_session_factory = subscriber_session  # the registry watch's ticks
+    app.state.translation_session_factory = subscriber_session  # the translation janitor
+    app.state.ai_session_factory = subscriber_session  # the AI janitor
     yield app
     app.dependency_overrides.pop(get_db_session, None)
 
