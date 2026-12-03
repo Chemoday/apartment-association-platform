@@ -14,7 +14,8 @@ on dev before merging with the label `deploy-dev`.
 
 > **Port 8443 is temporary.** Port `443` on the VPS is still used by an Outline VPN server. Once
 > it moves, the switch to `443` is a change of `HTTPS_PORT` in `deploy/hosts/vps1.env`, a re-run
-> of `bootstrap.sh` and an update of the `DEV_URL` / `PROD_URL` repository variables. Certificates are issued over port `80`
+> of `bootstrap.sh` and an update of the `DEV_URL` / `PROD_URL` repository variables; the
+> project's edge may then send HSTS too, as an association's site does (docs/ARCHITECTURE.md 4.8). Certificates are issued over port `80`
 > (HTTP-01), so HTTPS works on either port.
 
 ## Topology
@@ -161,8 +162,10 @@ Several instances and unrelated services share the host, so nothing may grow wit
 
 | What | Where | Limit |
 | :--- | :--- | :--- |
-| Request bodies | `deploy/edge/Caddyfile` | 1 MB (decimal) for every route; 4 MB for `POST /api/v1/issues/{id}/photos`; 20 MB for `POST /api/v1/documents`; 8 MB for every `POST /api/v1/setup/...` (the setup wizard, E13 R7); the backend never receives more than the limit, and the client gets a bare 413 (docs/API.md, section 0). Refusing a large `Content-Length` before reading is the upload route's own job (E11) |
+| Request bodies | `deploy/edge/Caddyfile`, and the same table in the backend (`src/core/body_limit.py`, JSON `413 REQUEST_TOO_LARGE` where the backend is reached directly) | 1 MB (decimal) for every route; 4 MB for `POST /api/v1/issues/{id}/photos`; 20 MB for `POST /api/v1/documents`; 8 MB for every `POST /api/v1/setup/...` (the setup wizard, E13 R7); 2 MB for the bulk invitations (`POST /api/v1/auth/invitations/bulk` and `.../bulk/preview`); the backend never receives more than the limit, and the client gets a bare 413 (docs/API.md, section 0). The backend refuses a larger body itself (`REQUEST_TOO_LARGE`) on every route but the uploads, which check their own `Content-Length` before reading (E11) |
 | Slow clients | `deploy/edge/Caddyfile` | 10 s for the headers, 3 min for a body, 2 min idle |
+| HTTPS only | `install/Caddyfile` (an association's own VPS only: the project's edge serves HTTPS on 8443, where HSTS would send browsers to 443) | `Strict-Transport-Security: max-age=31536000` (one year, no subdomains); the backend adds `X-Frame-Options: SAMEORIGIN`, `Content-Security-Policy: frame-ancestors 'self'` and `X-Content-Type-Options: nosniff` (docs/ARCHITECTURE.md 4.8) |
+| Client address | `entrypoint.sh`, `deploy/docker-compose.deploy.yml` | uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS` (default `127.0.0.1`); the deployed compose sets `*` because only the edge reaches the backend's port |
 | Backend | `deploy/docker-compose.deploy.yml` | 512 MB of memory, 2 CPUs, 200 processes; read-only root filesystem with a 64 MB `/tmp` |
 | Database | `deploy/docker-compose.deploy.yml` | 384 MB of memory, 200 processes; `max_wal_size=256MB`, `temp_file_limit=512MB` |
 | Edge proxy | `deploy/edge/docker-compose.yml` | 256 MB of memory, 200 processes |

@@ -27,6 +27,7 @@ All errors share one JSON shape, `{"error_code": "...", "message": "...", ...ext
 | 404 | `NOT_FOUND`, `MEMBERSHIP_NOT_FOUND`, `METER_NOT_FOUND`, `PERIOD_NOT_FOUND`, `READING_NOT_FOUND`, `POST_NOT_FOUND`, `COMMENT_NOT_FOUND`, `NOTIFICATION_NOT_FOUND`, `APARTMENT_NOT_FOUND`, `POLL_NOT_FOUND`, `ISSUE_NOT_FOUND`, `MAINTENANCE_TASK_NOT_FOUND`, `LOG_ENTRY_NOT_FOUND`, `EXPORTER_NOT_ENABLED` | Unknown route, a resource that does not exist or is not visible to you, or a disabled plugin |
 | 409 | `ANOMALY_CONFIRMATION_STEP_1/2`, `PERIOD_CLOSED`, `PERIOD_LOCKED`, `PERIOD_NOT_IN_REVIEW`, `WRONG_PERIOD`, `INVALID_PERIOD_TRANSITION`, `READING_SET_BY_BOARD`, `LATER_READING_EXISTS`, `COMMENTS_DISABLED`, `POST_NOT_DELETABLE`, `POST_NOT_EDITABLE`, `COMMENT_NOT_EDITABLE`, `POST_NOT_HIDEABLE`, `COMMENT_NOT_HIDEABLE`, `POST_HIDDEN`, `EDIT_WINDOW_CLOSED`, `POLL_NOT_DRAFT`, `POLL_NOT_OPEN`, `RESULTS_NOT_AVAILABLE`, `ISSUE_NOT_EDITABLE`, `ISSUE_ENDED`, `INVALID_ISSUE_TRANSITION`, `TASK_ARCHIVED`, `INVALID_TASK_TRANSITION`, `OCCURRENCE_CLOSED` | The request is valid, but conflicts with the current state |
 | 405 | `METHOD_NOT_ALLOWED` | The route exists but not for this HTTP method |
+| 413 | `REQUEST_TOO_LARGE` | The request body is larger than the backend's limit for the route (`max_bytes`; "Request body limits" below) |
 | 422 | `VALIDATION_ERROR`, `READING_BELOW_PREVIOUS`, `REASON_REQUIRED`, `ESTIMATE_OUT_OF_RANGE`, `INVALID_TARGET`, `INVALID_AUTHOR_APARTMENT`, `APARTMENT_HAS_NO_RESIDENTS`, `PREFERENCE_MANDATORY`, `INVALID_DEADLINE`, `POLL_HAS_NO_ELECTORATE`, `INVALID_ANSWER`, `INVALID_LOCATION`, `INVALID_DUPLICATE` | Invalid input; for `VALIDATION_ERROR` the details are in `errors`. Free-text fields reject control characters, e.g. NUL |
 | 500 | `INTERNAL_SERVER_ERROR` | Unhandled error; the body carries `trace_id` |
 | other | `HTTP_<status>` | Any other framework-level HTTP error |
@@ -48,11 +49,18 @@ the whole number. A number without `+`, or one that cannot exist, is
 bytes) of request body on every route, and more only on upload routes (4 MB for
 `POST /api/v1/issues/{id}/photos`, 20 MB for `POST /api/v1/documents`, epic E11) and on the
 setup wizard (8 MB for every `POST /api/v1/setup/...`, epic E13 R7: the chairman's spreadsheet
-and up to 10000 rows). A larger body is cut off at the limit and answered
+and up to 10000 rows) and on the bulk invitations (2 MB for `POST
+/api/v1/auth/invitations/bulk` and `.../bulk/preview`, so their list of 1 MiB fits in its JSON). A
+larger body is cut off at the limit and answered
 `413` with an **empty, non-JSON body** (no `error_code`, no `trace_id`), because the backend never
 gets to answer it. Upload routes check `Content-Length` themselves before reading and answer
 their own JSON errors below the edge limit; every backend cap stays at or below the edge limit in
-decimal bytes. Local Docker has no edge and no such limit.
+decimal bytes. **The backend enforces the same limits itself** (local Docker, which has no edge,
+included): a body whose `Content-Length`, or whose bytes as they arrive, exceed the route's limit
+is answered `413 REQUEST_TOO_LARGE` with the usual JSON and `max_bytes`, before any route reads
+it; the photo and document uploads keep their own checks and errors (`FILE_TOO_LARGE`, section
+12). Behind the edge the edge's bare `413` comes first; the backend's limit only matters where
+the backend is reached directly.
 
 Section 12 (uploaded files) adds `UPLOAD_INTERRUPTED` (400), `UPLOADS_DISABLED` (403),
 `UPLOAD_TIMEOUT` (408),
@@ -2113,8 +2121,8 @@ It is parsed in memory and never stored, neither in the database nor in the file
   for a row whose kind is not known).
 - **Size:** at most 1 MB of UTF-8 and at most twice as many rows as the building has objects of
   every kind;
-  otherwise `422 BULK_LIST_TOO_LONG` and nothing is read. A `text` of more than 4 194 304
-  characters is refused earlier, as `422 VALIDATION_ERROR`, and so is a control character.
+  otherwise `422 BULK_LIST_TOO_LONG` and nothing is read. A request body above 2 MB is refused
+  before that (`413`, section 0), and a control character is `422 VALIDATION_ERROR`.
 
 Response `200 BulkInvitationReport`:
 ```json
