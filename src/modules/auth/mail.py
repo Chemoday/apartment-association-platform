@@ -5,7 +5,7 @@ NOTIFICATIONS_ENABLED, and a token must never be stored in a delivery row. They 
 and carry no unsubscribe link. The texts come from src/modules/auth/messages.csv.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -19,6 +19,9 @@ from src.plugins.registry import OutgoingMessage, PluginRegistry
 
 CATALOG_FILE = Path(__file__).with_name("messages.csv")
 EMAIL_CHANNEL = "email"
+# An e-mail in several languages: the blocks of its text, and its subjects.
+LANGUAGE_SEPARATOR = "\n\n---\n\n"
+SUBJECT_JOINER = " / "
 logger = structlog.get_logger(__name__)
 
 
@@ -34,42 +37,67 @@ def mail_allowed(settings: Settings, email: str) -> bool:
     return settings.AUTH_MAIL_IN_DEMO and demo_mail_allowed(email, settings.AUTH_DEMO_MAIL_DOMAINS)
 
 
-async def send_auth_email(
-    plugins: PluginRegistry,
-    settings: Settings,
-    *,
-    email: str,
-    locale: str,
-    kind: str,
-    link: str,
-    **values: str,
-) -> bool:
-    """Send one login e-mail (`kind` names its texts in the catalog, `values` fill its other
-    placeholders); True when it went out.
+@dataclass(frozen=True)
+class AuthMail:
+    """One login e-mail waiting to be sent after its transaction committed. It holds a plain
+    token inside `link`, so it lives only in memory and never prints its contents.
+
+    `texts` maps each language of the e-mail, in order, to the values of its placeholders; the
+    first is the e-mail's own language. Only an invitation has more than one (docs/API.md 7)."""
+
+    email: str
+    kind: str
+    link: str
+    texts: dict[str, dict[str, str]]
+
+    @classmethod
+    def single(cls, email: str, locale: str, kind: str, link: str) -> "AuthMail":
+        """A login e-mail in one language, without other placeholders."""
+        return cls(email=email, kind=kind, link=link, texts={locale: {}})
+
+    @property
+    def locale(self) -> str:
+        return next(iter(self.texts))
+
+    def __repr__(self) -> str:
+        return f"AuthMail(kind={self.kind!r}, email=***, link=***)"
+
+    __str__ = __repr__
+
+
+async def send_auth_email(plugins: PluginRegistry, settings: Settings, mail: AuthMail) -> bool:
+    """Send one login e-mail; True when it went out. `mail.kind` names its texts in the catalog,
+    each language of `mail.texts` gets a block of the text with its own values (an invitation,
+    docs/API.md section 7).
 
     The address, the link and the texts never reach a log line: only the kind and the error code.
     """
     channel = plugins.channel(EMAIL_CHANNEL)
     if channel is None:
-        logger.warning("auth_mail_unavailable", kind=kind)
+        logger.warning("auth_mail_unavailable", kind=mail.kind)
         return False
     try:
         catalog = auth_catalog()
         message = OutgoingMessage(
-            address={"email": email},
-            locale=locale,
-            event_type=f"AUTH_{kind.upper()}",
-            subject=catalog.render(f"{kind}.subject", locale),
-            body=catalog.render(f"{kind}.text", locale, link=link, **values),
-            footer=catalog.render("footer", locale, site_url=settings.PUBLIC_BASE_URL),
-            deep_link=link,
+            address={"email": mail.email},
+            locale=mail.locale,
+            event_type=f"AUTH_{mail.kind.upper()}",
+            subject=SUBJECT_JOINER.join(
+                catalog.render(f"{mail.kind}.subject", locale) for locale in mail.texts
+            ),
+            body=LANGUAGE_SEPARATOR.join(
+                catalog.render(f"{mail.kind}.text", locale, link=mail.link, **values)
+                for locale, values in mail.texts.items()
+            ),
+            footer=catalog.render("footer", mail.locale, site_url=settings.PUBLIC_BASE_URL),
+            deep_link=mail.link,
         )
         result = await channel.send(message)
     except Exception:  # a plugin bug must not turn into a 500 of an already answered request
-        logger.exception("auth_mail_failed", kind=kind)
+        logger.exception("auth_mail_failed", kind=mail.kind)
         return False
     if not result.ok:
-        logger.warning("auth_mail_failed", kind=kind, error_code=result.error_code)
+        logger.warning("auth_mail_failed", kind=mail.kind, error_code=result.error_code)
     return result.ok
 
 
@@ -87,23 +115,6 @@ def invitation_target(
     )
 
 
-@dataclass(frozen=True)
-class AuthMail:
-    """One login e-mail waiting to be sent after its transaction committed. It holds a plain
-    token inside `link`, so it lives only in memory and never prints its contents."""
-
-    email: str
-    locale: str
-    kind: str
-    link: str
-    values: dict[str, str] = field(default_factory=dict)
-
-    def __repr__(self) -> str:
-        return f"AuthMail(kind={self.kind!r}, email=***, link=***)"
-
-    __str__ = __repr__
-
-
 async def send_auth_mails(
     plugins: PluginRegistry, settings: Settings, mails: list[AuthMail]
 ) -> None:
@@ -111,12 +122,4 @@ async def send_auth_mails(
     for mail in mails:
         if not mail_allowed(settings, mail.email):
             continue
-        await send_auth_email(
-            plugins,
-            settings,
-            email=mail.email,
-            locale=mail.locale,
-            kind=mail.kind,
-            link=mail.link,
-            **mail.values,
-        )
+        await send_auth_email(plugins, settings, mail)

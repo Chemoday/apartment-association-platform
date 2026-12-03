@@ -60,15 +60,7 @@ async def create_chairman(
     print(f"invitation {invitation_id} created", file=out)
     can_mail = plugins.channel("email") is not None and mail_allowed(settings, canonical)
     if can_mail:
-        sent = await send_auth_email(
-            plugins,
-            settings,
-            email=mail.email,
-            locale=mail.locale,
-            kind=mail.kind,
-            link=mail.link,
-            **mail.values,
-        )
+        sent = await send_auth_email(plugins, settings, mail)
         if sent:
             print("invitation e-mail sent", file=out)
         else:  # refused or unreachable: the reason is in the log, never the address

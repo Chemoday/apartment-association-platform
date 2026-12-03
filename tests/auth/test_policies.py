@@ -10,6 +10,7 @@ from src.modules.auth.policies import (
     RefreshDecision,
     common_passwords,
     device_kind,
+    invitation_languages,
     is_recent_sign_in,
     normalize_password,
     password_wait,
@@ -157,3 +158,17 @@ def test_the_password_delay_starts_at_the_limit_and_doubles_up_to_fifteen_minute
     assert password_wait(failures(7), 5, now) == 119
     assert password_wait(failures(40), 5, now) == 15 * 60 - 1  # capped
     assert password_wait(failures(5), 5, now + timedelta(seconds=29)) is None
+
+
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [
+        ("et", ("et", "en", "ru")),
+        ("ru", ("ru", "en", "et")),
+        ("en", ("en", "et", "ru")),
+    ],
+)
+def test_an_invitation_is_written_in_its_language_then_english_then_the_rest(
+    locale: str, expected: tuple[str, ...]
+) -> None:
+    assert invitation_languages(locale) == expected

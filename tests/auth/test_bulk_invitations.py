@@ -22,11 +22,12 @@ from src.modules.auth import queue as queue_module
 from src.modules.auth.bulk import BulkListTooLong, parse_bulk_list
 from src.modules.auth.invitations import InvitationQueueService, QueuedMail
 from src.modules.auth.invitations import store as invitations_module
-from src.modules.auth.mail import auth_catalog
+from src.modules.auth.mail import SUBJECT_JOINER, auth_catalog
 from src.modules.auth.models import AuthInvitation, AuthToken
 from src.modules.auth.policies import (
     INVITATION_MAX_FAILED_SENDS,
     INVITATION_SEND_LEASE,
+    invitation_languages,
     invitation_retry_delay,
 )
 from src.modules.auth.queue import InvitationQueue, drain_queue
@@ -52,8 +53,12 @@ OFFERED = frozenset({"et", "en"})
 
 
 def subject(locale: str) -> str:
-    """The subject of the invitation e-mail in that language (src/modules/auth/messages.csv)."""
-    return auth_catalog().render("invitation.subject", locale)
+    """The subject of the invitation e-mail written first in that language: the subjects of
+    every language joined, that one first (src/modules/auth/messages.csv, docs/API.md 7)."""
+    return SUBJECT_JOINER.join(
+        auth_catalog().render("invitation.subject", language)
+        for language in invitation_languages(locale)
+    )
 
 
 def subjects_to(smtp_server: SmtpServer, to: str) -> list[str]:

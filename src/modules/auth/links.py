@@ -132,7 +132,7 @@ class LinkService:
         )
         await self.session.flush()
         return [
-            AuthMail(
+            AuthMail.single(
                 email=email,
                 locale=user.locale or self.settings.DEFAULT_LOCALE,
                 kind="magic_link",

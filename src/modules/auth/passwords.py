@@ -462,7 +462,7 @@ class PasswordService:
         ref = await self.people.user_ref(user.id)
         if contact is None or ref is None:
             return None
-        return AuthMail(
+        return AuthMail.single(
             email=contact.email,
             locale=ref.locale or self.settings.DEFAULT_LOCALE,
             kind=PASSWORD_MAIL,

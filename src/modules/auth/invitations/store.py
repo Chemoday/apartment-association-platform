@@ -17,6 +17,7 @@ from src.modules.auth.policies import (
     INVITATION_MAX_FAILED_SENDS,
     INVITATION_RETENTION,
     INVITATION_TTL,
+    invitation_languages,
     invitation_status,
     keyed_hash,
     mask_email,
@@ -275,24 +276,28 @@ class InvitationStore:
     async def mail(
         self, invitation: AuthInvitation, place: ObjectRef | None, token: str
     ) -> AuthMail:
-        """The invitation e-mail, in the language of the account if the e-mail has one (only the
-        mailbox owner sees which), else the invitation's language, else the instance default."""
+        """The invitation e-mail, first in the language of the account if the e-mail has one (only
+        the mailbox owner sees which), else the invitation's language, else the instance default;
+        then again in the platform's other languages (docs/API.md section 7)."""
         account = await self.people.find_active_user_by_email(invitation.email)
         locale = (
             (account.locale if account else None)
             or invitation.locale
             or self.settings.DEFAULT_LOCALE
         )
+        texts = {
+            language: {
+                "target": invitation_target(
+                    language, invitation.kind, place, invitation.building_role
+                )
+            }
+            for language in invitation_languages(locale)
+        }
         return AuthMail(
             email=invitation.email,
-            locale=locale,
             kind="invitation",
             link=sign_in_link(self.settings.PUBLIC_BASE_URL, token),
-            values={
-                "target": invitation_target(
-                    locale, invitation.kind, place, invitation.building_role
-                )
-            },
+            texts=texts,
         )
 
 
