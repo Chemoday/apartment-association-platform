@@ -335,7 +335,9 @@ the accountant enters its readings).
 - **Bulk invitations** as below.
 - **The first invitation is in the instance's default language (`DEFAULT_LOCALE`; in Estonia the
   state language, Estonian) or in English,** picked per invitation; an e-mail that already has an
-  account still gets the language of that account (unchanged).
+  account still gets the language of that account (unchanged). Since 2026-12-03 (owner) that
+  language only comes first: the same invitation follows in the platform's other languages
+  (docs/API.md section 7, "The language of an invitation").
 - **A connection overview per apartment** with pagination from the start; an apartment opens its
   existing card (E8 P1).
 - **Join codes on paper,** confirmed by the chairman. **The chairman sees the full name, phone and
