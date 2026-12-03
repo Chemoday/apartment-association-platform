@@ -1,6 +1,6 @@
 /**
  * Shared meters domain fixtures & multi-period state generator (#041).
- * Used by both `src/server/apiMiddleware.ts` and `src/api/offlineDemoData.js`.
+ * Used by `src/server/apiMiddleware.ts`.
  */
 
 import type {

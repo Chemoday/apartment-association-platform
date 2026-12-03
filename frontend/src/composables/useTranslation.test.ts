@@ -25,11 +25,6 @@ import {
   totalTranslatableChars,
 } from '@/utils/translations.js'
 import {
-  disableOfflineDemo,
-  enableOfflineDemo,
-  resolveOfflineDemoRequest,
-} from '@/api/offlineDemoData.js'
-import {
   createApiMiddleware,
   resetApiMiddlewareStateForTest,
 } from '@/server/apiMiddleware.js'
@@ -301,185 +296,25 @@ test('useEntityTranslation caches in memory, drops on edited_at/lang change, abo
   resetTranslationStateForTest()
 })
 
-test('offline demo supports GET/POST /translations for POST, COMMENT, ISSUE, and POLL with RBAC and errors', async () => {
-  enableOfflineDemo()
-  const chairmanId = '018f0000-0000-7000-8000-000000000101'
-  const apt14OwnerId = '018f0000-0000-7000-8000-000000000102'
-
-  try {
-    // 1. Off by default -> GET available: false, POST -> 403 TRANSLATION_DISABLED
-    const initialState = await resolveOfflineDemoRequest('/translations', {
-      actingUserId: apt14OwnerId,
-    })
-    assert.equal(initialState.available, false)
-    assert.equal(initialState.max_chars, 12000)
-
-    await assert.rejects(
-      () =>
-        resolveOfflineDemoRequest('/translations', {
-          method: 'POST',
-          actingUserId: apt14OwnerId,
-          body: { entity_type: 'POST', entity_id: 'any', target_locale: 'ru' },
-        }),
-      (err: any) => err?.status === 403 && err?.errorCode === 'TRANSLATION_DISABLED',
-    )
-
-    // 2. Chairman enables translation.enabled
-    await resolveOfflineDemoRequest('/settings', {
-      method: 'PUT',
-      actingUserId: chairmanId,
-      body: { values: { 'translation.enabled': true } },
-    })
-
-    const enabledState = await resolveOfflineDemoRequest('/translations', {
-      actingUserId: apt14OwnerId,
-    })
-    assert.equal(enabledState.available, true)
-
-    // 3. Translate a post authored by someone else into ru
-    const postsRes = await resolveOfflineDemoRequest('/communication/posts?limit=50', {
-      actingUserId: apt14OwnerId,
-    })
-    const postItems = Array.isArray(postsRes) ? postsRes : postsRes.items || postsRes.posts || []
-    const otherPost = postItems.find((p: any) => !p.is_mine && !p.hidden_at)
-    assert.ok(otherPost, 'Expected at least one post not authored by Apt 14 owner')
-
-    const translatedPost = await resolveOfflineDemoRequest('/translations', {
-      method: 'POST',
-      actingUserId: apt14OwnerId,
-      body: { entity_type: 'POST', entity_id: otherPost.id, target_locale: 'ru' },
-    })
-    assert.equal(translatedPost.entity_type, 'POST')
-    assert.equal(translatedPost.same_language, false)
-    assert.ok(translatedPost.fields.title.startsWith('[ru] '))
-    assert.ok(translatedPost.fields.body.startsWith('[ru] '))
-    assert.equal(translatedPost.fields.description, null)
-    assert.equal(translatedPost.fields.questions, null)
-
-    // 4. Same language (English text -> en) returns same_language: true with original text
-    const sameLangPost = await resolveOfflineDemoRequest('/translations', {
-      method: 'POST',
-      actingUserId: apt14OwnerId,
-      body: { entity_type: 'POST', entity_id: otherPost.id, target_locale: 'en' },
-    })
-    assert.equal(sameLangPost.same_language, true)
-    assert.equal(sameLangPost.fields.title, otherPost.title)
-
-    // 5. Own post -> 403 OWN_CONTENT
-    const ownPost = postItems.find((p: any) => p.is_mine)
-    if (ownPost) {
-      await assert.rejects(
-        () =>
-          resolveOfflineDemoRequest('/translations', {
-            method: 'POST',
-            actingUserId: apt14OwnerId,
-            body: { entity_type: 'POST', entity_id: ownPost.id, target_locale: 'ru' },
-          }),
-        (err: any) => err?.status === 403 && err?.errorCode === 'OWN_CONTENT',
-      )
-    }
-
-    // 5b. Board-only BOARD_TOPIC is invisible to Apt 14 owner -> 404 SOURCE_NOT_FOUND
-    const boardPostsRes = await resolveOfflineDemoRequest('/communication/posts?post_type=BOARD_TOPIC', {
-      actingUserId: chairmanId,
-    })
-    const boardTopic = (
-      Array.isArray(boardPostsRes) ? boardPostsRes : boardPostsRes.items || boardPostsRes.posts || []
-    )[0]
-    if (boardTopic) {
-      await assert.rejects(
-        () =>
-          resolveOfflineDemoRequest('/translations', {
-            method: 'POST',
-            actingUserId: apt14OwnerId,
-            body: { entity_type: 'POST', entity_id: boardTopic.id, target_locale: 'ru' },
-          }),
-        (err: any) => err?.status === 404 && err?.errorCode === 'SOURCE_NOT_FOUND',
-      )
-    }
-
-    // 6. Issue translation (#071) & OWN_CONTENT check
-    const issuesRes = await resolveOfflineDemoRequest('/issues?include_old=true', {
-      actingUserId: chairmanId,
-    })
-    const issueItems = Array.isArray(issuesRes) ? issuesRes : issuesRes.issues || issuesRes.items || []
-    const otherIssue = issueItems.find((i: any) => !i.i_reported)
-    assert.ok(otherIssue, 'Expected at least one issue not reported by chairman')
-    const translatedIssue = await resolveOfflineDemoRequest('/translations', {
-      method: 'POST',
-      actingUserId: chairmanId,
-      body: { entity_type: 'ISSUE', entity_id: otherIssue.id, target_locale: 'et' },
-    })
-    assert.equal(translatedIssue.entity_type, 'ISSUE')
-    assert.ok(translatedIssue.fields.title.startsWith('[et] '))
-    assert.ok(translatedIssue.fields.description.startsWith('[et] '))
-    assert.equal(translatedIssue.fields.body, null)
-
-    // Own issue -> 403 OWN_CONTENT
-    const ownIssue = issueItems.find((i: any) => i.i_reported)
-    if (ownIssue) {
-      await assert.rejects(
-        () =>
-          resolveOfflineDemoRequest('/translations', {
-            method: 'POST',
-            actingUserId: chairmanId,
-            body: { entity_type: 'ISSUE', entity_id: ownIssue.id, target_locale: 'et' },
-          }),
-        (err: any) => err?.status === 403 && err?.errorCode === 'OWN_CONTENT',
-      )
-    }
-
-    // 7. Poll translation (#071) preserves question_id and option_id
-    const pollsRes = await resolveOfflineDemoRequest('/governance/polls', {
-      actingUserId: apt14OwnerId,
-    })
-    const pollItems = Array.isArray(pollsRes) ? pollsRes : pollsRes.polls || pollsRes.items || []
-    const openPoll = pollItems[0]
-    assert.ok(openPoll, 'Expected at least one poll')
-    const pollDetail = await resolveOfflineDemoRequest(`/governance/polls/${openPoll.id}`, {
-      actingUserId: apt14OwnerId,
-    })
-    const translatedPoll = await resolveOfflineDemoRequest('/translations', {
-      method: 'POST',
-      actingUserId: apt14OwnerId,
-      body: { entity_type: 'POLL', entity_id: openPoll.id, target_locale: 'ru' },
-    })
-    assert.equal(translatedPoll.entity_type, 'POLL')
-    assert.ok(translatedPoll.fields.title.startsWith('[ru] '))
-    assert.equal(translatedPoll.fields.questions.length, pollDetail.questions.length)
-    assert.equal(
-      translatedPoll.fields.questions[0].question_id,
-      pollDetail.questions[0].id,
-    )
-    if (pollDetail.questions[0].options.length > 0) {
-      assert.equal(
-        translatedPoll.fields.questions[0].options[0].option_id,
-        pollDetail.questions[0].options[0].id,
-      )
-    }
-
-    // 8. Pure evaluator checks 422 TEXT_TOO_LONG
-    const longOutcome = evaluateMockTranslationRequest({
-      enabled: true,
-      maxChars: 10,
-      payload: { entity_type: 'COMMENT', entity_id: 'c-1', target_locale: 'ru' },
-      callerUserId: 'u-1',
-      findPost: () => null,
-      findComment: () => ({
-        id: 'c-1',
-        body: 'This comment is definitely longer than ten chars',
-        author_user_id: 'u-2',
-      }),
-      findIssue: () => null,
-      findPoll: () => null,
-    })
-    assert.equal(longOutcome.ok, false)
-    if (!longOutcome.ok) {
-      assert.equal(longOutcome.status, 422)
-      assert.equal(longOutcome.errorCode, 'TEXT_TOO_LONG')
-    }
-  } finally {
-    disableOfflineDemo()
+test('evaluateMockTranslationRequest checks 422 TEXT_TOO_LONG', () => {
+  const longOutcome = evaluateMockTranslationRequest({
+    enabled: true,
+    maxChars: 10,
+    payload: { entity_type: 'COMMENT', entity_id: 'c-1', target_locale: 'ru' },
+    callerUserId: 'u-1',
+    findPost: () => null,
+    findComment: () => ({
+      id: 'c-1',
+      body: 'This comment is definitely longer than ten chars',
+      author_user_id: 'u-2',
+    }),
+    findIssue: () => null,
+    findPoll: () => null,
+  })
+  assert.equal(longOutcome.ok, false)
+  if (!longOutcome.ok) {
+    assert.equal(longOutcome.status, 422)
+    assert.equal(longOutcome.errorCode, 'TEXT_TOO_LONG')
   }
 })
 

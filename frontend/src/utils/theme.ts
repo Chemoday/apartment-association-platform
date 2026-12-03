@@ -1,6 +1,7 @@
 const THEME_STORAGE_KEY = 'kortermaja_theme'
 const THEME_CYCLES_MAP_STORAGE_KEY = 'kortermaja_theme_cycles_map'
 export const DEFAULT_THEME_ID = 'default'
+export const DEFAULT_DARK_THEME_ID = 'warm-nordic-dark'
 export const DEFAULT_CYCLE_INDEX = 0
 export const SWATCH_CYCLE_COUNT = 4
 
@@ -823,8 +824,58 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
 
   // ============================================================================
-  // V. DARK & HIGH-CONTRAST (2)
+  // V. DARK & HIGH-CONTRAST (3)
   // ============================================================================
+  {
+    id: 'warm-nordic-dark',
+    category: 'dark',
+    name: 'Warm Nordic Dark',
+    subtitle: 'Warm charcoal editorial surfaces with Nordic sage pine and soft terracotta accents',
+    swatches: ['#171411', '#25201b', '#5cb892', '#e5835c'],
+    tokens: createTokens({
+      surface: '#171411',
+      surfaceDim: '#100e0c',
+      surfaceLowest: '#211d18',
+      surfaceLow: '#1c1814',
+      surfaceContainer: '#26211c',
+      surfaceHigh: '#302a24',
+      surfaceHighest: '#3b342c',
+      onSurface: '#f2ece2',
+      onSurfaceVariant: '#b9afa1',
+      outline: '#968b7c',
+      outlineVariant: '#3f3830',
+      primary: '#5cb892',
+      onPrimary: '#0c2119',
+      primaryContainer: '#1e3f32',
+      onPrimaryContainer: '#cde9dc',
+      primaryFixed: '#1b3a2e',
+      primaryFixedDim: '#274f3f',
+      onPrimaryFixed: '#d4efe2',
+      onPrimaryFixedVariant: '#a6d6c1',
+      secondary: '#e5835c',
+      onSecondary: '#270c03',
+      secondaryContainer: '#3f2217',
+      onSecondaryContainer: '#f8cfc0',
+      secondaryFixed: '#472518',
+      secondaryFixedDim: '#5b3121',
+      onSecondaryFixed: '#fbdad0',
+      onSecondaryFixedVariant: '#f2b8a4',
+      tertiary: '#d69b78',
+      onTertiary: '#261308',
+      tertiaryContainer: '#3a251a',
+      onTertiaryContainer: '#f5d9c8',
+      tertiaryFixed: '#422a1e',
+      tertiaryFixedDim: '#553728',
+      onTertiaryFixed: '#f9e3d6',
+      onTertiaryFixedVariant: '#e8c1aa',
+      inverseSurface: '#f2ece2',
+      inverseOnSurface: '#221d17',
+      error: '#f2746b',
+      onError: '#2b0806',
+      errorContainer: '#421916',
+      onErrorContainer: '#ffd6d2',
+    }),
+  },
   {
     id: 'dark-slate',
     category: 'dark',
@@ -1793,6 +1844,17 @@ export function writeStoredThemeCyclesMap(cyclesMap?: Record<string, number> | n
 export function readStoredThemeCycle(themeId: string = readStoredTheme()): number {
   const map = readStoredThemeCyclesMap()
   return normalizeCycleIndex(map[themeId] ?? DEFAULT_CYCLE_INDEX)
+}
+
+export function isDarkTheme(themeId?: string | null, rawCycleIndex?: number): boolean {
+  const preset = getThemePreset(themeId)
+  const map = readStoredThemeCyclesMap()
+  const cycleIndex =
+    rawCycleIndex !== undefined
+      ? normalizeCycleIndex(rawCycleIndex)
+      : normalizeCycleIndex(map[preset.id] ?? DEFAULT_CYCLE_INDEX)
+  const tokens = getCycledTokens(preset, cycleIndex)
+  return getLuminance(tokens['--color-surface']) < 0.2
 }
 
 export function applyTheme(themeId?: string | null, rawCycleIndex?: number): string {

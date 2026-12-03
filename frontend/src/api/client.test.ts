@@ -26,7 +26,6 @@ import {
   uploadDocument,
 } from './endpoints/documents.js'
 import { getFileUsage } from './endpoints/files.js'
-import { disableOfflineDemo, enableOfflineDemo } from './offlineDemoData.js'
 import {
   closeAccount,
   endMembership,
@@ -991,7 +990,7 @@ test('sendUpload retries once after 401 INVALID_TOKEN refresh and parses Retry-A
   }
 })
 
-test('sendUpload ends session fail-closed when 401 INVALID_TOKEN refresh fails, and honors reserved headers + offline demo mode', async () => {
+test('sendUpload ends session fail-closed when 401 INVALID_TOKEN refresh fails, and honors reserved headers + 408/429 normalization', async () => {
   const originalXhr = (globalThis as any).XMLHttpRequest
   const originalFetch = globalThis.fetch
   const seenSentHeaders: Record<string, string>[] = []
@@ -1058,20 +1057,7 @@ test('sendUpload ends session fail-closed when 401 INVALID_TOKEN refresh fails, 
     assert.equal(signedIn.value, false)
     assert.equal(endedReason, 'expired')
 
-    // Verify offline demo mode path for apiUpload streams progress and creates photo
-    enableOfflineDemo()
-    setDemoUser('018f0000-0000-7000-8000-000000000102')
-    const createdIssue = await apiRequest<{ id: string }>('/issues', {
-      method: 'POST',
-      body: {
-        category: 'LIFT',
-        title: 'Offline upload check',
-        description: 'Testing apiUpload in offline demo mode.',
-        entrance: 1,
-        place: null,
-        urgent: false,
-      },
-    })
+    // Verify bare 408 without JSON body normalizes to UPLOAD_TIMEOUT
     const validJpeg = new Blob(
       [
         new Uint8Array([
@@ -1081,20 +1067,6 @@ test('sendUpload ends session fail-closed when 401 INVALID_TOKEN refresh fails, 
       ],
       { type: 'image/jpeg' },
     )
-    const progressEvents: number[] = []
-    const uploaded = await uploadIssuePhoto(createdIssue.id, validJpeg, {
-      idempotencyKey: '550e8400-e29b-41d4-a716-446655440099',
-      onProgress: (loaded: number, total: number) => progressEvents.push(loaded / total),
-    })
-    assert.ok(uploaded?.id)
-    assert.equal(uploaded.width, 800)
-    assert.equal(uploaded.height, 600)
-    assert.equal(progressEvents.length, 2)
-    assert.ok(progressEvents[0] > 0 && progressEvents[0] < 1)
-    assert.equal(progressEvents[1], 1)
-
-    // Verify bare 408 without JSON body normalizes to UPLOAD_TIMEOUT
-    disableOfflineDemo()
     const status408Mock = (() => {
       class Bare408Xhr {
         upload: Record<string, any> = {}
@@ -1132,39 +1104,8 @@ test('sendUpload ends session fail-closed when 401 INVALID_TOKEN refresh fails, 
       (err: any) => err?.status === 408 && err?.errorCode === 'UPLOAD_TIMEOUT',
     )
 
-    // Verify offline apiUpload throws UPLOAD_ABORTED when signal aborts before final progress
-    enableOfflineDemo()
-    setDemoUser('018f0000-0000-7000-8000-000000000102')
-    const created2 = await apiRequest<{ id: string }>('/issues', {
-      method: 'POST',
-      body: {
-        category: 'LIFT',
-        title: 'Offline abort check',
-        description: 'Testing abort in offline upload.',
-        entrance: 1,
-        place: null,
-        urgent: false,
-      },
-    })
-    const abortCtrl = new AbortController()
-    const abortProgress: number[] = []
-    await assert.rejects(
-      () =>
-        uploadIssuePhoto(created2.id, validJpeg, {
-          signal: abortCtrl.signal,
-          idempotencyKey: '550e8400-e29b-41d4-a716-446655440199',
-          onProgress: (loaded: number, total: number) => {
-            abortProgress.push(loaded / total)
-            abortCtrl.abort()
-          },
-        }),
-      (err: any) => err?.errorCode === 'UPLOAD_ABORTED',
-    )
-    assert.equal(abortProgress.length, 1)
-
     // Verify bare 408 on non-upload apiRequest stays HTTP_408 (never mislabeled UPLOAD_TIMEOUT),
     // and bare 429 without Retry-After still normalizes to RATE_LIMITED (#025 CTO audit)
-    disableOfflineDemo()
     globalThis.fetch = async (input: RequestInfo | URL) => {
       if (String(input).includes('bare-408')) {
         return new Response('Request Timeout', { status: 408 })
@@ -1181,7 +1122,6 @@ test('sendUpload ends session fail-closed when 401 INVALID_TOKEN refresh fails, 
       (err: any) => err?.status === 429 && err?.errorCode === 'RATE_LIMITED',
     )
   } finally {
-    disableOfflineDemo()
     setDemoUser('')
     setSessionEndedHandler(() => {})
     clearSession()

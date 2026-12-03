@@ -316,31 +316,32 @@ test('createAuthGuard allows public routes even if session.bootstrap() throws an
   assert.deepEqual(privRes, { name: 'welcome' })
 })
 
-test('loadOfflineDemoModule resets cachedModulePromise on transient import error so retry succeeds (#041 CTO audit P1-3)', async () => {
-  const { loadOfflineDemoModule, setOfflineDemoImporterForTest } = await import(
-    '../api/offlineDemoState.js'
-  )
-
-  let attempts = 0
-  setOfflineDemoImporterForTest(async () => {
-    attempts += 1
-    if (attempts === 1) {
-      throw new Error('Chunk network error')
-    }
-    return { enableOfflineDemo: () => {}, resolveOfflineDemoRequest: async () => ({ ok: true }) }
-  })
-
-  try {
-    await assert.rejects(() => loadOfflineDemoModule(), /Chunk network error/)
-    assert.equal(attempts, 1)
-
-    // Second attempt must retry rather than returning a permanently cached rejected promise
-    const mod = await loadOfflineDemoModule()
-    assert.equal(attempts, 2)
-    assert.equal(typeof mod.enableOfflineDemo, 'function')
-  } finally {
-    setOfflineDemoImporterForTest(null)
+test('createAuthGuard redirects unauthenticated users to login when demo mode is off and allows /login/link (#073)', async () => {
+  const realInstallSession = {
+    authMode: 'none',
+    backendOffline: false,
+    demoUsersLoaded: true,
+    demoUsers: [],
+    buildingRole: 'USER',
+    memberships: [],
   }
+  const guard = createAuthGuard(() => realInstallSession)
+
+  const privRes = await guard({
+    name: 'dashboard',
+    path: '/',
+    fullPath: '/',
+    meta: { roles: ['USER', 'BOARD', 'CHAIRMAN', 'ACCOUNTANT'] },
+  })
+  assert.deepEqual(privRes, { name: 'login' })
+
+  const linkRes = await guard({
+    name: 'login-link',
+    path: '/login/link',
+    fullPath: '/login/link',
+    meta: { public: true },
+  })
+  assert.equal(linkRes, true)
 })
 
 test('#066 shared_access and chat predicates enforce E14 access matrix across all personas', async () => {

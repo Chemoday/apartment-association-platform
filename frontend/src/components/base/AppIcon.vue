@@ -36,6 +36,7 @@ import {
   IconMapPin,
   IconMessageCircle,
   IconMessages,
+  IconMoon,
   IconNetwork,
   IconPencil,
   IconPlus,
@@ -46,6 +47,7 @@ import {
   IconSend,
   IconShield,
   IconSpeakerphone,
+  IconSun,
   IconThermometer,
   IconTool,
   IconTrash,
@@ -83,6 +85,8 @@ export const APP_ICON_MAP: Record<string, Component> = {
   location_on: IconMapPin,
   notifications: IconBell,
   wifi_off: IconWifiOff,
+  sun: IconSun,
+  moon: IconMoon,
 
   // Status, Alerts & Badges
   check_circle: IconCircleCheck,

@@ -1,6 +1,6 @@
 /**
  * Shared communication domain seed fixtures & post/comment helpers (#041).
- * Used by both `src/server/apiMiddleware.ts` and `src/api/offlineDemoData.js`.
+ * Used by `src/server/apiMiddleware.ts`.
  */
 
 import type {

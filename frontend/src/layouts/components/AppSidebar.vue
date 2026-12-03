@@ -230,8 +230,46 @@ const roleMetaLabel = computed<string>(() => {
       </section>
     </nav>
 
-    <!-- User & Role Footer -->
-    <div class="p-2.5 border-t border-outline-variant/40 shrink-0">
+    <!-- Theme Toggle & User Footer -->
+    <div class="p-2.5 border-t border-outline-variant/40 shrink-0 space-y-1">
+      <button
+        type="button"
+        role="switch"
+        data-testid="sidebar-theme-toggle"
+        :aria-checked="session.isDark"
+        :aria-label="
+          session.isDark ? session.t('a11y.switchToLightMode') : session.t('a11y.switchToDarkMode')
+        "
+        :title="
+          session.isDark ? session.t('a11y.switchToLightMode') : session.t('a11y.switchToDarkMode')
+        "
+        class="flex items-center rounded-[var(--radius-control)] font-label-md text-[13px] font-medium text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors cursor-pointer"
+        :class="collapsed ? 'justify-center h-10 w-10 mx-auto' : 'w-full justify-between gap-2.5 px-2.5 py-2'"
+        @click="session.toggleDarkMode()"
+      >
+        <span class="flex items-center gap-2.5 min-w-0">
+          <AppIcon :name="session.isDark ? 'sun' : 'moon'" :size="18" />
+          <span v-if="!collapsed" class="truncate">
+            {{ session.t('a11y.darkMode') }}
+          </span>
+        </span>
+        <span
+          v-if="!collapsed"
+          class="relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors"
+          :class="session.isDark ? 'bg-primary' : 'bg-outline-variant'"
+          aria-hidden="true"
+        >
+          <span
+            class="inline-block h-3.5 w-3.5 rounded-full transition-transform shadow-xs"
+            :class="
+              session.isDark
+                ? 'translate-x-[15px] bg-on-primary'
+                : 'translate-x-[2px] bg-surface-container-lowest'
+            "
+          />
+        </span>
+      </button>
+
       <RouterLink
         to="/settings/profile"
         data-testid="sidebar-user-footer"

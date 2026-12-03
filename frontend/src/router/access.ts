@@ -20,6 +20,8 @@ export interface SessionAccessSnapshot {
     memberships?: MembershipView[] | MembershipAccessLike[] | unknown[] | null
   } | null
   memberships?: MembershipView[] | MembershipAccessLike[] | unknown[] | null
+  demoUsers?: unknown[] | null
+  demoUsersLoaded?: boolean
   authMode?: 'signed_in' | 'demo' | 'none' | string
   backendOffline?: boolean
   bootstrap?: () => Promise<unknown>
@@ -179,7 +181,11 @@ export function createAuthGuard(getSession: () => SessionAccessSnapshot | null |
 
     // 4. Require signed-in user or demo user (fail-closed if session is missing)
     if ((!session || session.authMode === 'none') && !session?.backendOffline) {
-      return { name: 'welcome' }
+      const noDemoMode =
+        Boolean(session?.demoUsersLoaded) &&
+        Array.isArray(session?.demoUsers) &&
+        session.demoUsers.length === 0
+      return { name: noDemoMode ? 'login' : 'welcome' }
     }
 
     // 5. Fail-closed router-level RBAC enforcement (skip recursion on error views)

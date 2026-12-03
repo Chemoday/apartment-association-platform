@@ -2,8 +2,8 @@
  * Critical end-to-end smoke journeys (`src/test/smokeJourneys.test.ts`, #044).
  *
  * Verifies the 6 critical production journeys end-to-end across the shared test
- * harness (`mountWithApp`), router RBAC guards, and both the unified mock API
- * middleware (`src/server/apiMiddleware.ts`) and offline demo engine:
+ * harness (`mountWithApp`), router RBAC guards, and the unified mock API
+ * middleware (`src/server/apiMiddleware.ts`):
  *   1. Sign-in / demo switch + role-based navigation (`USER`, `BOARD`, `CHAIRMAN`, `ACCOUNTANT`)
  *   2. Resident meter submission (`needs_start` `START` / `SUBMITTED`, 2-step anomaly modal, `WRONG_PERIOD`)
  *   3. Board matrix edit & period workflow (`skipped_without_start` estimate exclusion, CSV download)
@@ -434,3 +434,48 @@ test('Smoke #6: Building chat toggle in Association Settings and resident messag
   )
   assert.equal(listMsgRes.json.messages[0].is_own, false)
 })
+
+test('Mock server supports demoDisabled switch returning 404 on /api/v1/demo/users (#073)', async () => {
+  const noDemoMiddleware = createApiMiddleware({ demoDisabled: true })
+  const stream = new Readable({
+    read() {
+      this.push(null)
+    },
+  })
+  const req = Object.assign(stream, {
+    method: 'GET',
+    url: '/api/v1/demo/users',
+    headers: {},
+  }) as unknown as IncomingMessage
+
+  let status = 200
+  const chunks: Buffer[] = []
+  await new Promise<void>((resolve) => {
+    const res = {
+      get statusCode() {
+        return status
+      },
+      set statusCode(code: number) {
+        status = code
+      },
+      setHeader() {},
+      getHeader() {
+        return undefined
+      },
+      write(chunk: any) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        return true
+      },
+      end(chunk?: any) {
+        if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        resolve()
+      },
+    } as unknown as ServerResponse
+    noDemoMiddleware(req, res, () => resolve())
+  })
+
+  assert.equal(status, 404)
+  const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  assert.equal(parsed.error_code, 'NOT_FOUND')
+})
+

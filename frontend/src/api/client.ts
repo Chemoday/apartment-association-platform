@@ -1,6 +1,5 @@
 import { ref } from 'vue'
 import type { SessionResponse, ValidationErrorItem } from './schema.js'
-import { isOfflineDemoMode, resolveOfflineDemoRequestLazy } from './offlineDemoState.js'
 
 const STORAGE_KEY = 'demo_user_id'
 const CSRF_HEADERS: Record<string, string> = { 'X-Requested-With': 'fetch' }
@@ -183,9 +182,6 @@ export function clearSession(): void {
  * Resolves true (signed in) or false (no session).
  */
 export function refreshSession(): Promise<boolean> {
-  if (isOfflineDemoMode.value) {
-    return Promise.resolve(false)
-  }
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
       try {
@@ -228,21 +224,6 @@ export function refreshSession(): Promise<boolean> {
     })()
   }
   return refreshInFlight
-}
-
-function isSimulatedOffline(): boolean {
-  try {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search)
-      if (params.get('simulate_offline') === '1') return true
-    }
-    if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem('simulate_backend_offline') === '1'
-    }
-  } catch {
-    /* ignore */
-  }
-  return false
 }
 
 export function apiRequest<T = unknown>(path: string, options: ApiRequestOptions = {}): Promise<T> {
@@ -325,38 +306,6 @@ async function sendUpload(
 
   if (signal?.aborted) {
     throw new ApiError(0, { error_code: 'UPLOAD_ABORTED', message: 'Upload aborted' }, '', false)
-  }
-
-  if (isOfflineDemoMode.value) {
-    if (typeof onProgress === 'function') {
-      const total = body?.size || 1
-      onProgress(Math.round(total * 0.5), total)
-    }
-    const res = await resolveOfflineDemoRequestLazy(path, {
-      method,
-      body,
-      contentType,
-      headers,
-      signal,
-      actingUserId: noAuth ? '' : activeDemoUserId.value,
-    })
-    if (signal?.aborted) {
-      throw new ApiError(0, { error_code: 'UPLOAD_ABORTED', message: 'Upload aborted' }, '', false)
-    }
-    if (typeof onProgress === 'function') {
-      const total = body?.size || 1
-      onProgress(total, total)
-    }
-    return res
-  }
-
-  if (isSimulatedOffline()) {
-    throw new ApiError(
-      503,
-      { error_code: 'BACKEND_UNAVAILABLE', message: 'Backend offline (simulated)' },
-      '',
-      true,
-    )
   }
 
   const isAuthPath = path.startsWith('/auth/')
@@ -547,30 +496,6 @@ async function send(
 
   if (signal?.aborted) {
     throw new ApiError(0, { error_code: 'REQUEST_ABORTED', message: 'Request aborted' }, '', false)
-  }
-
-  if (isOfflineDemoMode.value) {
-    const result = await resolveOfflineDemoRequestLazy(path, {
-      method,
-      body,
-      headers,
-      raw,
-      signal,
-      actingUserId: noAuth ? '' : activeDemoUserId.value,
-    })
-    if (signal?.aborted) {
-      throw new ApiError(0, { error_code: 'REQUEST_ABORTED', message: 'Request aborted' }, '', false)
-    }
-    return result
-  }
-
-  if (isSimulatedOffline()) {
-    throw new ApiError(
-      503,
-      { error_code: 'BACKEND_UNAVAILABLE', message: 'Backend offline (simulated)' },
-      '',
-      true,
-    )
   }
 
   const isAuthPath = path.startsWith('/auth/')

@@ -399,8 +399,6 @@ test('#028 communication endpoint wrappers send { reason } JSON payloads and enc
   const { hidePost, unhidePost, hideComment, unhideComment } = await import(
     '../api/endpoints/communication.js'
   )
-  const { disableOfflineDemo } = await import('../api/offlineDemoData.js')
-  disableOfflineDemo()
 
   const originalFetch = globalThis.fetch
   const recorded: Array<{ url: string; method: string; headers: any; body: string | undefined }> = []
@@ -655,8 +653,6 @@ test('#027 validatePostEdit, validateCommentEdit, and buildPostEditPayload enfor
 
 test('#027 editPost and editComment endpoint wrappers call PATCH with encoded IDs', async () => {
   const { editPost, editComment } = await import('../api/endpoints/communication.js')
-  const { disableOfflineDemo } = await import('../api/offlineDemoData.js')
-  disableOfflineDemo()
 
   const originalFetch = globalThis.fetch
   const recorded: Array<{ url: string; method: string; headers: any; body: string | undefined }> = []
