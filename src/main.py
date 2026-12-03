@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from src.app.demo import router as demo_router
 from src.app.filling.router import router as setup_router
+from src.core.body_limit import BodyLimitMiddleware
 from src.core.config import Settings, get_settings
 from src.core.database import async_session_factory, engine
 from src.core.domain_events import run_relay_loop
@@ -258,6 +259,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # After every API route: the client only gets paths that nothing else answered.
     mount_frontend(app, settings.FRONTEND_DIST_DIR)
 
+    # Inside the telemetry, so a refused body is logged and traced like any answer.
+    app.add_middleware(BodyLimitMiddleware)
     setup_telemetry(app, settings)
     # Outermost, so even the JSON 500 of the telemetry middleware carries the headers.
     app.add_middleware(SecurityHeadersMiddleware)

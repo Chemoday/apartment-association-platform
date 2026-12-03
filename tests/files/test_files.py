@@ -45,6 +45,8 @@ from tests.factories import create_building, create_user
 PURPOSE = FilePurpose.ISSUE_PHOTO
 PHOTO = EncodedPhoto(display=b"D" * 3000, thumb=b"T" * 500, width=1920, height=1440)
 
+FILE_CSP = "default-src 'none'; sandbox; frame-ancestors 'self'"
+
 
 def settings(**overrides: Any) -> Settings:
     base = {"DEMO_MODE_ENABLED": False, "FILES_IN_DEMO": False, "FILES_MIN_FREE_MB": 0}
@@ -201,7 +203,7 @@ def test_file_responses_are_never_sniffed_scripted_or_refetched() -> None:
 
     assert response.media_type == "image/webp"
     assert response.headers["x-content-type-options"] == "nosniff"
-    assert response.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert response.headers["content-security-policy"] == FILE_CSP
     assert response.headers["cache-control"] == "private, max-age=31536000, immutable"
 
 
