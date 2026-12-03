@@ -23,7 +23,6 @@ import type {
   PrivacyUpdateResponse,
   SessionResponse,
 } from '@/api/schema.js'
-import { enableOfflineDemoAsync, isOfflineDemoMode } from '@/api/offlineDemoState.js'
 import { logout } from '@/api/endpoints/auth.js'
 import { getDemoUsers } from '@/api/endpoints/demo.js'
 import { getBuilding, getMe, updateLocale, updatePrivacy } from '@/api/endpoints/property.js'
@@ -39,6 +38,9 @@ import {
 import {
   applyTheme,
   DEFAULT_CYCLE_INDEX,
+  DEFAULT_DARK_THEME_ID,
+  DEFAULT_THEME_ID,
+  isDarkTheme,
   normalizeCycleIndex,
   readStoredTheme,
   readStoredThemeCyclesMap,
@@ -77,7 +79,6 @@ export const useSessionStore = defineStore('session', () => {
   const demoUsersError = ref<unknown>(null)
 
   const backendOffline = ref<boolean>(false)
-  const offlineDemoMode = computed<boolean>(() => isOfflineDemoMode.value)
   const retryCountdownMs = ref<number>(RECONNECT_INTERVAL_MS)
   const retryingBackend = ref<boolean>(false)
   let reconnectTimerId: number | null = null
@@ -117,6 +118,7 @@ export const useSessionStore = defineStore('session', () => {
   const themeCycle = computed<number>(() =>
     normalizeCycleIndex(themeCycles.value[theme.value] ?? DEFAULT_CYCLE_INDEX),
   )
+  const isDark = computed<boolean>(() => isDarkTheme(theme.value, themeCycle.value))
   const sessionRevision = ref<number>(0)
   const sessionEndedReason = ref<SessionEndedReason>('')
 
@@ -325,6 +327,20 @@ export const useSessionStore = defineStore('session', () => {
     appTabSync.broadcast('THEME_CHANGED', { theme: theme.value })
   }
 
+  function toggleDarkMode(): void {
+    const wantDark = !isDark.value
+    const targetThemeId = wantDark ? DEFAULT_DARK_THEME_ID : DEFAULT_THEME_ID
+    const currentTargetCycle = getPresetCycle(targetThemeId)
+    if (isDarkTheme(targetThemeId, currentTargetCycle) !== wantDark) {
+      themeCycles.value = {
+        ...themeCycles.value,
+        [targetThemeId]: DEFAULT_CYCLE_INDEX,
+      }
+      writeStoredThemeCyclesMap(themeCycles.value)
+    }
+    setTheme(targetThemeId)
+  }
+
   function t(key: string, params: Record<string, unknown> = {}): string {
     void localeMessagesRevision.value
     const current = lang.value
@@ -342,18 +358,26 @@ export const useSessionStore = defineStore('session', () => {
       demoUsers.value = Array.isArray(list) ? list : []
       demoUsersLoaded.value = true
 
-      if (!signedIn.value && demoUsers.value.length > 0) {
-        const currentValid = demoUsers.value.some((u) => u.user_id === activeDemoUserId.value)
-        if (!activeDemoUserId.value || !currentValid) {
-          const apt14 =
-            demoUsers.value.find((u) => u.apartment_number === '14') || demoUsers.value[0]
-          setDemoUser(apt14.user_id)
+      if (!signedIn.value) {
+        if (demoUsers.value.length > 0) {
+          const currentValid = demoUsers.value.some((u) => u.user_id === activeDemoUserId.value)
+          if (!activeDemoUserId.value || !currentValid) {
+            const apt14 =
+              demoUsers.value.find((u) => u.apartment_number === '14') || demoUsers.value[0]
+            setDemoUser(apt14.user_id)
+          }
+        } else {
+          setDemoUser('')
         }
       }
       return demoUsers.value
     } catch (error) {
-      demoUsersError.value = error
+      demoUsers.value = []
       demoUsersLoaded.value = true
+      if (!signedIn.value) {
+        setDemoUser('')
+      }
+      demoUsersError.value = asApiErrorLike(error).status === 404 ? null : error
       return []
     }
   }
@@ -444,14 +468,10 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   function startReconnectLoop(): void {
-    if (isOfflineDemoMode.value) {
-      stopReconnectLoop()
-      return
-    }
     if (reconnectTimerId !== null || typeof window === 'undefined') return
     retryCountdownMs.value = RECONNECT_INTERVAL_MS
     reconnectTimerId = window.setInterval(() => {
-      if (isOfflineDemoMode.value || !backendOffline.value) {
+      if (!backendOffline.value) {
         stopReconnectLoop()
         return
       }
@@ -467,11 +487,12 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   async function retryBackendNow(): Promise<boolean | undefined> {
-    if (isOfflineDemoMode.value || retryingBackend.value) return
+    if (retryingBackend.value) return
     retryingBackend.value = true
     try {
       await loadDemoUsers()
-      if (!demoUsersError.value && demoUsers.value.length > 0) {
+      const demoUnavailable = Boolean(asApiErrorLike(demoUsersError.value).isBackendUnavailable)
+      if (!demoUnavailable) {
         if (signedIn.value || activeDemoUserId.value) {
           await loadMe()
         }
@@ -489,31 +510,19 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  async function activateOfflineDemoMode(): Promise<void> {
-    await enableOfflineDemoAsync()
-    stopReconnectLoop()
-    backendOffline.value = false
-    demoUsersError.value = null
-    meError.value = null
-    demoUsersLoaded.value = false
-    await loadDemoUsers()
-    await loadMe()
-    sessionRevision.value += 1
-  }
-
   async function initializeSession(): Promise<void> {
     if (!demoUsersLoaded.value) {
       await loadDemoUsers()
     }
-    if ((signedIn.value || activeDemoUserId.value) && !me.value && !demoUsersError.value) {
+    const demoUnavailable = Boolean(asApiErrorLike(demoUsersError.value).isBackendUnavailable)
+    if ((signedIn.value || activeDemoUserId.value) && !me.value && !demoUnavailable) {
       await loadMe()
     }
 
-    if (!isOfflineDemoMode.value && !signedIn.value) {
+    if (!signedIn.value) {
       const unreachable =
-        Boolean(demoUsersError.value) ||
-        Boolean(asApiErrorLike(meError.value).isBackendUnavailable) ||
-        demoUsers.value.length === 0
+        demoUnavailable ||
+        Boolean(asApiErrorLike(meError.value).isBackendUnavailable)
       if (unreachable) {
         backendOffline.value = true
         startReconnectLoop()
@@ -594,7 +603,7 @@ export const useSessionStore = defineStore('session', () => {
     appTabSync.broadcast('LOGOUT')
     import('@/router/index.js')
       .then((mod) => {
-        mod.default.push({ name: 'welcome' })
+        mod.default.push({ name: demoUsers.value.length > 0 ? 'welcome' : 'login' })
       })
       .catch(() => {})
   })
@@ -607,7 +616,7 @@ export const useSessionStore = defineStore('session', () => {
       resetAfterSessionEnd()
       import('@/router/index.js')
         .then((mod) => {
-          mod.default.push({ name: 'welcome' })
+          mod.default.push({ name: demoUsers.value.length > 0 ? 'welcome' : 'login' })
         })
         .catch(() => {})
     } else if (evt.type === 'SESSION_CHANGED') {
@@ -729,7 +738,6 @@ export const useSessionStore = defineStore('session', () => {
     demoUsersLoaded,
     demoUsersError,
     backendOffline,
-    offlineDemoMode,
     retryCountdownMs,
     retryingBackend,
     me,
@@ -766,6 +774,7 @@ export const useSessionStore = defineStore('session', () => {
     theme,
     themeCycle,
     themeCycles,
+    isDark,
     themeCycleModes: THEME_CYCLE_MODES,
     themePresets: THEME_PRESETS,
     sessionRevision,
@@ -775,6 +784,7 @@ export const useSessionStore = defineStore('session', () => {
     setThemeCycle,
     cycleTheme,
     resetAllThemeCycles,
+    toggleDarkMode,
     t,
     selectApartment,
     loadDemoUsers,
@@ -788,7 +798,6 @@ export const useSessionStore = defineStore('session', () => {
     resetAfterSessionEnd,
     clearSessionEndedReason,
     retryBackendNow,
-    activateOfflineDemoMode,
     stopReconnectLoop,
     switchUser,
     changePrivacyMode,

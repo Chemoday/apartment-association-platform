@@ -4,7 +4,7 @@ import { RECONNECT_INTERVAL_MS, useSessionStore } from '@/stores/session.js'
 
 const session = useSessionStore()
 
-const isOpen = computed<boolean>(() => session.backendOffline && !session.offlineDemoMode)
+const isOpen = computed<boolean>(() => session.backendOffline)
 
 const secondsRemaining = computed<number>(() =>
   Math.max(0, Math.ceil(session.retryCountdownMs / 1000)),
@@ -94,24 +94,6 @@ onUnmounted(() => {
               :style="{ width: `${session.retryingBackend ? 100 : progressPercent}%` }"
             />
           </div>
-        </div>
-
-        <!-- Offline Demo Mode Call to Action -->
-        <div class="pt-4 border-t border-outline-variant/25 flex flex-col gap-3">
-          <p class="font-body-sm text-body-sm text-on-surface-variant leading-relaxed">
-            {{ session.t('offlineModal.demoPrompt') }}
-          </p>
-
-          <button
-            type="button"
-            class="w-full py-2.5 px-4 rounded-lg bg-primary text-on-primary font-label-lg text-label-lg font-semibold hover:opacity-95 transition-opacity inline-flex items-center justify-center gap-2 shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
-            @click="session.activateOfflineDemoMode()"
-          >
-            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">
-              visibility
-            </span>
-            <span>{{ session.t('offlineModal.demoModeBtn') }}</span>
-          </button>
         </div>
       </div>
     </div>

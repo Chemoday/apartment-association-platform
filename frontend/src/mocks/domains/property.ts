@@ -1,6 +1,6 @@
 /**
  * Shared identity, building, apartment, and people/invitations mock fixtures & helpers (#041).
- * Used by both `src/server/apiMiddleware.ts` and `src/api/offlineDemoData.js`.
+ * Used by `src/server/apiMiddleware.ts`.
  */
 
 import type {

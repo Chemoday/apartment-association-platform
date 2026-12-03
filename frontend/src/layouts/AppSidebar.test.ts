@@ -19,6 +19,11 @@ test('AppLayout & AppSidebar render vertical Warm Nordic sidebar, collapse toggl
   const originalWindow = (globalThis as any).window
   const originalDocument = (globalThis as any).document
   const { documentObj, windowObj } = createDocAndWindowSpy()
+  const docEl = {
+    dataset: {} as Record<string, string>,
+    style: { setProperty() {} },
+  }
+  ;(documentObj as any).documentElement = docEl
   ;(globalThis as any).window = windowObj
   ;(globalThis as any).document = documentObj
 
@@ -169,6 +174,24 @@ test('AppLayout & AppSidebar render vertical Warm Nordic sidebar, collapse toggl
     assert.ok(findByTestId(root, 'sidebar-user-footer'))
     assert.match(collectText(findByTestId(root, 'sidebar-user-footer')!), /Katri Tamm/)
 
+    // 2b. Sidebar dark mode toggle switches between Warm Nordic light and Warm Nordic Dark
+    const themeToggle = findByTestId(root, 'sidebar-theme-toggle')
+    assert.ok(themeToggle, 'Expected sidebar-theme-toggle in sidebar footer')
+    assert.equal(themeToggle!.props.role, 'switch')
+    assert.equal(themeToggle!.props['aria-checked'], false)
+    assert.equal(session.isDark, false)
+    await themeToggle!.props.onClick()
+    await flushUpdates()
+    assert.equal(session.isDark, true)
+    assert.equal(session.theme, 'warm-nordic-dark')
+    assert.equal(findByTestId(root, 'sidebar-theme-toggle')!.props['aria-checked'], true)
+    assert.equal(docEl.dataset.themeMode, 'dark')
+    await findByTestId(root, 'sidebar-theme-toggle')!.props.onClick()
+    await flushUpdates()
+    assert.equal(session.isDark, false)
+    assert.equal(session.theme, 'default')
+    assert.equal(docEl.dataset.themeMode, 'light')
+
     // 3. Mobile bottom nav preserved alongside desktop sidebar
     assert.ok(findByTestId(root, 'mobile-nav-group-home'))
     assert.ok(findByTestId(root, 'mobile-nav-group-services'))
@@ -186,6 +209,7 @@ test('AppLayout & AppSidebar render vertical Warm Nordic sidebar, collapse toggl
     assert.ok(findByTestId(root, 'nav-link-dashboard')!.props['aria-label'], 'Collapsed icon links must expose aria-label')
     assert.ok(findByTestId(root, 'sidebar-brand-link')!.props['aria-label'], 'Collapsed brand link must expose aria-label')
     assert.ok(findByTestId(root, 'sidebar-user-footer')!.props['aria-label'], 'Collapsed user footer must expose aria-label')
+    assert.ok(findByTestId(root, 'sidebar-theme-toggle')!.props['aria-label'], 'Collapsed theme toggle must expose aria-label')
 
     // 5. Nested route /people/connections highlights ONLY connections, NOT /people (CTO P1-3)
     await router.push('/people/connections')

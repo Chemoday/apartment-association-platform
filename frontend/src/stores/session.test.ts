@@ -49,26 +49,76 @@ test('useSessionStore exposes synchronized lang/locale, actingUserId/activeUserI
   session.setLang('en')
   assert.equal(formatPollValue('12.5', 'NUMBER', session.lang), '12.5')
 
-  // Activate offline demo mode and verify actingUserId/activeUserId, buildingRole, and notificationLocale
-  await session.activateOfflineDemoMode()
-  assert.ok(session.actingUserId.length > 0)
-  assert.equal(session.activeUserId, session.actingUserId)
-  assert.equal(session.buildingRole, session.me?.building_role || 'USER')
-  assert.equal(session.notificationLocale, session.me?.locale ?? null)
+  // Stub fetch for demo users, /property/me, /property/building, and /property/me/locale
+  const originalFetch = globalThis.fetch
+  const chairmanId = '018f0000-0000-7000-8000-000000000101'
+  const residentId = '018f0000-0000-7000-8000-000000000102'
+  let currentLocale: string | null = 'et'
 
-  // Switch demo user to Chairman and verify reactive contract properties
-  const chairman = (session.demoUsers as any[]).find((u: any) => u.building_role === 'CHAIRMAN')
-  assert.ok(chairman, 'Expected Chairman demo user in offline demo seed')
-  await session.switchUser(chairman.user_id)
-  assert.equal(session.actingUserId, chairman.user_id)
-  assert.equal(session.activeUserId, chairman.user_id)
-  assert.equal(session.buildingRole, 'CHAIRMAN')
+  globalThis.fetch = async (url: any, init?: any) => {
+    const u = String(url)
+    const headers = (init?.headers || {}) as Record<string, string>
+    const actingId = headers['X-Demo-User-Id'] || residentId
+    if (u.includes('/demo/users')) {
+      return new Response(
+        JSON.stringify([
+          { user_id: residentId, label: 'Apt 14', building_role: 'USER', apartment_number: '14', relation_type: 'OWNER' },
+          { user_id: chairmanId, label: 'Chairman', building_role: 'CHAIRMAN', apartment_number: '1', relation_type: 'OWNER' },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    if (u.includes('/property/me/locale')) {
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      currentLocale = body.locale ?? null
+      return new Response(JSON.stringify({ locale: currentLocale }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (u.includes('/property/me')) {
+      return new Response(
+        JSON.stringify({
+          user_id: actingId,
+          building_role: actingId === chairmanId ? 'CHAIRMAN' : 'USER',
+          locale: currentLocale,
+          memberships: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    if (u.includes('/property/building')) {
+      return new Response(
+        JSON.stringify({ building_id: 'b1', name: 'KÜ Sõpruse 12', address: 'Sõpruse pst 12', registry_facts: null }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
 
-  // Change notification locale and verify notificationLocale updates
-  await session.changeNotificationLocale('ru')
-  assert.equal(session.notificationLocale, 'ru')
-  await session.changeNotificationLocale(null)
-  assert.equal(session.notificationLocale, null)
+  try {
+    await session.initializeSession()
+    assert.ok(session.actingUserId.length > 0)
+    assert.equal(session.activeUserId, session.actingUserId)
+    assert.equal(session.buildingRole, session.me?.building_role || 'USER')
+    assert.equal(session.notificationLocale, session.me?.locale ?? null)
+
+    // Switch demo user to Chairman and verify reactive contract properties
+    const chairman = (session.demoUsers as any[]).find((u: any) => u.building_role === 'CHAIRMAN')
+    assert.ok(chairman, 'Expected Chairman demo user')
+    await session.switchUser(chairman.user_id)
+    assert.equal(session.actingUserId, chairman.user_id)
+    assert.equal(session.activeUserId, chairman.user_id)
+    assert.equal(session.buildingRole, 'CHAIRMAN')
+
+    // Change notification locale and verify notificationLocale updates
+    await session.changeNotificationLocale('ru')
+    assert.equal(session.notificationLocale, 'ru')
+    await session.changeNotificationLocale(null)
+    assert.equal(session.notificationLocale, null)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test('every session.<prop> referenced in Vue templates and scripts exists on useSessionStore()', () => {
@@ -96,17 +146,7 @@ test('session store clears building on failure/user switch and reloads via refre
   let failBuilding = false
 
   try {
-    setActivePinia(createPinia())
-    const session = useSessionStore() as Record<string, any>
-    await session.activateOfflineDemoMode()
-    assert.ok(session.building)
-    assert.equal(session.buildingError, null)
-
-    // Switch off offline demo fallback for fetch test using a controlled fetch stub on refreshBuilding
-    // First test buildingError & clearing on a fresh pinia instance in online demo mode via fetch mock
     const { setDemoUser } = await import('../api/client.js')
-    const { disableOfflineDemo } = await import('../api/offlineDemoData.js')
-    disableOfflineDemo()
     setActivePinia(createPinia())
     const s2 = useSessionStore() as Record<string, any>
     setDemoUser('018f0000-0000-7000-8000-000000000102')
@@ -155,6 +195,105 @@ test('session store clears building on failure/user switch and reloads via refre
     assert.equal((s2.building as any)?.address, 'Sõpruse pst 12, Tallinn')
     assert.equal(s2.buildingError, null)
   } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('initializeSession distinguishes demo-on, demo-off (404 and []), and backend-unavailable (#073)', async () => {
+  const originalFetch = globalThis.fetch
+  const { setDemoUser, activeDemoUserId } = await import('../api/client.js')
+
+  try {
+    // 1. Demo on: non-empty /demo/users list -> backendOffline false, authMode 'demo'
+    setDemoUser('')
+    setActivePinia(createPinia())
+    const sDemo = useSessionStore()
+    globalThis.fetch = async (url: any) => {
+      const u = String(url)
+      if (u.includes('/demo/users')) {
+        return new Response(
+          JSON.stringify([
+            { user_id: 'u-14', label: 'Apt 14', building_role: 'USER', apartment_number: '14', relation_type: 'OWNER' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (u.includes('/property/me')) {
+        return new Response(
+          JSON.stringify({ user_id: 'u-14', building_role: 'USER', memberships: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    await sDemo.initializeSession()
+    assert.equal(sDemo.backendOffline, false)
+    assert.equal(sDemo.demoUsers.length, 1)
+    assert.equal(sDemo.authMode, 'demo')
+
+    // 2a. Real installation: 404 from /demo/users -> NOT backendOffline, clears stale demo user
+    setDemoUser('stale-demo-user')
+    setActivePinia(createPinia())
+    const sReal404 = useSessionStore()
+    globalThis.fetch = async (url: any) => {
+      if (String(url).includes('/demo/users')) {
+        return new Response(
+          JSON.stringify({ error_code: 'NOT_FOUND', message: 'Demo mode disabled' }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    }
+    await sReal404.initializeSession()
+    assert.equal(sReal404.backendOffline, false)
+    assert.equal(sReal404.demoUsersLoaded, true)
+    assert.equal(sReal404.demoUsers.length, 0)
+    assert.equal(sReal404.authMode, 'none')
+    assert.equal(activeDemoUserId.value, '')
+    sReal404.stopReconnectLoop()
+
+    // 2b. Instance without demo data: [] from /demo/users -> NOT backendOffline
+    setActivePinia(createPinia())
+    const sRealEmpty = useSessionStore()
+    globalThis.fetch = async (url: any) => {
+      if (String(url).includes('/demo/users')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    }
+    await sRealEmpty.initializeSession()
+    assert.equal(sRealEmpty.backendOffline, false)
+    assert.equal(sRealEmpty.demoUsersLoaded, true)
+    assert.equal(sRealEmpty.demoUsers.length, 0)
+    assert.equal(sRealEmpty.authMode, 'none')
+    sRealEmpty.stopReconnectLoop()
+
+    // 3. Real failure: 503 / network error / HTML -> backendOffline true, and retry recovers on 404
+    setActivePinia(createPinia())
+    const sOffline = useSessionStore()
+    let recoverWith404 = false
+    globalThis.fetch = async () => {
+      if (!recoverWith404) {
+        return new Response('Bad Gateway', { status: 503 })
+      }
+      return new Response(
+        JSON.stringify({ error_code: 'NOT_FOUND', message: 'Demo mode disabled' }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    await sOffline.initializeSession()
+    assert.equal(sOffline.backendOffline, true)
+
+    recoverWith404 = true
+    const recovered = await sOffline.retryBackendNow()
+    assert.equal(recovered, true)
+    assert.equal(sOffline.backendOffline, false)
+    sOffline.stopReconnectLoop()
+  } finally {
+    setDemoUser('')
     globalThis.fetch = originalFetch
   }
 })

@@ -83,6 +83,9 @@ export default {
     expandSidebar: 'Laienda külgriba',
     mainNavigation: 'Põhinavigatsioon',
     mobileNavigation: 'Mobiilinavigatsioon',
+    darkMode: 'Tume režiim',
+    switchToDarkMode: 'Lülita tumedale režiimile',
+    switchToLightMode: 'Lülita heledale režiimile',
   },
   buildingRoleLabels: {
     CHAIRMAN: 'Esimees',
@@ -878,7 +881,7 @@ export default {
     kicker: 'Disainisüsteem ja värviarhitektuur',
     title: 'Värvipalettide katselabor',
     subtitle:
-      'Testige ja võrrelge 40 kureeritud põhjamaist, kontrastset ja tumedat värvipaletti reaalajas. Valitud teema salvestatakse automaatselt.',
+      'Testige ja võrrelge 41 kureeritud põhjamaist, kontrastset ja tumedat värvipaletti reaalajas. Valitud teema salvestatakse automaatselt.',
     activeTheme: 'Aktiivne palett',
     resetDefault: 'Taasta vaikeväärtus (Warm Nordic)',
     backToDashboard: 'Tagasi töölauale',
@@ -1675,9 +1678,6 @@ export default {
     retryingIn: 'Järgmine ühenduse katse {seconds}s pärast',
     retryingNow: 'Ühenduse loomine serveriga…',
     retryNowBtn: 'Proovi kohe',
-    demoPrompt:
-      'Kui soovite vaadata kasutajaliidest demorežiimis ilma serverita, vajutage allolevale nupule.',
-    demoModeBtn: 'Demorežiim',
   },
   apartments: {
     eyebrow: 'Juhatuse ülevaade',

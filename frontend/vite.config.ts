@@ -19,7 +19,12 @@ export default defineConfig(({ mode }) => {
         name: 'apartment-association-openapi-backend',
         configureServer(server) {
           if (!externalBackend) {
-            server.middlewares.use(createApiMiddleware());
+            server.middlewares.use(
+              createApiMiddleware({
+                demoDisabled:
+                  env.MOCK_DEMO_DISABLED === '1' || env.VITE_MOCK_DEMO_DISABLED === '1',
+              }),
+            );
           }
         },
       },

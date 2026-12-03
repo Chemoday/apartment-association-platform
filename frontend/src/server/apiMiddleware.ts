@@ -41,7 +41,18 @@ function selectRouteHandler(pathname: string): RouteHandler<SeedUser> | null {
   return null;
 }
 
-export function createApiMiddleware() {
+export interface ApiMiddlewareOptions {
+  demoDisabled?: boolean;
+}
+
+export function createApiMiddleware(options: ApiMiddlewareOptions = {}) {
+  const isDemoDisabled = () =>
+    Boolean(
+      options.demoDisabled ||
+        process.env.MOCK_DEMO_DISABLED === '1' ||
+        process.env.VITE_MOCK_DEMO_DISABLED === '1',
+    );
+
   return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const rawUrl = req.url || '';
     const urlObj = new URL(rawUrl, 'http://localhost:3000');
@@ -63,6 +74,10 @@ export function createApiMiddleware() {
 
     // 1. GET /api/v1/demo/users
     if (pathname === '/api/v1/demo/users' && method === 'GET') {
+      if (isDemoDisabled()) {
+        sendError(res, 404, 'NOT_FOUND', 'Demo mode is disabled.');
+        return;
+      }
       const views: DemoUserView[] = DEMO_USERS.map((u) => ({
         user_id: u.user_id,
         label: u.label,

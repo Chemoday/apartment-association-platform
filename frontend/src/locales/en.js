@@ -83,6 +83,9 @@ export default {
     expandSidebar: 'Expand sidebar',
     mainNavigation: 'Main Navigation',
     mobileNavigation: 'Mobile Navigation',
+    darkMode: 'Dark mode',
+    switchToDarkMode: 'Switch to dark mode',
+    switchToLightMode: 'Switch to light mode',
   },
   buildingRoleLabels: {
     CHAIRMAN: 'Chairman',
@@ -877,7 +880,7 @@ export default {
     kicker: 'Design System & Color Architecture',
     title: 'Color Palette Testing Lab',
     subtitle:
-      'Compare 40 curated architectural, high-contrast, and dark color systems across all interface surfaces in real time. Selection persists automatically in your browser.',
+      'Compare 41 curated architectural, high-contrast, and dark color systems across all interface surfaces in real time. Selection persists automatically in your browser.',
     activeTheme: 'Active Palette',
     resetDefault: 'Reset to Warm Nordic',
     backToDashboard: 'Back to Dashboard',
@@ -1674,9 +1677,6 @@ export default {
     retryingIn: 'Next connection attempt in {seconds}s',
     retryingNow: 'Attempting to connect to server…',
     retryNowBtn: 'Try Now',
-    demoPrompt:
-      'If you want to preview the frontend in demo mode without a server, click the button below.',
-    demoModeBtn: 'Demo Mode',
   },
   apartments: {
     eyebrow: 'Board Directory',

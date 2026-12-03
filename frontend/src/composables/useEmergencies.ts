@@ -98,7 +98,7 @@ export function useEmergencies() {
   }
 
   function handleWindowFocus(): void {
-    if (!session.backendOffline && !session.offlineDemoMode) {
+    if (!session.backendOffline) {
       refresh()
     }
   }
@@ -107,7 +107,7 @@ export function useEmergencies() {
     refresh()
     if (typeof window !== 'undefined') {
       timerId = window.setInterval(() => {
-        if (!session.backendOffline && !session.offlineDemoMode) {
+        if (!session.backendOffline) {
           refresh()
         }
       }, POLL_INTERVAL_MS)

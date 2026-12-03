@@ -1,6 +1,6 @@
 /**
  * Shared governance / polls domain fixtures & pure domain logic (#041).
- * Used by both `src/server/apiMiddleware.ts` and `src/api/offlineDemoData.js`.
+ * Used by `src/server/apiMiddleware.ts`.
  */
 
 import type { MembershipView, ObjectKind, TargetScope } from '../../api/schema'

@@ -3,10 +3,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   applyTheme,
+  DEFAULT_DARK_THEME_ID,
   DEFAULT_THEME_ID,
   getCycledTokens,
   getRotatedSwatches,
   getThemePreset,
+  isDarkTheme,
   normalizeCycleIndex,
   SWATCH_CYCLE_COUNT,
   THEME_CATEGORIES,
@@ -29,12 +31,12 @@ function contrastRatio(hexA: string, hexB: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
-test('provides exactly 40 curated color palette presets across 6 categories', () => {
-  assert.equal(THEME_PRESETS.length, 40)
+test('provides exactly 41 curated color palette presets across 6 categories', () => {
+  assert.equal(THEME_PRESETS.length, 41)
   assert.ok(THEME_CATEGORIES.length >= 7)
 
   const ids = new Set(THEME_PRESETS.map((p) => p.id))
-  assert.equal(ids.size, 40)
+  assert.equal(ids.size, 41)
 
   for (const preset of THEME_PRESETS) {
     assert.equal(preset.swatches.length, 4)
@@ -97,6 +99,44 @@ test('default Warm Nordic theme meets WCAG AA contrast (>= 4.5:1) and stays sync
     css.includes('--font-headline-xl: "Source Serif 4"'),
     'Expected src/index.css to use self-hosted Source Serif 4 for editorial headlines',
   )
+})
+
+test('Warm Nordic Dark theme meets WCAG AA contrast (>= 4.5:1) and isDarkTheme detects dark vs light', () => {
+  const preset = getThemePreset(DEFAULT_DARK_THEME_ID)
+  assert.equal(preset.id, 'warm-nordic-dark')
+  assert.equal(preset.name, 'Warm Nordic Dark')
+  assert.equal(preset.category, 'dark')
+  assert.equal(isDarkTheme(DEFAULT_DARK_THEME_ID, 0), true)
+  assert.equal(isDarkTheme(DEFAULT_THEME_ID, 0), false)
+
+  const t = preset.tokens
+  const aaPairs: Array<[string, string, string]> = [
+    ['on-surface / surface', t['--color-on-surface'], t['--color-surface']],
+    ['on-surface / surface-container-low', t['--color-on-surface'], t['--color-surface-container-low']],
+    ['on-surface / surface-container', t['--color-on-surface'], t['--color-surface-container']],
+    ['on-surface / surface-container-lowest', t['--color-on-surface'], t['--color-surface-container-lowest']],
+    ['on-surface-variant / surface', t['--color-on-surface-variant'], t['--color-surface']],
+    ['on-surface-variant / surface-container-low', t['--color-on-surface-variant'], t['--color-surface-container-low']],
+    ['on-surface-variant / surface-container', t['--color-on-surface-variant'], t['--color-surface-container']],
+    ['on-surface-variant / surface-container-lowest', t['--color-on-surface-variant'], t['--color-surface-container-lowest']],
+    ['outline / surface-container-lowest (placeholders)', t['--color-outline'], t['--color-surface-container-lowest']],
+    ['on-primary / primary', t['--color-on-primary'], t['--color-primary']],
+    ['on-primary-container / primary-container', t['--color-on-primary-container'], t['--color-primary-container']],
+    ['on-primary-fixed / primary-fixed', t['--color-on-primary-fixed'], t['--color-primary-fixed']],
+    ['on-secondary / secondary', t['--color-on-secondary'], t['--color-secondary']],
+    ['on-secondary-container / secondary-container', t['--color-on-secondary-container'], t['--color-secondary-container']],
+    ['on-error / error', t['--color-on-error'], t['--color-error']],
+    ['on-error-container / error-container', t['--color-on-error-container'], t['--color-error-container']],
+    ['inverse-on-surface / inverse-surface', t['--color-inverse-on-surface'], t['--color-inverse-surface']],
+  ]
+
+  for (const [label, fg, bg] of aaPairs) {
+    const ratio = contrastRatio(fg, bg)
+    assert.ok(
+      ratio >= 4.5,
+      `Expected WCAG AA contrast >= 4.5:1 for Warm Nordic Dark ${label} (${fg} on ${bg}), got ${ratio.toFixed(2)}:1`,
+    )
+  }
 })
 
 test('getThemePreset and applyTheme resolve valid presets and fall back to default', () => {

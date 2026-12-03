@@ -696,10 +696,7 @@ test('BuildingRegisterCard handles 429 RATE_LIMITED (DAILY_LIMIT) with register 
   try {
     const { setDemoUser } = await vite.ssrLoadModule('/src/api/client.js')
     const { useSessionStore } = await vite.ssrLoadModule('/src/stores/session.js')
-    const { disableOfflineDemo } = await vite.ssrLoadModule('/src/api/offlineDemoData.js')
     const BuildingRegisterCard = (await vite.ssrLoadModule('/src/views/settings/components/BuildingRegisterCard.vue')).default
-
-    disableOfflineDemo()
 
     const initialFacts = {
       schema: 'ee/1',
@@ -921,10 +918,7 @@ test('BuildingRegisterCard narrows 429 DAILY_LIMIT by reason/endpoint, handles U
   try {
     const { setDemoUser } = await vite.ssrLoadModule('/src/api/client.js')
     const { useSessionStore } = await vite.ssrLoadModule('/src/stores/session.js')
-    const { disableOfflineDemo } = await vite.ssrLoadModule('/src/api/offlineDemoData.js')
     const BuildingRegisterCard = (await vite.ssrLoadModule('/src/views/settings/components/BuildingRegisterCard.vue')).default
-
-    disableOfflineDemo()
 
     const initialFacts = {
       schema: 'ee/1',
