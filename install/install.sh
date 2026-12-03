@@ -967,25 +967,10 @@ finish() {
         say ""
         say "Next steps:"
         say "  1. The chairman opens the link and sets a password."
-        local template=${TEMPLATE_FILE:-$SITE_DIR/building-template.csv}
-        if [[ -n "$TEMPLATE_FILE" ]]; then
-            say "  2. The apartments: $template holds those of the register. Fill in the entrances and"
-            say "     the meters (a spreadsheet opens it), then check and import it:"
-        elif [[ -e "$template" ]]; then
-            # A re-run: never print a command that would write over the chairman's work.
-            say "  2. The apartments: fill in $template if not done yet, then check and import it:"
-        elif [[ -n "${BUILDING_CODE:-}" ]]; then
-            # The register was found but the template was not written (the register was down):
-            # the same command with the building it found.
-            say "  2. The apartments: write the template from the register again, fill it in, then check and import it:"
-            say "     docker exec $BACKEND python -m src.app.filling building-template --out - --from-register $BUILDING_CODE > $template"
-        else
-            say "  2. The apartments: write a template for <N> apartments (or --from-register <the code"
-            say "     find-building gives>), fill it in, then check and import it:"
-            say "     docker exec $BACKEND python -m src.app.filling building-template --out - --apartments <N> > $template"
-        fi
-        say "     docker exec -i $BACKEND python -m src.app.filling import-building --file - --dry-run < $template"
-        say "     (the same without --dry-run imports it; docs/API.md section 1, \"Filling the building\")"
+        say "  2. The chairman sets up the building in the app, on a computer: the dashboard offers"
+        say "     \"Set up your building\" (apartments, entrances, parking, meters)."
+        # The command line stays an administrator's spare path (install/README.md, "Afterwards").
+        [[ -n "$TEMPLATE_FILE" ]] && say "     (Or from the command line: $TEMPLATE_FILE holds the register's apartments; install/README.md.)"
         [[ -n "$SMTP_HOST" ]] || say "  3. Set the e-mail (run bash $AAP_ROOT/bin/install.sh again) so residents get their invitations."
     fi
     say "  Updates: bash $AAP_ROOT/bin/update.sh (the latest version; read its release notes first)."

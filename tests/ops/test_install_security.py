@@ -553,7 +553,7 @@ def test_a_building_found_in_the_register_gets_a_prefilled_template(tmp_path: Pa
     assert template.read_bytes() == b"apartment;entrance\r\n2;1\r\n"
     calls = (tmp_path / "docker.calls").read_text()
     assert "building-template --out - --from-register 101036416" in calls
-    assert f"import-building --file - --dry-run < {template}" in result.stdout
+    assert f"{template} holds the register's apartments" in result.stdout
     assert "left out: part 1 (NON_RESIDENTIAL)" in result.stdout
     assert "building template written" in (root / "install.log").read_text()
     assert not (root / "site/building-template.csv.err").exists()
@@ -574,7 +574,7 @@ def test_the_template_is_never_overwritten_and_a_failure_leaves_none(tmp_path: P
     assert failed.returncode == 0, failed.stderr
     assert not (other / "site/building-template.csv").exists()
     assert not (other / "site/building-template.csv.new").exists()
-    assert "building-template --out - --from-register 101036416 >" in failed.stdout
+    assert "sets up the building in the app" in failed.stdout
     assert "not written (the register does not answer usably" in failed.stdout
 
 
@@ -593,7 +593,7 @@ def test_a_re_run_never_suggests_writing_over_the_template(tmp_path: Path) -> No
     )
 
     assert result.returncode == 0, result.stderr
-    assert f"fill in {template} if not done yet" in result.stdout
+    assert "sets up the building in the app" in result.stdout
     assert "building-template --out" not in result.stdout
     assert template.read_text() == "filled in by the chairman"
 
@@ -609,4 +609,5 @@ def test_without_a_register_match_the_next_steps_explain_a_counted_template(
     assert result.returncode == 0, result.stderr
     assert not (root / "site/building-template.csv").exists()
     assert " building-template " not in (tmp_path / "docker.calls").read_text()
-    assert "building-template --out - --apartments <N>" in result.stdout
+    assert "sets up the building in the app" in result.stdout
+    assert "docker exec" not in result.stdout

@@ -3,7 +3,7 @@
 #
 # One environment behind the edge: {args[0]} is the backend's alias on the aap-edge network.
 # Request bodies are limited here: 1 MB (decimal) for everything, raised only on the upload routes
-# (E11). The backend never receives more than the limit; the client gets a bare 413 (docs/API.md,
+# (E11) and the setup wizard (E13 R7). The backend never receives more than the limit; the client gets a bare 413 (docs/API.md,
 # section 0). Refusing a large Content-Length before reading is the upload route's own job.
 (environment) {
 	encode zstd gzip
@@ -28,6 +28,18 @@
 	handle @document_upload {
 		request_body {
 			max_size 20MB
+		}
+		reverse_proxy {args[0]}:8000
+	}
+
+	# The setup wizard (E13 R7): the chairman's spreadsheet (5 MiB) and up to 10000 rows as JSON.
+	@building_setup {
+		method POST
+		path /api/v1/setup/*
+	}
+	handle @building_setup {
+		request_body {
+			max_size 8MB
 		}
 		reverse_proxy {args[0]}:8000
 	}

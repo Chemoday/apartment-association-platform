@@ -23,12 +23,12 @@ from src.app.filling.draft import (
     DraftError,
     LeftOut,
     from_count,
-    from_register,
     parse_entrances,
     parse_meters,
     template_rows,
 )
 from src.app.filling.layout import check_layout
+from src.app.filling.register import apartment_draft, register_apartments, register_source
 from src.app.filling.service import FillingRefused, filling_target, lay_out
 from src.app.filling.template import (
     MAX_FILE_BYTES,
@@ -42,7 +42,6 @@ from src.core.config import Settings, get_settings
 from src.core.database import transaction
 from src.core.domain_events import SessionFactory
 from src.core.telemetry import configure_logging
-from src.modules.property.registry import BuildingRegistryService
 from src.modules.property.schemas import ObjectKind
 from src.plugins.registry import (
     RegistryBuildingNotFound,
@@ -81,11 +80,12 @@ class _Exit(Exception):
 async def _register_draft(
     session, settings: Settings, building_id, country_code: str, code: str | None
 ) -> tuple[list[DraftApartmentRow], list[LeftOut]]:
-    registry = BuildingRegistryService(session, build_plugin_registry(settings))
-    provider = registry.provider_for(country_code)
+    source = await register_source(
+        session, build_plugin_registry(settings), building_id, country_code
+    )
+    provider, block = source.provider, source.block
     if provider is None:
         raise _Exit(4, f"no register provider of {country_code} is enabled")
-    block = await registry.stored_block(building_id)
     if code is not None:
         code = code.strip()
         stored_code = getattr(getattr(block, "source", None), "building_code", None)
@@ -103,12 +103,12 @@ async def _register_draft(
         if not provider.valid_code(code):
             raise _Exit(2, "--from-register the building code has the wrong form")
         try:
-            block = await registry.fetch_for_operator(building_id, provider, code)
+            block = await source.registry.fetch_for_operator(building_id, provider, code)
         except RegistryBuildingNotFound:
             raise _Exit(2, "--from-register the register does not know this building") from None
         except RegistryUnavailable:
             raise _Exit(3, "the register does not answer usably; try again later") from None
-    return from_register(provider.apartment_draft(block))
+    return apartment_draft(provider, block)
 
 
 async def building_template(
@@ -259,15 +259,10 @@ async def import_building(
 async def _register_check(session, settings: Settings, target, layout) -> list[str]:
     """Warnings where the file differs from the building's register block, if there is one and
     its provider is enabled; never a call to the register."""
-    registry = BuildingRegistryService(session, build_plugin_registry(settings))
-    provider = registry.provider_for(target.country_code)
-    if provider is None:
-        return []
-    block = await registry.stored_block(target.building_id)
-    if block is None:
-        return []
-    apartments, _ = from_register(provider.apartment_draft(block))
-    return register_warnings(layout, apartments)
+    apartments = await register_apartments(
+        session, build_plugin_registry(settings), target.building_id, target.country_code
+    )
+    return [] if apartments is None else register_warnings(layout, apartments)
 
 
 def main(

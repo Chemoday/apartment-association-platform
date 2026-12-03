@@ -9,6 +9,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
 
 from src.core.csv_safety import neutralize_formula
 from src.modules.meters.schemas import METER_VALUE_MAX, MeterUnit, ResourceType
@@ -81,11 +82,43 @@ class RowInput:
     cells: dict[str, str]
 
 
+class ProblemCode(StrEnum):
+    """What is wrong with a cell, for a front end that words it its own way (docs/API.md
+    section 1, "Setting up the building in the app"); `Problem.message` is the English text."""
+
+    REQUIRED = "REQUIRED"
+    NOT_WHOLE_NUMBER = "NOT_WHOLE_NUMBER"
+    NOT_A_NUMBER = "NOT_A_NUMBER"
+    OUT_OF_RANGE = "OUT_OF_RANGE"
+    TOO_MANY_DECIMALS = "TOO_MANY_DECIMALS"
+    TOO_LARGE = "TOO_LARGE"
+    NOT_POSITIVE = "NOT_POSITIVE"
+    NOT_ONE_LINE = "NOT_ONE_LINE"
+    TOO_LONG = "TOO_LONG"
+    NOT_FOR_BUILDING_METER = "NOT_FOR_BUILDING_METER"
+    UNKNOWN_KIND = "UNKNOWN_KIND"
+    ENTRANCE_NOT_ALLOWED = "ENTRANCE_NOT_ALLOWED"
+    SAME_NUMBER = "SAME_NUMBER"
+    SAME_LABEL = "SAME_LABEL"
+    OBJECT_DIFFERS = "OBJECT_DIFFERS"
+    UNKNOWN_RESOURCE = "UNKNOWN_RESOURCE"
+    UNIT_NOT_ALLOWED = "UNIT_NOT_ALLOWED"
+    SPREADSHEET_EXPONENT = "SPREADSHEET_EXPONENT"
+    DUPLICATE_LOCATION = "DUPLICATE_LOCATION"
+    NO_OBJECTS = "NO_OBJECTS"
+
+
+# The values a problem names: other rows and bounds as text, allowed values as a list.
+ProblemDetail = str | list[str]
+
+
 @dataclass(frozen=True)
 class Problem:
     ref: int
     column: str
     message: str
+    code: ProblemCode
+    details: dict[str, ProblemDetail] = field(default_factory=dict)
 
     def __str__(self) -> str:
         return f"row {self.ref}: {self.column}: {self.message}"
@@ -197,18 +230,27 @@ class _Checker:
                     meter, max_monthly_delta=min(scaled, METER_VALUE_MAX)
                 )
 
-    def problem(self, ref: int, column: str, message: str) -> None:
-        self.problems.append(Problem(ref, column, message))
+    def problem(
+        self, ref: int, column: str, code: ProblemCode, message: str, **details: ProblemDetail
+    ) -> None:
+        self.problems.append(Problem(ref, column, message, code, details))
 
     # --- cells ----------------------------------------------------------------------------------
 
     def integer(self, ref: int, column: str, text: str, bounds: tuple[int, int]) -> int | None:
         if not _INTEGER.fullmatch(text):
-            self.problem(ref, column, "a whole number is needed")
+            self.problem(ref, column, ProblemCode.NOT_WHOLE_NUMBER, "a whole number is needed")
             return None
         value = int(text)
         if not bounds[0] <= value <= bounds[1]:
-            self.problem(ref, column, f"must be from {bounds[0]} to {bounds[1]}")
+            self.problem(
+                ref,
+                column,
+                ProblemCode.OUT_OF_RANGE,
+                f"must be from {bounds[0]} to {bounds[1]}",
+                minimum=str(bounds[0]),
+                maximum=str(bounds[1]),
+            )
             return None
         return value
 
@@ -216,7 +258,12 @@ class _Checker:
         if _GROUPED.fullmatch(text):
             text = _SPACES.sub("", text)
         if not _DECIMAL.fullmatch(text):
-            self.problem(ref, column, "a number with a decimal point or comma is needed")
+            self.problem(
+                ref,
+                column,
+                ProblemCode.NOT_A_NUMBER,
+                "a number with a decimal point or comma is needed",
+            )
             return None
         return Decimal(text.replace(",", "."))
 
@@ -225,22 +272,36 @@ class _Checker:
         if value is None:
             return None
         if value != value.quantize(METER_PRECISION):
-            self.problem(ref, column, "at most 3 decimal places")
+            self.problem(
+                ref, column, ProblemCode.TOO_MANY_DECIMALS, "at most 3 decimal places", places="3"
+            )
             return None
         if value > METER_VALUE_MAX:
-            self.problem(ref, column, f"at most {METER_VALUE_MAX}")
+            self.problem(
+                ref,
+                column,
+                ProblemCode.TOO_LARGE,
+                f"at most {METER_VALUE_MAX}",
+                maximum=str(METER_VALUE_MAX),
+            )
             return None
         if positive and value <= 0:
-            self.problem(ref, column, "must be greater than 0")
+            self.problem(ref, column, ProblemCode.NOT_POSITIVE, "must be greater than 0")
             return None
         return value.quantize(METER_PRECISION)
 
     def text(self, ref: int, column: str, text: str, max_length: int) -> str | None:
         if not one_line(text):
-            self.problem(ref, column, "one line of visible text")
+            self.problem(ref, column, ProblemCode.NOT_ONE_LINE, "one line of visible text")
             return None
         if len(text) > max_length:
-            self.problem(ref, column, f"at most {max_length} characters")
+            self.problem(
+                ref,
+                column,
+                ProblemCode.TOO_LONG,
+                f"at most {max_length} characters",
+                maximum=str(max_length),
+            )
             return None
         return text
 
@@ -258,7 +319,12 @@ class _Checker:
             return
         for column in ("entrance", "floor", "area_m2", "kind"):
             if cells[column]:
-                self.problem(row.ref, column, "must be empty for a building meter")
+                self.problem(
+                    row.ref,
+                    column,
+                    ProblemCode.NOT_FOR_BUILDING_METER,
+                    "must be empty for a building meter",
+                )
         self.meter(row.ref, cells, None, add=True)
 
     def apartment(self, ref: int, cells: dict[str, str]) -> ObjectRef | None:
@@ -268,7 +334,13 @@ class _Checker:
         try:
             kind: ObjectKind | None = parse_object_ref(cells["kind"], "").kind
         except ValueError:
-            self.problem(ref, "kind", f"one of {KINDS}")
+            self.problem(
+                ref,
+                "kind",
+                ProblemCode.UNKNOWN_KIND,
+                f"one of {KINDS}",
+                allowed=[kind.value for kind in ObjectKind],
+            )
             kind = None
         # An unknown kind reports only itself: what the row would need depends on the kind.
         flat = kind == ObjectKind.APARTMENT
@@ -277,9 +349,14 @@ class _Checker:
             if kind in (ObjectKind.APARTMENT, None):
                 entrance = self.integer(ref, "entrance", cells["entrance"], ENTRANCE_RANGE)
             else:
-                self.problem(ref, "entrance", "a parking space or a garage has no entrance")
+                self.problem(
+                    ref,
+                    "entrance",
+                    ProblemCode.ENTRANCE_NOT_ALLOWED,
+                    "a parking space or a garage has no entrance",
+                )
         elif flat:
-            self.problem(ref, "entrance", "required")
+            self.problem(ref, "entrance", ProblemCode.REQUIRED, "required")
         floor = (
             self.integer(ref, "floor", cells["floor"], FLOOR_RANGE)
             if cells["floor"]
@@ -288,15 +365,21 @@ class _Checker:
         area = raw = None
         if not cells["area_m2"]:
             if flat:
-                self.problem(ref, "area_m2", "required")
+                self.problem(ref, "area_m2", ProblemCode.REQUIRED, "required")
         else:
             raw = self.decimal(ref, "area_m2", cells["area_m2"])
             if raw is not None:
                 area = round_area(raw)
                 if area <= 0:
-                    self.problem(ref, "area_m2", "must be greater than 0")
+                    self.problem(ref, "area_m2", ProblemCode.NOT_POSITIVE, "must be greater than 0")
                 elif area > AREA_MAX:
-                    self.problem(ref, "area_m2", f"at most {AREA_MAX}")
+                    self.problem(
+                        ref,
+                        "area_m2",
+                        ProblemCode.TOO_LARGE,
+                        f"at most {AREA_MAX}",
+                        maximum=str(AREA_MAX),
+                    )
         if len(self.problems) > before or number is None or kind is None:
             return None
         apartment = LayoutApartment(
@@ -307,14 +390,25 @@ class _Checker:
             other = self._spellings.get((kind, same_number(number)))
             if other is not None:
                 self.problem(
-                    ref, "apartment", f"the same number as row {other[0]}, written differently"
+                    ref,
+                    "apartment",
+                    ProblemCode.SAME_NUMBER,
+                    f"the same number as row {other[0]}, written differently",
+                    row=str(other[0]),
                 )
                 return None
             label = object_label(kind, number)
             # Compared as two spellings are: "P 1" and "P01" are P1 too.
             clash = self._labels.get((kind, same_number(label)))
             if clash is not None and kind != ObjectKind.APARTMENT:
-                self.problem(ref, "apartment", f"the same label {label} as row {clash}")
+                self.problem(
+                    ref,
+                    "apartment",
+                    ProblemCode.SAME_LABEL,
+                    f"the same label {label} as row {clash}",
+                    row=str(clash),
+                    label=label,
+                )
                 return None
             self._spellings[(kind, same_number(number))] = (ref, number)
             self._labels[(kind, same_number(label))] = ref
@@ -324,7 +418,13 @@ class _Checker:
                 self.layout.rounded_areas += 1
             return apartment.ref
         if first[1] != apartment:
-            self.problem(ref, "apartment", f"entrance, floor or area differ from row {first[0]}")
+            self.problem(
+                ref,
+                "apartment",
+                ProblemCode.OBJECT_DIFFERS,
+                f"entrance, floor or area differ from row {first[0]}",
+                row=str(first[0]),
+            )
             return None
         return apartment.ref
 
@@ -335,12 +435,18 @@ class _Checker:
         before = len(self.problems)
         resource = None
         if not cells["resource"]:
-            self.problem(ref, "resource", "required")
+            self.problem(ref, "resource", ProblemCode.REQUIRED, "required")
         else:
             try:
                 resource = ResourceType(cells["resource"].upper())
             except ValueError:
-                self.problem(ref, "resource", "one of " + ", ".join(t.value for t in ResourceType))
+                self.problem(
+                    ref,
+                    "resource",
+                    ProblemCode.UNKNOWN_RESOURCE,
+                    "one of " + ", ".join(t.value for t in ResourceType),
+                    allowed=[t.value for t in ResourceType],
+                )
         unit = None
         if resource is not None:
             allowed = UNITS[resource]
@@ -351,7 +457,9 @@ class _Checker:
                     self.problem(
                         ref,
                         "unit",
+                        ProblemCode.UNIT_NOT_ALLOWED,
                         f"{resource.value} allows " + ", ".join(u.value for u in allowed),
+                        allowed=[u.value for u in allowed],
                     )
         serial = (
             self.text(ref, "serial_number", cells["serial_number"], TEXT_MAX_LENGTH)
@@ -362,6 +470,7 @@ class _Checker:
             self.problem(
                 ref,
                 "serial_number",
+                ProblemCode.SPREADSHEET_EXPONENT,
                 "the spreadsheet turned it into an exponent: format the column as text and "
                 "type the number again",
             )
@@ -393,8 +502,10 @@ class _Checker:
             self.problem(
                 ref,
                 "location",
+                ProblemCode.DUPLICATE_LOCATION,
                 f"two {resource.value} meters at one place need different locations "
                 f"(see row {self._meter_keys[key]})",
+                row=str(self._meter_keys[key]),
             )
             return
         self._meter_keys[key] = ref
@@ -422,6 +533,8 @@ def check_layout(rows: list[RowInput]) -> tuple[BuildingLayout, list[Problem]]:
     for row in rows:
         checker.row(row)
     if not checker.problems and not checker.layout.apartments:
-        checker.problems.append(Problem(0, "apartment", "the layout has no apartments"))
+        checker.problems.append(
+            Problem(0, "apartment", "the layout has no apartments", ProblemCode.NO_OBJECTS)
+        )
     checker.scale_building_limits()
     return checker.layout, checker.problems

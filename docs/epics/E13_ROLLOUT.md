@@ -299,9 +299,10 @@ The exact contract is docs/API.md section 1, "Filling the building of a new inst
 - **Values:** areas as above; meter values `Numeric(12,3)`, never a float, more than 3 decimal
   places is an error; a missing required value is an error of its row.
 - **The installer:** when the register found the building, it runs `building-template
-  --from-register <the building code it picked>`, writes the template next to the installation's
-  settings and prints the import command as one of its next steps; otherwise it prints
-  `building-template --apartments <N>`.
+  --from-register <the building code it picked>` and writes the template next to the
+  installation's settings (which also keeps the register's block for the wizard's draft). Since
+  R7 its next steps send the chairman to the app ("Set up your building"); the template file is
+  mentioned as the command-line path for administrators (install/README.md, "Afterwards").
 
 ### The first reading of a meter without a start (R3b)
 A meter imported without `initial_value` has no known start until its first reading.
@@ -317,10 +318,40 @@ A meter imported without `initial_value` has no known start until its first read
 - Contract: docs/SCHEMA.md (`meters_readings.previous_origin`, nullable `initial_value` and
   `serial_number` of `meters_devices`) and docs/API.md sections 2 and 3.
 
-### The setup wizard later (R7)
-The same core behind chairman endpoints: the register's proposal or a count, entrances, meters,
-review, start. Its endpoints and screens are R7's contract and its own planning session; the core
-and the template columns of R3 do not change for it.
+### The setup wizard (R7, designed 2026-12-03)
+The same core behind chairman endpoints (docs/API.md section 1, "Setting up the building in the
+app"); the rules and the template columns of R3 do not change. Planning record:
+docs/cli_planning/2026-12-03-setup-wizard.md.
+
+**Owner decisions (2026-12-03):**
+- **The draft lives in the browser.** The server keeps nothing between the steps: it drafts rows,
+  checks rows, and takes all of them at the end, in one transaction.
+- **A spreadsheet is uploaded in the browser,** as one of the ways to give the list (next to the
+  register and a count): the wizard shows the column names with an example, the chairman picks
+  the file, and its rows land in the same table. Downloading the draft as the template file is
+  offered too, for a chairman who prefers a spreadsheet. The administrator's commands stay as a
+  spare path; the chairman never needs them.
+- **The chairman only.**
+- **On a computer only:** a building of a hundred apartments with their meters is a table; on a
+  phone the wizard says to open it on a computer.
+- **The first filling only.** Once the building has an object or a meter the wizard is gone;
+  changes are running administration (R8).
+- **The installer points to the app:** its next steps say to sign in as the chairman and set the
+  building up there, instead of the commands, which the install guide keeps for administrators.
+- **The register's daily quota is unchanged:** the wizard finds the building through the existing
+  register endpoints; the draft reads the stored block and never calls the register.
+- **Parking spaces and garages by count:** the wizard asks how many there are and drafts them
+  numbered `1` to `N` of their kind, editable in the table.
+
+**Steps of the wizard:** (1) is the setup open (`GET /setup`); (2) the building in the register,
+optional (the existing register card); (3) the source of the apartments: the register's block, a
+count, or the chairman's file; entrances by ranges, the counts of parking spaces and garages,
+the meter set and the building's own meters; (4) the table, checked as the chairman edits it,
+with every problem at its cell; (5) start: everything written at once; (6) next: invite the board
+and the accountant, then the residents (section 6b).
+
+**Problem codes:** the core's problems carry a stable code next to the English text, so the
+frontend shows them in the chairman's language; the commands print the same text as before.
 
 ## 6b. Connecting the residents (designed 2026-11-21)
 
@@ -482,7 +513,7 @@ imports `auth`.
 | R5b ([#164](https://github.com/Chemoday/apartment-association-platform/issues/164)) | Versioned releases: an image tag `v0.x.y` built from a git tag, and the `install/` archive attached to the release; an installation follows a version, not `main`. Settled in R5b: the tag `vX.Y.Z` on a commit of `main` is the owner's decision; the release workflow re-tags the image CI built for that commit (no rebuild) and publishes `install.sh` and `aap-release.tar.gz` with the version baked in; `update.sh` takes the latest or a given version and refuses an older one without `--allow-downgrade` (docs/DEPLOYMENT.md "Versions and releases") | S | no |
 | R6 | Backups (B-3), switched on by the installer | M | where backups are kept, off the VPS |
 | R3b ([#170](https://github.com/Chemoday/apartment-association-platform/issues/170)) | The first reading of a meter imported without an initial value (section 6a): the resident may give the reading of the last bill, else the first reading starts the meter; the board sees how each reading started | S | done: the rule (owner, 2026-11-21) |
-| R7 | The setup wizard in the app (stage 2b): screens and chairman endpoints over the core of R3 (section 6a), with the register's apartment list (E12 X3) | L | yes, its own planning session |
+| R7 ([#225](https://github.com/Chemoday/apartment-association-platform/issues/225)) | The setup wizard in the app (stage 2b): screens and chairman endpoints over the core of R3 (section 6a), with the register's apartment list (E12 X3) | L | designed 2026-12-03 (section 6a, "The setup wizard (R7)") |
 | R8 | Running administration: replace a meter, switch a wrong meter off, set a meter's serial number (optional since R3), add an apartment, change an area | M | no |
 | R9 | SMTP in the app's building settings, for the chairman: the password encrypted in the database, a test mail, the server's settings as the fallback | M | yes |
 
