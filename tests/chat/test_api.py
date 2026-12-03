@@ -374,12 +374,18 @@ async def test_the_text_never_reaches_the_logs(
     api_client: AsyncClient, db_session: AsyncSession, world: IssueWorld, log_capture
 ) -> None:
     await turn(api_client, world, on=True)
-    secret = "The spare key is under the mat 7f3a"
+    # Letters outside 0-9a-f: no hex trace or span id can contain the marker by chance.
+    marker = "kwzq-mat"
+    secret = f"The spare key is under the {marker}"
     assert (await post(api_client, world.owner_14, secret)).status_code == 201
     await api_client.get(MESSAGES, headers=as_user(world.tenant_2))
     for i in range(10):
         await post(api_client, world.owner_14, f"{secret} {i}")
-    assert "7f3a" not in log_capture.raw
+    assert any(
+        r.get("event") == "http_request" and r.get("status_code") == 429
+        for r in log_capture.records
+    ), "capture works"
+    assert marker not in log_capture.raw
     count = await db_session.scalar(select(func.count()).select_from(ChatMessage))
     assert count == 10, "the 11th message was refused"
 
