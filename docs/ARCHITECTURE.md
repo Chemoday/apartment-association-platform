@@ -683,14 +683,17 @@ security backlog S-7.*
   a reason code and, for a mismatch, the installation id found (only when it is a valid id), never
   other data.
 
-## 15. Filling the building (`src/app/filling/`), epic E13 tasks R3 and R3b
+## 15. Filling the building (`src/app/filling/`), epic E13 tasks R3, R3b and R7
 
-Design: docs/epics/E13_ROLLOUT.md section 6a. Commands: docs/API.md section 1 ("Filling the
-building of a new installation").
+Design: docs/epics/E13_ROLLOUT.md section 6a. Commands and endpoints: docs/API.md section 1
+("Filling the building of a new installation", "Setting up the building in the app").
 - **One core for every front end:** `src/app/filling/` checks a full list of apartments and
   meters (`BuildingLayout`) and writes it in one transaction. The operator commands
   (`python -m src.app.filling building-template | import-building`) are its first front end;
-  the setup wizard (R7) adds chairman endpoints next to it later, without new rules.
+  the setup wizard's chairman endpoints (`src/app/filling/router.py`, `/api/v1/setup`, R7) the
+  second, without new rules. Problems carry a stable code next to their English text, so each
+  front end words them its own way. The server keeps no wizard draft: the browser sends the
+  whole list.
 - **Through the services, not the tables:** unlike `src/app/seed.py`, it writes only through
   new creating methods of the services (`BuildingService` for apartments, `MeterDeviceService` for
   meters) on one shared session, so each module keeps its own rules. It sits in `src/app`

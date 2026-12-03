@@ -36,7 +36,7 @@ Repositories, commits and the way a frontend change reaches dev (the frontend sy
 
 ## 2. Acting as a user (demo mode)
 
-There is **no login endpoint** in the MVP (sign-in is planned in epic E7, section 12). The UI acts as a seeded user:
+Demo data only (dev, a local `docker compose up`): the UI may act as a seeded user without signing in. A real installation has no demo users; everyone signs in (section 12).
 
 1. `GET /api/v1/demo/users` (no auth) returns the role switcher entries:
    `user_id`, `label` ("Owner Apt 14"), `building_role`, `apartment_number`, `relation_type`,
@@ -49,8 +49,10 @@ There is **no login endpoint** in the MVP (sign-in is planned in epic E7, sectio
 
 Rules:
 - Read the ids from the endpoint; do not hard-code them.
-- `GET /api/v1/demo/users` answers `404` when demo mode is off, and `[]` on an instance without demo
-  data. Show a clear message instead of an empty switcher.
+- `GET /api/v1/demo/users` answers `404` when demo mode is off (a real installation), and `[]` on
+  an instance without demo data. Both mean "no demo": show the sign-in screen and no switcher.
+  Neither is ever "the server is unavailable"; only a failed connection, `502`/`503`/`504` or an
+  HTML answer instead of JSON is.
 - If a request ever also carries `Authorization: Bearer ...`, the token wins over the demo header.
 - `401` (`NOT_AUTHENTICATED`, `UNKNOWN_USER`) means the stored id is no longer valid: clear it and
   show the switcher again.
@@ -838,3 +840,47 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
 - **The chairman:** the settings screen shows `translation.enabled` with the help text "Residents
   can translate posts, comments, issue reports and polls into the language of their app. The
   texts are sent to an AI translation service."
+
+## 23. Setting up the building (epic E13 R7, docs/API.md section 1)
+
+- **When:** a new real installation has an empty building. For the chairman only, ask
+  `GET /api/v1/setup`; while `state` is `OPEN`, the dashboard shows "Set up your building" and
+  opens the wizard. `FILLED` and `NOT_AVAILABLE` (demo data, `DEMO_INSTALLATION`): no wizard, no
+  entry point. Everyone else never asks (`403`).
+- **On a computer only:** below a desktop width the wizard shows "Open this on a computer to set
+  up the building" instead of the steps.
+- **No draft on the server:** keep the rows in the wizard's state (and `sessionStorage`, so a
+  reload does not lose an hour of work; never `localStorage`, clear it after `apply`). The rows
+  hold no personal data.
+- **Steps:**
+  1. The building in the register, optional: the register block of section 21 (find, propose,
+     accept). Show it when `register.enabled`.
+  2. Where the apartments come from: "From the register" (when `register.has_block`), "By count"
+     (a number), or "Upload my spreadsheet" (a file picker; send the file's bytes as they are
+     with `Content-Type: text/csv` to `POST /setup/csv`). Next to the upload, list `columns` with
+     the required ones marked and a short example, and offer "Download the draft"
+     (`POST /setup/draft/csv`, a file named `building-template.csv`).
+  3. For the register and the count: entrances by ranges ("1-24, 25-48"), the number of parking
+     spaces and garages, the meter set per apartment (from `resources`, default cold and hot
+     water) and the building's own meters; then `POST /setup/draft` gives the rows. Show
+     `left_out` as a note ("left out: 3 shops").
+  4. **The table:** one row per meter (an object without meters is one row), the columns of
+     `columns`; editing changes cells as text. Check with `POST /setup/check` after a pause in
+     editing (about a second, one request at a time, the last one wins), and show each problem
+     at its cell by `ref` and `column`, in the interface's language by `code` with `details`
+     (docs/API.md lists every code); `ref` 0 above the table. `warnings` as a yellow note, never
+     blocking. `counts` as a summary line.
+  5. **Start:** enabled when `ok`; a confirmation ("This lays out 48 apartments, 10 parking
+     spaces, 2 garages and 98 meters. Changes later go one by one."), then
+     `POST /setup/apply`. `422 LAYOUT_INVALID`: show its problems like `check`.
+     `409 SETUP_NOT_OPEN`: "The building is already set up", reload the building.
+  6. **Next:** links to inviting the board and the accountant, then the residents (bulk
+     invitations).
+- **Errors of the steps:** `422 SETUP_DRAFT_INVALID` by `reason` (`INVALID_ENTRANCES`,
+  `INVALID_METERS` at their field with the `message`; `NO_REGISTER_BLOCK` "Find the building in
+  the register first"; `REGISTER_EMPTY` "The register lists no apartments for this building;
+  enter their number"); `422 INVALID_FILE` by `reason` and `row` ("The file is not UTF-8: save
+  it as CSV UTF-8", "Row 7 has 9 cells instead of 11", "Row 7 has a cell longer than 200
+  characters", ...); `413 FILE_TOO_LARGE` "The file is larger than 5 MB" (refuse it in the
+  browser first, by `file.size`); `404 REGISTRY_NOT_ENABLED` hide the register option.
+- Numbers in cells stay text (decimal comma or point as typed); never parse them into floats.

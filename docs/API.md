@@ -46,7 +46,9 @@ the whole number. A number without `+`, or one that cannot exist, is
 **Request body limits (deployed environments).** The edge proxy in front of the backend
 (docs/DEPLOYMENT.md, "Resource limits and disk hygiene") accepts at most **1 MB** (1,000,000
 bytes) of request body on every route, and more only on upload routes (4 MB for
-`POST /api/v1/issues/{id}/photos`, 20 MB for `POST /api/v1/documents`, epic E11). A larger body is cut off at the limit and answered
+`POST /api/v1/issues/{id}/photos`, 20 MB for `POST /api/v1/documents`, epic E11) and on the
+setup wizard (8 MB for every `POST /api/v1/setup/...`, epic E13 R7: the chairman's spreadsheet
+and up to 10000 rows). A larger body is cut off at the limit and answered
 `413` with an **empty, non-JSON body** (no `error_code`, no `trace_id`), because the backend never
 gets to answer it. Upload routes check `Content-Length` themselves before reading and answer
 their own JSON errors below the edge limit; every backend cap stays at or below the edge limit in
@@ -437,6 +439,159 @@ fill the building once (an advisory lock).
   any object and without other problems is `error: the layout has no apartments`. The command
   publishes no events; the period opener has already opened the current month for the building
   (section 2, "Monthly periods"), and its new meters are due a reading in it.
+
+### Setting up the building in the app (epic E13, task R7)
+The setup wizard: the first chairman lays the new building out in the browser, with the same
+rules as the commands above (design: docs/epics/E13_ROLLOUT.md, "The setup wizard (R7)"). The
+server keeps no draft: the browser holds the rows, asks for a draft, checks them as often as it
+likes, and sends them all with `apply`, which writes everything in one transaction or nothing.
+Afterwards the building is filled; changes are running administration (E13 R8).
+
+(Requires role: `CHAIRMAN`; anyone else `403 FORBIDDEN`.) Every `POST` below answers
+`409 SETUP_NOT_OPEN` (with `state` and `reason` as in `GET`) unless the setup is `OPEN`. Nothing
+of the rows reaches a log line; logs carry counts and codes only.
+
+**A row** is one row of the template, its cells as text by column name, exactly as in the CSV
+(decimal comma or point, empty for none), so a number never travels as a float:
+```json
+{"ref": 3, "cells": {"apartment": "14", "entrance": "1", "floor": "4", "area_m2": "45,36",
+                     "resource": "COLD_WATER", "unit": "m3"}}
+```
+- `ref`: a whole number from 1 to 1000000 that names the row in problems (the frontend's row
+  number; for an uploaded file, its spreadsheet row). Two rows may not share one.
+- `cells`: only the template's columns (`apartment`, `entrance`, `floor`, `area_m2`, `resource`,
+  `unit`, `serial_number`, `location`, `initial_value`, `max_monthly_delta`, `kind`); a missing
+  column is empty; each value at most 200 characters. Another key is `422 VALIDATION_ERROR`.
+- At most 10000 rows per request, and the request body stays within the edge's 8 MB (section 0:
+  an ordinary table of 10000 rows is far below it; very long cells in a very large table are
+  refused there with a bare `413`). The meaning of the cells is the template's (above).
+
+#### `GET /api/v1/setup`
+```json
+{
+  "state": "OPEN",
+  "reason": null,
+  "register": {"enabled": true, "has_block": false},
+  "columns": [{"name": "apartment", "required": true}, {"name": "kind", "required": false}],
+  "resources": [{"type": "ELECTRICITY", "units": ["kWh", "MWh"], "default_unit": "kWh",
+                 "default_limit": "1000.000", "building_default_limit": "20000.000"}]
+}
+```
+- `state`: `OPEN` (a real installation whose building has no object and no meter yet), `FILLED`
+  (it has any; a building meter alone counts) or `NOT_AVAILABLE` with `reason`
+  `DEMO_INSTALLATION` (no installation marker of a real installation: demo data, or the
+  installation was never started for real) or `NO_BUILDING`. `reason` is `null` otherwise. The
+  chairman's dashboard offers the wizard while the state is `OPEN`.
+- `register`: `enabled` when a register provider of the building's country is on; `has_block`
+  when the building has a register block (accepted or proposed, section 1, "Building register
+  facts"), so `source: "REGISTER"` can draft from it. The wizard finds the building through
+  those endpoints (their daily quota applies); the draft itself never calls the register.
+- `columns`: the template's columns in order, with the four required ones
+  (`apartment`, `entrance`, `area_m2`, `resource`).
+- `resources`: every meter type, its units (the first is the default) and its default
+  `max_monthly_delta` for an apartment and for a building meter, as decimal strings, from the
+  table above.
+
+#### `POST /api/v1/setup/draft`
+```json
+{"source": "COUNT", "apartments": 48, "entrances": "1-24,25-48", "parking": 10, "garages": 2,
+ "meters": "COLD_WATER,HOT_WATER", "building_meters": true}
+```
+Answer `200 {"rows": [row, ...], "left_out": [{"number": "1", "reason": "NON_RESIDENTIAL"}]}`:
+the rows of `building-template` with the same options, refs `1, 2, ...` in order.
+- `source`: `REGISTER` drafts the apartments of the building's register block (`apartments` must
+  be absent), `COUNT` the apartments `1` to `apartments` (1 to 1000, required with it).
+  `left_out`: the register's parts that are not taken, as `building-template` lists them
+  (`NON_RESIDENTIAL`, `COMMON`, `OTHER`, `NO_NUMBER`, `NUMBER_NOT_TEXT`, `NUMBER_TOO_LONG`,
+  `NUMBER_REPEATED`), always empty for `COUNT`.
+- `entrances`, `meters`, `building_meters` (default `true`): as `--entrances`, `--meters`
+  (default `COLD_WATER,HOT_WATER`) and `--no-building-meters`. Without `entrances` the
+  entrance cells stay empty and `check` reports them.
+- `parking`, `garages`: 0 to 1000 each (default 0): that many objects of the kind, numbered `1`
+  to `N`, one row each with `kind` set and no meter (they get meters in the table if they have
+  any), after the apartments and before the building meters.
+- `422 SETUP_DRAFT_INVALID` with `reason`: `INVALID_ENTRANCES` or `INVALID_METERS` (and
+  `message`, the command's text), `NO_REGISTER_BLOCK` (no block yet: find the building first),
+  `REGISTER_EMPTY` (the block lists no apartment: draft by count); `404 REGISTRY_NOT_ENABLED`
+  for `REGISTER` without a provider of the building's country.
+
+#### `POST /api/v1/setup/draft/csv`
+The same body; the answer is the draft as the template file (`text/csv; charset=utf-8`,
+`Content-Disposition: attachment; filename="building-template.csv"`, the format of
+`building-template`), for a chairman who prefers a spreadsheet. The same errors.
+
+#### `POST /api/v1/setup/csv`
+The chairman's own file, uploaded as it is: the request body is the file's bytes
+(`Content-Type: text/csv`) with a `Content-Length`, at most 5 MiB (5242880 bytes). The transport
+is checked like the uploads of section 12, before the file is read: no `Content-Length` is
+`411 LENGTH_REQUIRED`, a larger one `413 FILE_TOO_LARGE`, a body cut off `400 UPLOAD_INTERRUPTED`,
+one slower than the upload time limit `408 UPLOAD_TIMEOUT`. It is read like `import-building` reads it (UTF-8 with
+or without a byte order mark, `;` or `,`, the column names found without case, spaces, `-` and
+`_`, extra columns ignored with `;`), and nothing is checked or written yet.
+Answer `200 {"rows": [row, ...], "ignored_columns": ["notes"]}` with each row's spreadsheet row as
+`ref`. A file that cannot be read as a whole: `422 INVALID_FILE` with `reason` and `row` (or
+`null`) and the English `message`:
+`NOT_UTF8`, `TAB_SEPARATOR`, `EMPTY`, `BAD_HEADER` (a required column missing or a column
+twice), `COLUMN_LIKE_KNOWN` (a column named like a missing known one), `EXTRA_COLUMNS` (a `,`
+file with columns outside the template), `CELL_COUNT`, `CELL_TOO_LONG` (a cell of more than 200
+characters, the limit of a row's cell), `TOO_MANY_ROWS` (more than 10000), `UNREADABLE`
+(`TOO_LARGE` is the command's: here the transport check answers `413` first).
+
+#### `POST /api/v1/setup/check`
+Body `{"rows": [row, ...]}`. Writes nothing. Answer:
+```json
+{
+  "ok": false,
+  "problems": [{"ref": 3, "column": "area_m2", "code": "NOT_A_NUMBER",
+                "message": "a number with a decimal point or comma is needed", "details": {}}],
+  "warnings": [{"code": "AREA_DIFFERS", "numbers": ["14"], "area_m2": "54.36",
+                "register_area_m2": "45.36"}],
+  "counts": {"apartments": 48, "parking": 10, "garages": 2, "apartment_meters": 96,
+             "building_meters": 2, "rounded_areas": 0}
+}
+```
+- `ok`: no problem; then `apply` would write `counts` (all zero while there are problems).
+- `problems`: every problem of every cell, in row order; `ref` 0 is the layout as a whole.
+  `column` is the cell's column. `message` is English (the command's text); the frontend shows
+  its own text by `code`, with `details`:
+
+| `code` | `details` | Meaning |
+| :--- | :--- | :--- |
+| `REQUIRED` | | the cell is required for this row |
+| `NOT_WHOLE_NUMBER` | | `entrance`, `floor` |
+| `NOT_A_NUMBER` | | `area_m2` and the meter values |
+| `OUT_OF_RANGE` | `minimum`, `maximum` | `entrance` 1..99, `floor` -5..200 |
+| `TOO_MANY_DECIMALS` | `places` | a meter value with more than 3 decimal places |
+| `TOO_LARGE` | `maximum` | above the largest value |
+| `NOT_POSITIVE` | | `area_m2`, `max_monthly_delta` must be greater than 0 |
+| `NOT_ONE_LINE` | | a line break or an invisible control character |
+| `TOO_LONG` | `maximum` | more characters than allowed |
+| `NOT_FOR_BUILDING_METER` | | an object cell in a row without `apartment` |
+| `UNKNOWN_KIND` | `allowed` | `kind` not one of the kinds |
+| `ENTRANCE_NOT_ALLOWED` | | a parking space or a garage has no entrance |
+| `SAME_NUMBER` | `row` | the number of that row, written differently |
+| `SAME_LABEL` | `row`, `label` | the same label as that row (`P1`) |
+| `OBJECT_DIFFERS` | `row` | entrance, floor or area differ from that row of the same object |
+| `UNKNOWN_RESOURCE` | `allowed` | `resource` not one of the types |
+| `UNIT_NOT_ALLOWED` | `allowed` | the type does not allow this unit |
+| `SPREADSHEET_EXPONENT` | | a serial number turned into an exponent by a spreadsheet |
+| `DUPLICATE_LOCATION` | `row` | two meters of a type at one place need different locations |
+| `NO_OBJECTS` | | the layout has no object (`ref` 0) |
+
+  `row` is the `ref` of the other row; `minimum`, `maximum` and `allowed` are as the table
+  above says (numbers as decimal strings, `allowed` a list).
+- `warnings` never stop `apply`; only with a register block of an enabled provider, apartments
+  only: `REGISTER_HAS_MORE` (`numbers` the register lists and the rows do not have),
+  `NOT_IN_REGISTER` (`numbers` of the rows the register does not list, a shop added by hand),
+  `AREA_DIFFERS` (one per apartment, by more than 1 m2 and 2 %: `numbers` with its number,
+  `area_m2` and `register_area_m2`).
+
+#### `POST /api/v1/setup/apply`
+The same body. It checks the rows again, and the setup again under the filling lock, then lays
+the building out in one transaction. Answer `200 {"counts": {...}}` as in `check`. Problems:
+`422 LAYOUT_INVALID` with `problems` as in `check`, nothing written. Filled meanwhile (another
+tab, the command): `409 SETUP_NOT_OPEN`. Like the command, it publishes no events; the new meters
+are due a reading in the current month.
 
 ### Apartment cards (epic E8, task P1)
 (Requires role: `CHAIRMAN` or `BOARD`.) The board looks after an apartment without seeing who
