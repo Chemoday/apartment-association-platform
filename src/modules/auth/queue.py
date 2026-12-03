@@ -70,15 +70,7 @@ async def _send(plugins: PluginRegistry, settings: Settings, queued: QueuedMail)
         return "no_channel"
     try:
         async with asyncio.timeout(INVITATION_SEND_TIMEOUT.total_seconds()):
-            ok = await send_auth_email(
-                plugins,
-                settings,
-                email=mail.email,
-                locale=mail.locale,
-                kind=mail.kind,
-                link=mail.link,
-                **mail.values,
-            )
+            ok = await send_auth_email(plugins, settings, mail)
     except TimeoutError:
         ok = False
     return "sent" if ok else "failed"

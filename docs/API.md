@@ -1874,6 +1874,15 @@ Board members do not invite. Family members (`RESIDENT`) are not invited (owner 
 - **The e-mail's language,** the first that applies: the language of the account with that
   e-mail, if one exists (unchanged: only the mailbox owner sees which); the invitation's
   `locale`; `DEFAULT_LOCALE`. It is decided when the e-mail goes out.
+- **Every language of the platform in one e-mail** (owner, 2026-12-03): the invitee may not read
+  the e-mail's language, and nothing else tells which language they read. So the e-mail's text is
+  followed by the same text in the platform's other languages (`et`, `ru`, `en`): first the
+  e-mail's language, then English, then the rest, each block separated by a line `---`. The
+  subject joins the subjects in the same order with ` / `; the footer is written once, in the
+  e-mail's language. It holds for every invitation e-mail, the first chairman's included; the
+  other login e-mails (a sign-in link, a changed password) stay in one language, the account's.
+  The languages are those of the platform (`Locale`), not of the installation: a language added
+  to the platform is added to every invitation of every installation.
 
 #### The invitation queue (epic E13, task R4a)
 Invitation e-mails go out through a queue in the database, so that a regular mailbox (which

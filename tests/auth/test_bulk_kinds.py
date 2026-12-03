@@ -107,7 +107,7 @@ async def test_the_send_invites_the_owner_of_a_parking_space_and_the_mail_names_
         datetime.now(UTC), 1000
     )
     (mail,) = [q.mail for q in claimed if q.mail.email == "space.owner@example.org"]
-    assert mail.values["target"] == "as the owner of parking space 1"
+    assert mail.texts[mail.locale]["target"] == "as the owner of parking space 1"
 
 
 @pytest.mark.parametrize("catalog", [default_catalog(), auth_catalog()], ids=["notif", "auth"])

@@ -25,7 +25,7 @@ from src.modules.auth.schemas import (
     PasswordWeakness,
     StaffRole,
 )
-from src.modules.property.schemas import BuildingRole
+from src.modules.property.schemas import BuildingRole, Locale
 
 if TYPE_CHECKING:
     from src.plugins.registry import PluginRegistry
@@ -230,6 +230,14 @@ def staff_invitation_applies(current: BuildingRole, invited: StaffRole) -> bool:
 def sign_in_link(site_url: str, token: str) -> str:
     """The token travels in the fragment, so it never reaches a server or proxy log."""
     return f"{site_url}{LINK_PATH}#{token}"
+
+
+def invitation_languages(locale: str) -> tuple[str, ...]:
+    """The languages of an invitation e-mail, in order: its own, English, then the platform's
+    other languages (docs/API.md section 7, "The language of an invitation"). The invitee may not
+    read the e-mail's language, and nothing else tells which one they read."""
+    order = [locale, Locale.EN.value, *(other.value for other in Locale)]
+    return tuple(dict.fromkeys(order))
 
 
 def demo_mail_allowed(email: str, domains: str) -> bool:

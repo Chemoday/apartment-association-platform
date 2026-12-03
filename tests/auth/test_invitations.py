@@ -20,13 +20,15 @@ from src.modules.auth import links as links_module
 from src.modules.auth import service as auth_service
 from src.modules.auth.invitations import delete_old_invitations
 from src.modules.auth.invitations import store as invitations_module
+from src.modules.auth.mail import LANGUAGE_SEPARATOR, SUBJECT_JOINER, auth_catalog
 from src.modules.auth.models import AuthInvitation, AuthToken
 from src.modules.auth.policies import REFRESH_COOKIE
 from src.modules.auth.queue import drain_queue
 from src.modules.auth.schemas import AuthMethod
 from src.modules.auth.service import AuthService
 from src.modules.property.models import ApartmentMembership, Building, User
-from src.modules.property.schemas import BuildingRole, DisplayMode, RelationType
+from src.modules.property.schemas import BuildingRole, DisplayMode, Locale, RelationType
+from src.plugins.registry import SIGNATURE_SEPARATOR
 from tests.factories import create_apartment, create_building, create_membership, create_user
 from tests.smtp_server import SmtpServer
 
@@ -255,6 +257,44 @@ async def test_a_new_owner_registers_through_the_invitation(
     assert (await redeem(client, token)).json()["error_code"] == "INVALID_LINK"  # used up
     again = await register(client, body["registration_token"])
     assert again.json()["error_code"] == "INVALID_LINK"
+
+
+async def test_the_invitation_e_mail_holds_every_language_its_own_first(
+    client: AsyncClient, world: World, smtp_server: SmtpServer
+) -> None:
+    email = unique("keeled")
+    response = await invite(
+        client, as_(world, world.chairman), kind="OWNER", email=email, apartment_number="21"
+    )
+    assert response.status_code == 201, response.text
+    await drain(client)
+    [message] = [m for m in smtp_server.messages if m["To"] == email]
+    catalog = auth_catalog()
+    languages = ("et", "en", "ru")  # the instance default first (docs/API.md section 7)
+    assert str(message["Subject"]) == SUBJECT_JOINER.join(
+        catalog.render("invitation.subject", language) for language in languages
+    )
+    content = message.get_content().replace("\r\n", "\n")  # SMTP lines end in CRLF
+    text, _, footer = content.partition(SIGNATURE_SEPARATOR)
+    blocks = text.strip().split(LANGUAGE_SEPARATOR)
+    targets = [
+        catalog.render("invitation.target.owner", lang, apartment="21") for lang in languages
+    ]
+    assert len(blocks) == len(languages)
+    for block, target in zip(blocks, targets, strict=True):
+        assert target in block
+        assert len(LINK.findall(block)) == 1  # every language carries the link
+    assert len(set(LINK.findall(text))) == 1  # one link, repeated
+    assert footer.strip() == catalog.render("footer", "et", site_url=SITE)  # once
+
+
+def test_every_invitation_text_is_written_in_every_language() -> None:
+    """An empty cell would fall back to English: the e-mail would carry the English block twice."""
+    catalog = auth_catalog()
+    keys = [key for key in catalog.texts if key.startswith("invitation.") or key == "footer"]
+    assert "invitation.text" in keys
+    for key in keys:
+        assert all(catalog.texts[key].get(locale.value) for locale in Locale), key
 
 
 @pytest.mark.parametrize("phone", ["5000 1111", "+372 1", "+372 5000 1111 ext 2", "+" + "5" * 32])
