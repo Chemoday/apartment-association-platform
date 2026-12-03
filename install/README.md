@@ -60,9 +60,15 @@ the invitation by e-mail.
 
 ## Afterwards
 
-- **The apartments and meters.** When the register found the building, the installer wrote
-  `/opt/aap/site/building-template.csv` with its apartments (numbers, areas, floors). It holds no
-  personal data.
+- **The apartments and meters: the chairman sets them up in the app.** After signing in on a
+  computer, the chairman's dashboard offers "Set up your building": apartments from the register,
+  by count or from the chairman's own spreadsheet, the entrances, parking spaces and garages, and
+  the meters, checked as they are typed and written at once (docs/API.md section 1, "Setting up
+  the building in the app"). Nothing to do on the server.
+
+  **For administrators, the same from the command line.** When the register found the building,
+  the installer wrote `/opt/aap/site/building-template.csv` with its apartments (numbers, areas,
+  floors). It holds no personal data.
   1. Copy it to the computer of whoever fills it in (usually the chairman), for example
      `scp root@<server>:/opt/aap/site/building-template.csv .`
   2. Open it in a spreadsheet. LibreOffice asks how to read it: tick only "Semicolon" (with

@@ -121,8 +121,9 @@ def test_edge_limits_request_bodies_and_raises_them_only_on_upload_routes() -> N
     caddyfile = (DEPLOY / "edge" / "Caddyfile").read_text()
     site = (INSTALL / "Caddyfile").read_text()
 
-    assert re.findall(r"max_size (\S+)", snippet) == ["4MB", "20MB", "1MB"]
+    assert re.findall(r"max_size (\S+)", snippet) == ["4MB", "20MB", "8MB", "1MB"]
     assert "path_regexp ^/api/v1/issues/[^/]+/photos$" in snippet
+    assert "path /api/v1/setup/*" in snippet
     # Every environment of both kinds of server goes through the same limits and timeouts.
     for edge in (caddyfile, site):
         assert "import /etc/caddy/environment.caddy" in edge

@@ -50,6 +50,7 @@ class FileProblem(StrEnum):
     COLUMN_LIKE_KNOWN = "COLUMN_LIKE_KNOWN"
     EXTRA_COLUMNS = "EXTRA_COLUMNS"
     CELL_COUNT = "CELL_COUNT"
+    CELL_TOO_LONG = "CELL_TOO_LONG"  # the wizard's limit of a row's cell (schemas.MAX_CELL_LENGTH)
     TOO_MANY_ROWS = "TOO_MANY_ROWS"
     UNREADABLE = "UNREADABLE"
 

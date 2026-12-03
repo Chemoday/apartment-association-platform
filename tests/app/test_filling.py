@@ -586,11 +586,11 @@ async def test_a_huge_file_is_never_read_whole(
 def test_main_keeps_its_logs_and_messages_off_the_template_output(capsys, monkeypatch) -> None:
     """The blocker of the first review: main() itself must route every log line to stderr."""
     from src.app.filling import __main__ as cli
-    from src.app.filling.service import FillingRefused
+    from src.app.filling.service import FillingRefused, SetupState, SetupStatus
 
     async def refuse(session):
         structlog.get_logger("src.modules.property.registry").info("registry_proposal_fetched")
-        raise FillingRefused("refused")
+        raise FillingRefused("refused", SetupStatus(SetupState.FILLED))
 
     class _Session:  # what transaction() touches when the work fails
         info: dict = {}

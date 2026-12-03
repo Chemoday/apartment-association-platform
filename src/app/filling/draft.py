@@ -8,10 +8,12 @@ from decimal import Decimal
 from src.app.filling.layout import NUMBER_MAX_LENGTH, UNITS, one_line, round_area
 from src.app.filling.template import TemplateRow
 from src.modules.meters.schemas import ResourceType
+from src.modules.property.schemas import ObjectKind
 from src.plugins.registry import ApartmentDraft
 
 DEFAULT_METERS = "COLD_WATER,HOT_WATER"
 MAX_APARTMENTS = 1000
+MAX_OBJECTS = 1000  # parking spaces or garages of one kind drafted by count
 MAX_METERS_PER_TYPE = 4
 
 _RANGE = re.compile(r"([0-9]{1,4})(?:-([0-9]{1,4}))?")
@@ -108,6 +110,14 @@ def from_count(count: int) -> list[DraftApartmentRow]:
     return [DraftApartmentRow(number=str(n), area_m2=None, floor=None) for n in range(1, count + 1)]
 
 
+def object_rows(kind: ObjectKind, count: int) -> list[TemplateRow]:
+    """Parking spaces or garages `1` to `count` of their kind, one row each without a meter (the
+    setup wizard asks for their number; docs/API.md section 1, `POST /setup/draft`)."""
+    if not 0 <= count <= MAX_OBJECTS:
+        raise DraftError(f"must be from 0 to {MAX_OBJECTS}")
+    return [TemplateRow({"apartment": str(n), "kind": kind.value}) for n in range(1, count + 1)]
+
+
 def _area(value: Decimal | None) -> str:
     return "" if value is None else str(round_area(value)).replace(".", ",")
 
@@ -117,9 +127,11 @@ def template_rows(
     entrances: list[int] | None,
     meters: list[tuple[ResourceType, int]],
     building_meters: bool,
+    objects: list[TemplateRow] | None = None,
 ) -> list[TemplateRow]:
-    """One row per meter: each apartment's meters in the order of `meters`, then one building
-    meter per type; `unit` holds the type's default, the other meter columns stay empty."""
+    """One row per meter: each apartment's meters in the order of `meters`, then `objects` (the
+    rows of other kinds), then one building meter per type; `unit` holds the type's default, the
+    other meter columns stay empty."""
     rows: list[TemplateRow] = []
     # Without ranges the entrances stay empty: the import refuses them until they are filled in.
     for apartment, entrance in zip(apartments, entrances or [None] * len(apartments), strict=True):
@@ -144,6 +156,7 @@ def template_rows(
                         }
                     )
                 )
+    rows.extend(objects or [])
     if building_meters:
         for resource, _ in meters:
             rows.append(TemplateRow({"resource": resource.value, "unit": UNITS[resource][0].value}))

@@ -75,6 +75,10 @@ def log_of(root: Path) -> str:
 
 TEMPLATE_FILE = "site/building-template.csv"
 COUNTED = "building-template --out - --apartments <N>"
+# Since E13 R7 the next steps send the chairman to the app; a written template is named as the
+# administrator's command-line path, and no command is printed.
+IN_THE_APP = "sets up the building in the app"
+FROM_THE_FILE = "holds the register's apartments"
 
 
 # --- Which building the template is drafted for ----------------------------------------------
@@ -108,7 +112,8 @@ def test_with_several_matches_and_no_code_no_template_is_drafted(tmp_path: Path)
     assert " building-template " not in calls(tmp_path)
     assert f"--address {ADDRESS} --country EE" in calls(tmp_path)  # kept as typed
     assert not (root / TEMPLATE_FILE).exists()
-    assert COUNTED in result.stdout
+    assert IN_THE_APP in result.stdout
+    assert FROM_THE_FILE not in result.stdout
 
 
 def _interactive(answers: list[str]) -> str:
@@ -133,7 +138,7 @@ def test_a_building_picked_on_the_terminal_gets_its_template(tmp_path: Path) -> 
     assert result.returncode == 0, result.stderr
     assert "--from-register 101036417" in calls(tmp_path)
     assert (root / TEMPLATE_FILE).exists()
-    assert "holds those of the register" in result.stdout
+    assert f"{root / TEMPLATE_FILE} {FROM_THE_FILE}" in result.stdout
     for private in (ADDRESS, NAME, "Proovi"):
         assert private not in log_of(root)
 
@@ -147,7 +152,7 @@ def test_none_of_the_matches_on_the_terminal_drafts_no_template(tmp_path: Path) 
     assert result.returncode == 0, result.stderr
     assert " building-template " not in calls(tmp_path)
     assert f"--address {ADDRESS} --country EE" in calls(tmp_path)
-    assert COUNTED in result.stdout
+    assert IN_THE_APP in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -166,7 +171,7 @@ def test_a_register_that_is_down_or_missing_drafts_no_template(
     assert said in result.stdout
     assert " building-template " not in calls(tmp_path)
     assert not (root / TEMPLATE_FILE).exists()
-    assert COUNTED in result.stdout
+    assert IN_THE_APP in result.stdout
     assert f"building lookup failed status={status}" in log_of(root)
 
 
@@ -246,8 +251,9 @@ def test_a_template_command_that_prints_nothing_leaves_no_file(tmp_path: Path) -
     assert not (root / TEMPLATE_FILE).exists()
     assert not (root / f"{TEMPLATE_FILE}.new").exists()
     assert "note: the building template was not written." in result.stdout
-    # The register found the building: the next steps name it instead of a counted template.
-    assert "building-template --out - --from-register 101036416 >" in result.stdout
+    # No file to name: the next steps only send the chairman to the app.
+    assert IN_THE_APP in result.stdout
+    assert FROM_THE_FILE not in result.stdout
 
 
 def test_a_leftover_of_an_interrupted_run_never_becomes_the_template(tmp_path: Path) -> None:
@@ -332,11 +338,9 @@ def test_left_out_parts_reach_the_screen_without_terminal_control_characters(
 
 
 @pytest.mark.parametrize("found", [True, False])
-def test_the_next_steps_move_the_template_through_stdin_and_stdout_of_the_container(
-    tmp_path: Path, found: bool
-) -> None:
-    """Paths inside the backend container are not the host's: the printed commands must pipe
-    the file (`--out -` with `>`, `--file -` with `docker exec -i` and `<`)."""
+def test_the_next_steps_send_the_chairman_to_the_app(tmp_path: Path, found: bool) -> None:
+    """E13 R7: the building is set up in the app; the next steps print no container command
+    and name the template file only when the register's apartments were written to it."""
     root = tmp_path / "aap"
     lookup = {} if found else {"STUB_FIND_JSON": '{"status": "found", "candidates": []}'}
 
@@ -345,13 +349,9 @@ def test_the_next_steps_move_the_template_through_stdin_and_stdout_of_the_contai
     assert result.returncode == 0, result.stderr
     template = root / TEMPLATE_FILE
     assert template.exists() is found
-    tool = "python -m src.app.filling"
-    assert (
-        f"docker exec -i aap-site-backend-1 {tool} import-building --file - --dry-run < {template}"
-    ) in result.stdout
-    drafted = f"docker exec aap-site-backend-1 {tool} {COUNTED} > {template}"
-    assert (drafted in result.stdout) is not found
-    assert "--out " + str(root) not in result.stdout
+    assert IN_THE_APP in result.stdout
+    assert "docker exec" not in result.stdout
+    assert (f"{template} {FROM_THE_FILE}" in result.stdout) is found
 
 
 def test_the_installer_never_runs_the_import_itself(tmp_path: Path) -> None:

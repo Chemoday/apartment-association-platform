@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from src.app.demo import router as demo_router
+from src.app.filling.router import router as setup_router
 from src.core.config import Settings, get_settings
 from src.core.database import async_session_factory, engine
 from src.core.domain_events import run_relay_loop
@@ -252,6 +253,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.notifications_scheduler = Scheduler(
             lambda: app.state.notifications_session_factory, subscriber, settings
         )
+    app.include_router(setup_router)
     app.include_router(demo_router)
     # After every API route: the client only gets paths that nothing else answered.
     mount_frontend(app, settings.FRONTEND_DIST_DIR)
