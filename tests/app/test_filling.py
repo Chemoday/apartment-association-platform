@@ -30,8 +30,14 @@ from src.app.filling.draft import (
     template_rows,
 )
 from src.app.filling.layout import COLUMNS as ALL_COLUMNS
-from src.app.filling.layout import RowInput, check_layout, unguard
-from src.app.filling.template import TemplateError, TemplateRow, read_template, write_template
+from src.app.filling.layout import ProblemCode, RowInput, check_layout, unguard
+from src.app.filling.template import (
+    FileProblem,
+    TemplateError,
+    TemplateRow,
+    read_template,
+    write_template,
+)
 from src.core.config import Settings, get_settings
 from src.core.instance import InstanceRecord
 from src.core.telemetry import configure_logging
@@ -863,3 +869,49 @@ def test_the_register_check_limits_its_lines() -> None:
     assert warnings[0].endswith("X9 and 2 more")
     assert len([w for w in warnings if "area" in w]) == 21  # 20 lines and one "and 10 more"
     assert warnings[-1] == "warning: and 10 more areas differ"
+
+
+def test_every_problem_carries_a_code_and_its_details() -> None:
+    """The setup wizard words problems by code (docs/API.md section 1); the text stays."""
+    _, problems = check_layout(
+        rows(
+            apartment("1", entrance="0"),
+            apartment("01"),
+            apartment("2", area="abc"),
+            apartment("3", resource="WATER"),
+            apartment("4", resource="ELECTRICITY", unit="m3"),
+        )
+    )
+    found = {(p.ref, p.column): (p.code, p.details) for p in problems}
+    assert found[(2, "entrance")] == (
+        ProblemCode.OUT_OF_RANGE,
+        {"minimum": "1", "maximum": "99"},
+    )
+    assert found[(4, "area_m2")] == (ProblemCode.NOT_A_NUMBER, {})
+    assert found[(5, "resource")][0] == ProblemCode.UNKNOWN_RESOURCE
+    assert "COLD_WATER" in found[(5, "resource")][1]["allowed"]
+    assert found[(6, "unit")] == (ProblemCode.UNIT_NOT_ALLOWED, {"allowed": ["kWh", "MWh"]})
+    assert str(problems[0]) == "row 2: entrance: must be from 1 to 99"  # the command's text
+
+
+def test_an_empty_layout_is_no_objects() -> None:
+    _, problems = check_layout([])
+    assert [(p.ref, p.code) for p in problems] == [(0, ProblemCode.NO_OBJECTS)]
+
+
+@pytest.mark.parametrize(
+    ("data", "reason", "row"),
+    [
+        (b"\xff\xfe", FileProblem.NOT_UTF8, None),
+        (b"", FileProblem.EMPTY, None),
+        (b"apartment;entrance\r\n", FileProblem.BAD_HEADER, 1),
+        (b"apartment;entrance;area_m2;resource\r\n1;1;40\r\n", FileProblem.CELL_COUNT, 2),
+    ],
+)
+def test_a_file_problem_carries_its_reason_and_row(
+    data: bytes, reason: FileProblem, row: int | None
+) -> None:
+    with pytest.raises(TemplateError) as raised:
+        read_template(data)
+    assert (raised.value.reason, raised.value.row) == (reason, row)
+    assert str(raised.value) == raised.value.message

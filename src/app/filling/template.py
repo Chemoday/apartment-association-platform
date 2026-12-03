@@ -12,6 +12,7 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import StrEnum
 
 from src.app.filling.layout import COLUMNS, REQUIRED_COLUMNS, RowInput
 from src.core.csv_safety import BOM, neutralize_formula
@@ -38,8 +39,30 @@ def shown(name: str) -> str:
     return text if len(text) <= MAX_NAME else text[: MAX_NAME - 1] + "..."
 
 
+class FileProblem(StrEnum):
+    """Why a file cannot be read as a template (docs/API.md section 1, `POST /setup/csv`)."""
+
+    TOO_LARGE = "TOO_LARGE"
+    NOT_UTF8 = "NOT_UTF8"
+    TAB_SEPARATOR = "TAB_SEPARATOR"
+    EMPTY = "EMPTY"
+    BAD_HEADER = "BAD_HEADER"
+    COLUMN_LIKE_KNOWN = "COLUMN_LIKE_KNOWN"
+    EXTRA_COLUMNS = "EXTRA_COLUMNS"
+    CELL_COUNT = "CELL_COUNT"
+    TOO_MANY_ROWS = "TOO_MANY_ROWS"
+    UNREADABLE = "UNREADABLE"
+
+
 class TemplateError(Exception):
-    """The file as a whole cannot be read; the message is shown as `error: <message>`."""
+    """The file as a whole cannot be read; the message is shown as `error: <message>`,
+    `reason` and `row` (the spreadsheet row, None for the file) serve a front end."""
+
+    def __init__(self, message: str, reason: FileProblem, row: int | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.reason = reason
+        self.row = row
 
 
 @dataclass(frozen=True)
@@ -76,22 +99,30 @@ def read_template_report(data: bytes) -> TemplateRead:
     Raises TemplateError for a file that cannot be read as a template at all; a row with the
     wrong number of cells is a TemplateError too, because its cells cannot be named."""
     if len(data) > MAX_FILE_BYTES:
-        raise TemplateError(f"the file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
+        raise TemplateError(
+            f"the file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB", FileProblem.TOO_LARGE
+        )
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        raise TemplateError('the file is not UTF-8: save it as "CSV UTF-8"') from None
+        raise TemplateError(
+            'the file is not UTF-8: save it as "CSV UTF-8"', FileProblem.NOT_UTF8
+        ) from None
     first_line = text.splitlines()[0] if text else ""
     if "\t" in first_line and ";" not in first_line and "," not in first_line:
-        raise TemplateError("row 1: the separator must be ; or , (this file uses tabs)")
+        raise TemplateError(
+            "row 1: the separator must be ; or , (this file uses tabs)",
+            FileProblem.TAB_SEPARATOR,
+            1,
+        )
     delimiter = ";" if ";" in first_line else ","
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     try:
         header = next(reader)
     except StopIteration:
-        raise TemplateError("the file is empty") from None
+        raise TemplateError("the file is empty", FileProblem.EMPTY) from None
     except csv.Error as error:
-        raise TemplateError(f"row 1: {error}") from None
+        raise TemplateError(f"row 1: {error}", FileProblem.UNREADABLE, 1) from None
     names = [cell.strip().lstrip(BOM) for cell in header]
     # A spreadsheet keeps a cleared column after the last one as an empty column on every line:
     # its empty header cells, and the same empty cells of each row, are not part of the file.
@@ -118,7 +149,9 @@ def read_template_report(data: bytes) -> TemplateRead:
             + ", ".join(REQUIRED_COLUMNS)
             + " and may have "
             + ", ".join(c for c in COLUMNS if c not in REQUIRED_COLUMNS)
-            + (f" ({'; '.join(details)})" if details else "")
+            + (f" ({'; '.join(details)})" if details else ""),
+            FileProblem.BAD_HEADER,
+            1,
         )
     ignored = [name for name, key in zip(names, keys, strict=True) if key not in COLUMNS]
     for name in ignored:
@@ -138,7 +171,9 @@ def read_template_report(data: bytes) -> TemplateRead:
         if like is not None:
             raise TemplateError(
                 f"row 1: the column '{shown(name)}' looks like {like}: name it {like}, or give "
-                f"it a name that does not begin with {like}"
+                f"it a name that does not begin with {like}",
+                FileProblem.COLUMN_LIKE_KNOWN,
+                1,
             )
     if ignored and delimiter == ",":
         listed = [
@@ -151,7 +186,9 @@ def read_template_report(data: bytes) -> TemplateRead:
             "comma could move a number into another column): delete "
             + ", ".join(listed)
             + more
-            + " or save the file with ';'"
+            + " or save the file with ';'",
+            FileProblem.EXTRA_COLUMNS,
+            1,
         )
     rows: list[RowInput] = []
     # Rows are counted like the spreadsheet does: one per record, so a line break inside a
@@ -169,12 +206,16 @@ def read_template_report(data: bytes) -> TemplateRead:
             if len(cells) != len(names):
                 raise TemplateError(
                     f"row {row_number}: {len(cells)} cells instead of {len(names)}"
-                    + (" (a decimal comma needs ';' as the separator)" if delimiter == "," else "")
+                    + (" (a decimal comma needs ';' as the separator)" if delimiter == "," else ""),
+                    FileProblem.CELL_COUNT,
+                    row_number,
                 )
             known = {key: cell for key, cell in zip(keys, cells, strict=True) if key in COLUMNS}
             rows.append(RowInput(ref=row_number, cells=known))
             if len(rows) > MAX_ROWS:
-                raise TemplateError(f"more than {MAX_ROWS} rows")
+                raise TemplateError(f"more than {MAX_ROWS} rows", FileProblem.TOO_MANY_ROWS)
     except csv.Error as error:
-        raise TemplateError(f"row {row_number + 1}: {error}") from None
+        raise TemplateError(
+            f"row {row_number + 1}: {error}", FileProblem.UNREADABLE, row_number + 1
+        ) from None
     return TemplateRead(rows=rows, ignored_columns=[name for name in ignored if name])
