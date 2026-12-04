@@ -26,6 +26,7 @@ from src.modules.meters.models import MeterDevice, ReadingPeriod
 from src.modules.meters.opener import PeriodOpener
 from src.modules.meters.policies import (
     PreviousPeriod,
+    first_visible_period,
     next_period_code,
     period_due_date,
     previous_period_code,
@@ -90,6 +91,20 @@ def test_period_codes_cross_the_year() -> None:
     assert previous_period_code("2027-01") == "2026-12"
     assert next_period_code("2026-10") == "2026-11"
     assert previous_period_code("2026-10") == "2026-09"
+
+
+@pytest.mark.parametrize(
+    ("since", "first"),
+    [
+        ("2026-12-31T21:30:00+00:00", "2026-11"),  # still 31 December in Tallinn (UTC+2)
+        ("2026-12-31T22:30:00+00:00", "2026-12"),  # already 1 January there
+        ("2027-01-15T12:00:00+00:00", "2026-12"),  # January: the previous year's December
+        ("2026-10-01T00:00:00+03:00", "2026-09"),
+    ],
+)
+def test_a_member_sees_from_the_local_month_before_their_start(since: str, first: str) -> None:
+    """Epic E16, decision 9."""
+    assert first_visible_period(datetime.fromisoformat(since), ZoneInfo("Europe/Tallinn")) == first
 
 
 def test_a_deadline_day_past_the_months_end_is_its_last_day() -> None:

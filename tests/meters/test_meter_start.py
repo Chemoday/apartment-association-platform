@@ -18,6 +18,7 @@ from src.modules.meters.models import MeterDevice, MeterReading, ReadingPeriod
 from src.modules.meters.schemas import PeriodStatus, PreviousOrigin
 from src.modules.property.models import User
 from tests.factories import (
+    LONG_AGO,
     create_apartment,
     create_membership,
     create_meter,
@@ -54,7 +55,7 @@ async def fresh(db_session: AsyncSession, world: MetersWorld) -> tuple[User, Met
     """Apartment 7 with a cold water meter imported without an initial value and its owner."""
     apartment = await create_apartment(db_session, world.building, "7", entrance=1, floor=3)
     owner = await create_user(db_session, world.building, "Kadri Mets")
-    await create_membership(db_session, owner, apartment)
+    await create_membership(db_session, owner, apartment, started_at=LONG_AGO)
     meter = await create_meter(
         db_session, world.building, apartment, initial_value=None, serial_number=None
     )

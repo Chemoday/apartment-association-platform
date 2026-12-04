@@ -237,6 +237,12 @@ def previous_period_code(period_code: str) -> str:
     return f"{year - 1:04d}-12" if month == 1 else f"{year:04d}-{month - 1:02d}"
 
 
+def first_visible_period(since: datetime, timezone: ZoneInfo) -> str:
+    """The first period a member sees (epic E16, decision 9): the month before the month their
+    membership started, in the installation's time zone (the handover reading)."""
+    return previous_period_code(period_code_of(since.astimezone(timezone).date()))
+
+
 @dataclass(frozen=True)
 class PreviousPeriod:
     """The state of the month before the current one, as the rule needs it."""

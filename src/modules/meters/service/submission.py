@@ -16,6 +16,7 @@ from src.modules.meters.policies import (
     SubmissionTarget,
     calculate_rolling_average_delta,
     reading_start,
+    rolling_average_delta,
     validate_reading_delta,
 )
 from src.modules.meters.schemas import (
@@ -26,7 +27,11 @@ from src.modules.meters.schemas import (
     ReadingSource,
     ReadingSubmitRequest,
 )
-from src.modules.meters.service.common import NO_HISTORY_AVERAGE, STAFF_VIEW_ROLES
+from src.modules.meters.service.common import (
+    NO_HISTORY_AVERAGE,
+    STAFF_VIEW_ROLES,
+    first_period_for,
+)
 from src.modules.meters.service.store import ReadingStore
 from src.modules.property.schemas import BILLING_ROLES, ApartmentMembershipDTO, CurrentUserDTO
 
@@ -151,6 +156,8 @@ class ReadingSubmissionService:
                 error_code="REASON_REQUIRED",
                 message="A board change to an existing reading needs a reason.",
             )
+        if check.status == ReadingCheckStatus.WARN_STEP_1:
+            average = await self._shown_average(user, membership, meter, period, average)
         self._raise_for_check(check, previous_value, request.value, average, meter)
 
         # 5. Upsert, audit row, event.
@@ -359,6 +366,18 @@ class ReadingSubmissionService:
             extra={"period_status": PeriodStatus(period.status).value},
         )
 
+    async def _shown_average(
+        self, user: CurrentUserDTO, membership, meter: MeterDevice, period: ReadingPeriod, average
+    ) -> Decimal | None:
+        """The check uses the meter's whole history; a member is shown only the average of the
+        periods they see (epic E16, decision 9), or none."""
+        if membership is None or meter.apartment_id is None:
+            return average
+        first = first_period_for(user, meter.apartment_id, self.store.timezone)
+        if first is None:
+            return average
+        return rolling_average_delta(await self.store.history_deltas(meter.id, period, first))
+
     @staticmethod
     def _raise_for_check(check, previous_value, submitted_value, average, meter) -> None:
         delta = check.consumption_delta
@@ -382,7 +401,7 @@ class ReadingSubmissionService:
                 extra={
                     "required_confirmation_level": check.required_confirmation_level,
                     "consumption_delta": str(delta),
-                    "average_delta": str(average),
+                    "average_delta": str(average) if average is not None else None,
                     "max_reasonable_delta": str(meter.max_monthly_delta),
                 },
             )

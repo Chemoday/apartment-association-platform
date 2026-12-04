@@ -22,7 +22,7 @@ from src.modules.meters.schemas import PeriodStatus, ResourceType
 from src.modules.property.models import Apartment, Building, User
 from src.modules.property.schemas import BuildingRole
 from tests.app.test_filling import importing, real_installation  # noqa: F401
-from tests.factories import create_building, create_membership, create_period, create_user
+from tests.factories import LONG_AGO, create_building, create_membership, create_period, create_user
 from tests.meters.test_monthly_periods import local
 
 D = Decimal
@@ -77,8 +77,8 @@ async def filled(db_session: AsyncSession, real_installation, tmp_path: Path) ->
         db_session, building, "Kadri Mets", email="kadri.mets@example.ee", phone="+372 5000 0001"
     )
     owner_2 = await create_user(db_session, building, "Jaan Tamm", email="jaan@example.ee")
-    await create_membership(db_session, owner_1, apartments["1"])
-    await create_membership(db_session, owner_2, apartments["2"])
+    await create_membership(db_session, owner_1, apartments["1"], started_at=LONG_AGO)
+    await create_membership(db_session, owner_2, apartments["2"], started_at=LONG_AGO)
     return Filled(
         building=building,
         chairman=await create_user(db_session, building, "Chair", role=BuildingRole.CHAIRMAN),
