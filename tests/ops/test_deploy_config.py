@@ -121,7 +121,7 @@ def test_edge_limits_request_bodies_and_raises_them_only_on_upload_routes() -> N
     caddyfile = (DEPLOY / "edge" / "Caddyfile").read_text()
     site = (INSTALL / "Caddyfile").read_text()
 
-    assert re.findall(r"max_size (\S+)", snippet) == ["4MB", "20MB", "8MB", "1MB"]
+    assert re.findall(r"max_size (\S+)", snippet) == ["4MB", "20MB", "8MB", "2MB", "1MB"]
     assert "path_regexp ^/api/v1/issues/[^/]+/photos$" in snippet
     assert "path /api/v1/setup/*" in snippet
     # Every environment of both kinds of server goes through the same limits and timeouts.
@@ -503,3 +503,25 @@ def test_bootstrap_refuses_a_docker_engine_without_start_interval(
     assert (result.stdout.strip() == "passed") is accepted, result.stderr
     if not accepted:
         assert "Docker Engine 25 or newer is needed" in result.stderr
+
+
+def test_only_an_association_site_sends_hsts_without_subdomains() -> None:
+    """The project's edge serves HTTPS on 8443 (443 belongs to another service): HSTS there would
+    send http://<host> straight to 443 for a year."""
+    hsts = r"^\s*header Strict-Transport-Security (.*)$"
+    site = (INSTALL / "Caddyfile").read_text()
+    assert re.findall(hsts, site, re.M) == ['"max-age=31536000"']
+    for edge in ("edge/environment.caddy", "edge/Caddyfile"):
+        assert not re.findall(hsts, (DEPLOY / edge).read_text(), re.M), edge
+
+
+def test_uvicorn_trusts_forwarded_headers_only_where_the_edge_alone_reaches_it() -> None:
+    entrypoint = (DEPLOY.parent / "entrypoint.sh").read_text()
+    assert '--forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-127.0.0.1}"' in entrypoint
+    backend = _compose("docker-compose.deploy.yml")["services"]["backend"]
+    assert backend["environment"]["FORWARDED_ALLOW_IPS"] == "*"
+    assert "ports" not in backend  # the reason "*" is safe here
+    local = yaml.safe_load((DEPLOY.parent / "docker-compose.yml").read_text())["services"][
+        "backend"
+    ]
+    assert "FORWARDED_ALLOW_IPS" not in (local.get("environment") or {})

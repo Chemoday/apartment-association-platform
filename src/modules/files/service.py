@@ -416,8 +416,11 @@ _IMMUTABLE = "private, max-age=31536000, immutable"
 
 def _file_headers(attachment_name: str | None) -> dict[str, str]:
     return {
+        # Also sent by the global headers (src/core/headers.py); kept so a file answer is safe on
+        # its own. The global middleware never replaces a header a route set, so the file's CSP
+        # carries frame-ancestors itself.
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Security-Policy": "default-src 'none'; sandbox; frame-ancestors 'self'",
         # A document's name and audience can change: never keep a copy (a shared device).
         "Cache-Control": _IMMUTABLE if attachment_name is None else "private, no-store",
         "Content-Disposition": _disposition(attachment_name),

@@ -269,9 +269,10 @@ def _no_control(value: str) -> str:
     return value
 
 
-# A bulk list is at most 1 MB of UTF-8 (422 BULK_LIST_TOO_LONG, checked by the service); this
-# bound only keeps an absurd body out of memory.
-BULK_TEXT_MAX_CHARS = 4 * 1024 * 1024
+# A bulk list is at most 1 MB of UTF-8 (422 BULK_LIST_TOO_LONG, checked by the service). The body
+# of the request is capped at 2 MB before it is read (src/core/body_limit.py and the edge), so
+# this bound only restates that cap for the schema.
+BULK_TEXT_MAX_CHARS = 2_000_000
 
 
 class BulkInvitationRequest(BaseModel):

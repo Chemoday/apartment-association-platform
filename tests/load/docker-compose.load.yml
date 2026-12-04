@@ -16,5 +16,8 @@ services:
       - -c
       - pg_stat_statements.track=top
   backend:
+    environment:
+      # The port is published here, so X-Forwarded-For is not trusted (unlike the deploy compose).
+      FORWARDED_ALLOW_IPS: 127.0.0.1
     ports:
       - "${LOAD_BIND:-127.0.0.1}:${LOAD_PORT:?set by tests/load/target.sh}:8000"

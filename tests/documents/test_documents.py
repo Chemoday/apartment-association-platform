@@ -12,6 +12,8 @@ from tests.issues.test_api import as_user
 API = "/api/v1/documents"
 PDF = b"%PDF-1.7\n" + b"0" * 2000 + b"\n%%EOF\n"
 
+FILE_CSP = "default-src 'none'; sandbox; frame-ancestors 'self'"
+
 
 async def upload(
     client: AsyncClient,
@@ -64,7 +66,7 @@ async def test_the_chairman_publishes_a_document_that_every_resident_downloads(
     assert file.content == PDF
     assert file.headers["content-type"] == "application/pdf"
     assert file.headers["x-content-type-options"] == "nosniff"
-    assert file.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert file.headers["content-security-policy"] == FILE_CSP
     disposition = file.headers["content-disposition"]
     assert disposition.startswith('attachment; filename="')
     assert unquote(disposition.split("filename*=UTF-8''")[1]) == "Üldkoosolek protokoll.pdf"
