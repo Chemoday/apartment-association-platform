@@ -722,7 +722,7 @@ class UndoResponse(BaseModel):
     account_close_due_at: datetime | None
 
 
-class LogEntryView(BaseModel):
+class MembershipLogEntryView(BaseModel):
     log_id: uuid.UUID
     created_at: datetime
     action: MembershipAction
@@ -739,5 +739,5 @@ class LogEntryView(BaseModel):
 
 
 class MembershipLogResponse(BaseModel):
-    entries: list[LogEntryView]
+    entries: list[MembershipLogEntryView]
     total: int

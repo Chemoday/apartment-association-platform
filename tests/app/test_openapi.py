@@ -29,6 +29,13 @@ def test_committed_contract_is_up_to_date(contract: dict) -> None:
     )
 
 
+def test_schema_names_are_unique_across_modules(contract: dict) -> None:
+    """Two modules with a DTO of the same name make FastAPI rename both to the module path
+    (`src__modules__...`), which renames a type the frontend already uses."""
+    clashing = [name for name in contract["components"]["schemas"] if "__" in name]
+    assert clashing == [], f"rename one of the clashing DTOs: {clashing}"
+
+
 def test_fastapi_default_error_shape_is_never_documented(contract: dict) -> None:
     assert "HTTPValidationError" not in json.dumps(contract)
 
