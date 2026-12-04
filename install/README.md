@@ -89,6 +89,12 @@ the invitation by e-mail.
   building-template --out - --apartments N > /opt/aap/site/building-template-new.csv`. The rules
   of every column are in docs/API.md section 1 ("Filling the building of a new installation"). A
   building is filled once; changing it later is a planned feature.
+- **If the chairman is gone** (died, left, or lost their mailbox) and nobody can manage the people
+  in the app: invite a new chairman, the person the general meeting chose, from the server:
+  `docker exec aap-site-backend-1 python -m src.modules.auth create-chairman --email <their
+  e-mail> --force --print-link`. The new chairman signs in and lowers or closes the old chairman's
+  account in the app. Without `--force` the command refuses while the building has an active
+  chairman.
 - **Run the installer again** at any time: it shows your previous answers as defaults (press Enter
   to keep them) and keeps every secret and all data. This is how you set or change the e-mail
   settings later. It never invites a chairman again unless you ask for it.

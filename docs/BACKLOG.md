@@ -351,8 +351,9 @@ of one per association.
 
 ## B-10. A change of the apartment's owner (sale, death)
 
-- **Status:** open, notes only; **must be thought through very carefully** in the planning session
-  before epic E3, together with the right to vote: who the owner is decides who votes.
+- **Status:** designed as epic E16 (docs/epics/E16_OWNER_CHANGE.md, 2026-12-04): access protection
+  (a log, four eyes, a pause before erasure). The legal record of ownership for votes stays with
+  E3 part B. Where the notes below differ from E16, E16 decides.
 - **Raised:** 2026-11-02, by the CTO review of E7/A4.
 
 ### Problem
