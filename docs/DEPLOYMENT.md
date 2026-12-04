@@ -185,7 +185,7 @@ Several instances and unrelated services share the host, so nothing may grow wit
 | Database | `deploy/docker-compose.deploy.yml` | 384 MB of memory, 200 processes; `max_wal_size=256MB`, `temp_file_limit=512MB` |
 | Edge proxy | `deploy/edge/docker-compose.yml` | 256 MB of memory, 200 processes |
 | Container logs | both compose files | 3 files of 10 MB per container |
-| Health checks | `deploy/docker-compose.deploy.yml`, `docker-compose.yml` | every 30 s once started, fast only while starting (`start_interval`: backend 2 s within a 60 s start period, database 1 s within 30 s), unhealthy after 3 failures; the backend check is `python -S -I /app/src/core/healthcheck.py`, a plain socket request to `/health/ready` without site packages or `urllib` (below) |
+| Health checks | `deploy/docker-compose.deploy.yml`, `docker-compose.yml` | deployed: every 2 min once started (epic E17 H4: Docker restarts nothing on `unhealthy`, and the uptime monitor watches from outside through `/health/detail`, below), fast only while starting (`start_interval`: backend 2 s, database 1 s, both within a 120 s start period); local `docker-compose.yml`: every 30 s (an engine older than 25 ignores `start_interval` there); unhealthy after 3 failures; the backend check is `python -S -I /app/src/core/healthcheck.py`, a plain socket request to `/health/ready` without site packages or `urllib` (below) |
 | Images and releases | `deploy/cleanup.sh`, run by `deploy.sh` after a healthy deploy | only the current and the previous release of each environment are kept; images of other services are never touched |
 | Disk | `aap-disk-check.timer` (hourly) | a warning in the journal (tag `aap-disk-check`) and a failed unit at 70% and 85% of `DISK_BUDGET_GB`, or below 20% free on the host; image sizes are summed per image, so the estimate errs on the high side |
 
@@ -209,7 +209,9 @@ Several instances and unrelated services share the host, so nothing may grow wit
 
   With the compiled modules a check costs 162 ms of CPU, of which 117 ms is `docker exec`
   itself (the old check would cost 319 ms in the same image). An idle installation now uses about
-  2 % of a core instead of about 18 %.
+  2 % of a core instead of about 18 %. Every 2 minutes instead of 30 seconds (E17 H4)
+  divides the cost of the checks by four once more: about 0.3 % of a core for both checks of an
+  installation, so 30 installations on one host spend about a tenth of a core on them.
 
   `start_interval` needs Docker Engine 25 or newer and Docker Compose 2.20.2 or newer. A recent
   Compose on an older engine fails on it; an older Compose rejects the key. So
@@ -228,6 +230,27 @@ Several instances and unrelated services share the host, so nothing may grow wit
   `REMOVE_IMAGES_OF` (a rollback to a commit before the rename needs them).
 - Where a disk warning goes beyond the journal is open (B-11). Check it with
   `systemctl --failed` or `journalctl -t aap-disk-check`.
+
+## Health of each part (`/health/detail`, epic E17)
+
+`/health/ready` says only that the database answers. `GET /health/detail` (docs/API.md section 16)
+says which part of an installation is broken: the database, its migrations, the installation
+marker, each background loop (its last successful pass), the outbox, and probes that really run
+on their own schedule in the loop `health-probe`: a write to the database every minute, a write
+to the files directory every minute and, with e-mail on, a login to the SMTP server every hour
+(no message). It answers `200` or `503` and needs a key, so it may face the internet.
+
+- **The key** `HEALTH_TOKEN` is a secret of each environment, generated once by `bootstrap.sh`
+  (project's VPS) and `install.sh` (an association's VPS) into `/opt/aap/<env>/.env`, at least
+  32 bytes; without it the route answers `404`. To read it on the host:
+  `sudo sed -n 's/^HEALTH_TOKEN=//p' /opt/aap/<env>/.env` (never paste it anywhere public).
+- **An uptime monitor** (for example Uptime Kuma, outside the host): a monitor of type HTTP(s)
+  on `https://<site>/health/detail`, with the header `Authorization: Bearer <key>`, accepted
+  status `200`, every 60 seconds or more. The answer is computed at most once per 30 seconds, so
+  polling costs nothing; a `503` means one of the parts failed, and the JSON says which.
+- **Without e-mail** (the project's VPS) there is no `email` probe; an installation whose mail
+  server refuses the login shows `email` `failing` with `SMTP_AUTH_FAILED` within an hour, long
+  before a resident misses a sign-in link.
 
 ## Uploaded files
 
@@ -395,13 +418,13 @@ seconds. Then add a line to `deploy/HOST_CHANGELOG.md`.
    public half to the host as `ci_deploy.pub`.
 4. As root, the commands of "Applying a change to a host" with
    `DEPLOY_PUBKEY_FILE=/root/ci_deploy.pub` in front of `bash bootstrap.sh`. This creates the
-   `deploy` user and the `/opt/aap` layout, generates the database password and the login
-   secrets (`JWT_SECRET_KEY`, `AUTH_HASH_SECRET`) per environment, creates the files directories
-   and the edge networks (`aap-edge-prod`, `aap-edge-dev` and the old shared `aap-edge`,
-   "Topology"), starts Caddy, installs the disk check and applies the host-wide settings the host
-   file asks for. Re-running it is safe: existing secrets, deploy state and
-   certificates are kept, missing secrets are added, and the CI key is kept unless a new one is
-   passed.
+   `deploy` user and the `/opt/aap` layout, generates the database password, the login secrets
+   (`JWT_SECRET_KEY`, `AUTH_HASH_SECRET`) and the health key (`HEALTH_TOKEN`) per environment,
+   creates the files directories and the edge networks (`aap-edge-prod`, `aap-edge-dev` and the
+   old shared `aap-edge`, "Topology"), starts Caddy, installs the disk check and applies the
+   host-wide settings the host file asks for. Re-running it is safe: existing secrets, deploy
+   state and certificates are kept, missing secrets are added, and the CI key is kept unless a
+   new one is passed.
 5. GitHub repository settings (below), with `DEPLOY_HOST` and `DEPLOY_KNOWN_HOSTS` of the new host.
 6. Deploy a commit to dev, then promote it to prod (Pipeline). Restoring the data of an old host
    needs the backups of docs/BACKLOG.md B-3, which do not exist yet.
@@ -501,7 +524,7 @@ migrations and `Z` for fixes only.
 | Path | Contents |
 | :--- | :--- |
 | `aap.conf` | `AAP_ROOT`, `REPO`, `IMAGE`, `DISK_BUDGET_GB`, `ENVIRONMENTS=site` |
-| `site/.env` (600) | Secrets: `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `AUTH_HASH_SECRET`, `NOTIFICATIONS_HASH_SECRET` (hex, generated once, never rotated by a re-run) and `SMTP_PASSWORD` in single quotes, which Docker Compose takes literally (so a password may not contain `'`, `\` or a line break) |
+| `site/.env` (600) | Secrets: `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `AUTH_HASH_SECRET`, `NOTIFICATIONS_HASH_SECRET`, `HEALTH_TOKEN` (hex, generated once, never rotated by a re-run) and `SMTP_PASSWORD` in single quotes, which Docker Compose takes literally (so a password may not contain `'`, `\` or a line break) |
 | `site/settings.env` (644) | The answers and the backend settings, no secrets (below) |
 | `site/files/` | Uploaded files, owned by uid 1000, mode 700 |
 | `site/building-template.csv` (644) | The building template the installer prefilled from the register (apartments and meters, no personal data); filled in by the chairman, imported by the administrator |
@@ -607,6 +630,9 @@ link is printed to the terminal once, like `create-chairman --print-link`.
   a change to a host"); they are never written by hand.
   - Never rotate `AUTH_HASH_SECRET` casually: it signs everyone out and voids all open links and
     invitations.
+- **Health key (epic E17):** `HEALTH_TOKEN` in `/opt/aap/<env>/.env`, generated the same way; it is
+  optional for the start-up (without it `/health/detail` answers `404`), but when set it must be at
+  least 32 bytes. Rotating it only means updating the uptime monitor.
 - Troubleshooting (as root on the VPS):
   `docker compose -p aap-dev logs -f backend`, `cat /opt/aap/dev/history`,
   `docker logs aap-edge-caddy-1`, `journalctl -t aap-disk-check`,
