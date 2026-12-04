@@ -8,7 +8,7 @@
 set -euo pipefail
 
 # shellcheck source=/dev/null
-source "${AAP_CONF:-/opt/aap/aap.conf}"  # AAP_ROOT, IMAGE
+source "${AAP_CONF:-/opt/aap/aap.conf}"  # AAP_ROOT, IMAGE; optional MIGRATION_TIMEOUT_SECONDS
 
 ENV_NAME=$1
 SHA=$2
@@ -36,11 +36,9 @@ set -a
 source "$SETTINGS_FILE"
 set +a
 
-compose() {
-    docker compose -p "aap-$ENV_NAME" \
-        -f "$RELEASE_DIR/docker-compose.deploy.yml" \
-        --env-file "$ENV_DIR/.env" "$@"
-}
+COMPOSE=(docker compose -p "aap-$ENV_NAME" -f "$RELEASE_DIR/docker-compose.deploy.yml"
+    --env-file "$ENV_DIR/.env")
+compose() { "${COMPOSE[@]}" "$@"; }
 
 pull_image() {
     if docker image inspect "$IMAGE_REF" > /dev/null 2>&1; then
@@ -85,6 +83,40 @@ if edge_networks=$(docker container inspect "$EDGE_PROXY" \
     && [[ " $edge_networks " != *" $EDGE_NETWORK "* ]]; then
     log "attaching the edge proxy to $EDGE_NETWORK"
     docker network connect "$EDGE_NETWORK" "$EDGE_PROXY"
+fi
+
+# The migration of the new image first, in a one-off container, while the running release keeps
+# serving (epic E17 H6; docs/DEPLOYMENT.md "Rollback"). It checks the installation marker before
+# any migration. When it fails, nothing else changes: no rollback is needed and none runs.
+log "migrating with $SHA (the running release keeps serving)"
+if ! compose up -d --wait --wait-timeout 180 db; then
+    log "the database did not start; deploy of $SHA stopped"
+    exit 1
+fi
+MIGRATION_CONTAINER="aap-$ENV_NAME-migrate"
+# Left by an interrupted deploy. One deploy per environment at a time: CI's concurrency group;
+# install/update.sh by hand is not run next to it (docs/DEPLOYMENT.md "Rollback").
+docker rm -f "$MIGRATION_CONTAINER" > /dev/null 2>&1 || true
+migrate_status=0
+timeout -k 30 "${MIGRATION_TIMEOUT_SECONDS:-900}" "${COMPOSE[@]}" run --rm --no-deps -T \
+    --name "$MIGRATION_CONTAINER" --entrypoint python backend -m src.core.startup migrate \
+    || migrate_status=$?
+if [[ $migrate_status -ne 0 ]]; then
+    case $migrate_status in
+        10) log "the installation marker refused this database or these settings; nothing started" ;;
+        11) log "a migration failed (a lock held too long, or an error); the database is unchanged" ;;
+        12) log "the database cannot be reached" ;;
+        124 | 137)
+            log "the migration took longer than ${MIGRATION_TIMEOUT_SECONDS:-900} s, or was killed; stopping it"
+            docker rm -f "$MIGRATION_CONTAINER" > /dev/null 2>&1 || true
+            # The server would finish the statement and keep its locks: end it there too.
+            compose exec -T db psql -qtU app -d app -c "SELECT pg_terminate_backend(pid) FROM \
+pg_stat_activity WHERE application_name = 'aap-migrate'" > /dev/null || true
+            ;;
+        *) log "the migration step failed (exit code $migrate_status)" ;;
+    esac
+    log "deploy of $SHA stopped; $ENV_NAME still runs ${previous:-nothing}"
+    exit 1
 fi
 
 log "starting $SHA (previous: ${previous:-none})"

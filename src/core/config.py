@@ -175,6 +175,9 @@ class Settings(BaseSettings):
     TRANSLATION_JANITOR_ENABLED: bool = True
     AI_JANITOR_ENABLED: bool = True
 
+    # How long a migration waits for a lock before it fails (epic E17 H6, alembic/env.py).
+    MIGRATION_LOCK_TIMEOUT_SECONDS: int = Field(default=10, ge=1, le=600)
+
     # Health of each part (epic E17 H4, docs/API.md section 16): the key of GET /health/detail
     # (empty = the route answers 404; at least 32 bytes when set) and the loop health-probe that
     # writes to the database and the files directory and logs in to the mail server.

@@ -45,7 +45,20 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_migrations_online() -> None:
-    connectable = create_async_engine(database_url)
+    # No migration waits longer than this for a lock held by the running app (epic E17 H6): it
+    # fails, and the whole run, one transaction, changes nothing. The start-up step passes its
+    # setting; a plain `alembic upgrade` uses the server's.
+    lock_timeout = context.config.get_main_option("lock_timeout") or (
+        f"{settings.MIGRATION_LOCK_TIMEOUT_SECONDS}s"
+    )
+    # application_name lets deploy.sh end a migration that outlived its time limit on the server
+    # too, so it stops holding its locks.
+    connectable = create_async_engine(
+        database_url,
+        connect_args={
+            "server_settings": {"lock_timeout": lock_timeout, "application_name": "aap-migrate"}
+        },
+    )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()

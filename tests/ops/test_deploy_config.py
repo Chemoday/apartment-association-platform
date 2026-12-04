@@ -220,10 +220,12 @@ def host(tmp_path: Path) -> dict:
         'if [[ "$1 $2" == "network connect" ]]; then\n'
         f'  sed -i "s/^$3\\( .*\\)\\?$/& $4/" {networks}\n'
         "fi\n"
+        'if [[ "$1" == compose && "$*" == *" run "* ]]; then exit "${RUN_EXIT:-0}"; fi\n'
         'if [[ "$1" == compose && "$*" == *" up "* ]]; then\n'
         f'  echo "settings $INSTANCE_ID $DEMO_MODE_ENABLED $SEED_DEMO_DATA $FILES_IN_DEMO'
         f' $ENABLED_PLUGINS" >> {calls}\n'
-        '  [[ -z "${FAIL_UP:-}" ]] || exit 1\n'
+        '  [[ -z "${FAIL_UP:-}" || "$*" != *--remove-orphans* ]] || exit 1\n'
+        '  [[ -z "${FAIL_DB_UP:-}" || "$*" != *" db" ]] || exit 1\n'
         "fi\n",
     )
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "AAP_CONF": str(conf)}
@@ -453,6 +455,79 @@ def test_a_deploy_without_an_edge_proxy_only_creates_the_network(host: dict) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _network_lines(host) == {"aap-edge-dev": []}
     assert "network connect" not in host["calls"].read_text()
+
+
+MIGRATE = (
+    "run --rm --no-deps -T --name aap-dev-migrate --entrypoint python backend"
+    " -m src.core.startup migrate"
+)
+
+
+def test_a_deploy_migrates_with_the_new_image_before_it_starts_the_release(host: dict) -> None:
+    """Epic E17 H6: the database first, then the migration in a one-off container, then up."""
+    (host["root"] / "dev" / ".env").write_text("")
+
+    result = _deploy(host, "f" * 40)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = host["calls"].read_text().splitlines()
+    database = next(
+        i for i, call in enumerate(calls) if call.endswith("up -d --wait --wait-timeout 180 db")
+    )
+    migrate = next(i for i, call in enumerate(calls) if call.endswith(MIGRATE))
+    release = next(i for i, call in enumerate(calls) if "--remove-orphans" in call)
+    assert database < migrate < release
+
+
+@pytest.mark.parametrize(
+    ("code", "says"),
+    [
+        ("10", "the installation marker refused"),
+        ("11", "a migration failed"),
+        ("12", "the database cannot be reached"),
+        ("124", "took longer than 900 s"),
+        ("137", "took longer than 900 s"),
+        ("3", "exit code 3"),
+    ],
+)
+def test_a_failed_migration_stops_the_deploy_and_leaves_the_running_release(
+    host: dict, code: str, says: str
+) -> None:
+    (host["root"] / "dev" / ".env").write_text("")
+
+    result = _deploy(host, "f" * 40, RUN_EXIT=code)
+
+    assert result.returncode == 1
+    assert says in result.stdout
+    assert f"dev still runs {SHA_DEV}" in result.stdout
+    assert "rolling back" not in result.stdout  # nothing new started, nothing to roll back
+    calls = host["calls"].read_text()
+    assert "--remove-orphans" not in calls
+    assert (host["root"] / "dev" / "current_sha").read_text().strip() == SHA_DEV
+    assert _removed_images(host) == set()
+
+
+def test_a_migration_past_its_time_limit_is_ended_in_its_container_and_on_the_server(
+    host: dict,
+) -> None:
+    (host["root"] / "dev" / ".env").write_text("")
+
+    result = _deploy(host, "f" * 40, RUN_EXIT="124")
+
+    assert result.returncode == 1
+    calls = host["calls"].read_text().splitlines()
+    assert calls.count("rm -f aap-dev-migrate") == 2  # before the run, and after the timeout
+    assert any("pg_terminate_backend" in call and "aap-migrate" in call for call in calls)
+
+
+def test_a_database_that_does_not_start_stops_the_deploy(host: dict) -> None:
+    (host["root"] / "dev" / ".env").write_text("")
+
+    result = _deploy(host, "f" * 40, FAIL_DB_UP="1")
+
+    assert result.returncode == 1
+    assert "the database did not start" in result.stdout
+    assert "src.core.startup migrate" not in host["calls"].read_text()
 
 
 def test_a_failed_deploy_never_cleans_up(host: dict) -> None:

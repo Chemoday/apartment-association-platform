@@ -103,6 +103,8 @@ services:
       NOTIFICATIONS_HASH_SECRET: ${NOTIFICATIONS_HASH_SECRET:-}
       # The key of GET /health/detail (epic E17 H4), from /opt/aap/<env>/.env; empty = 404.
       HEALTH_TOKEN: ${HEALTH_TOKEN:-}
+      # How long a migration waits for a lock before it fails (epic E17 H6).
+      MIGRATION_LOCK_TIMEOUT_SECONDS: ${MIGRATION_LOCK_TIMEOUT_SECONDS:-10}
       # The AI provider (epic E15, docs/DEPLOYMENT.md "AI providers"): off until ENABLED_PLUGINS
       # names one; the keys come from /opt/aap/<env>/.env.
       AI_GOOGLE_API_KEY: ${AI_GOOGLE_API_KEY:-}
