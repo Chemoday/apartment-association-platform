@@ -522,8 +522,17 @@ def test_health_checks_are_rare_once_started_and_fast_while_starting(compose_fil
 
     assert backend["test"] == ["CMD", "python", "-S", "-I", "/app/src/core/healthcheck.py"]
     assert db["test"] == ["CMD", "pg_isready", "-U", "app", "-d", "app"]  # no shell in between
-    for check, start_interval, start_period in ((backend, "2s", "60s"), (db, "1s", "30s")):
-        assert check["interval"] == "30s"
+    # Deployed: every 2 minutes (epic E17 H4: Docker restarts nothing on unhealthy, the uptime
+    # monitor reads /health/detail); locally 30 s, because an engine older than 25 ignores
+    # start_interval and would wait a whole interval for the first check.
+    deployed = compose_file.startswith("deploy/")
+    interval = "2m" if deployed else "30s"
+    backend_start, db_start = ("120s", "120s") if deployed else ("60s", "30s")
+    for check, start_interval, start_period in (
+        (backend, "2s", backend_start),
+        (db, "1s", db_start),
+    ):
+        assert check["interval"] == interval
         assert check["start_interval"] == start_interval
         assert check["start_period"] == start_period
         assert check["retries"] == 3
@@ -541,15 +550,19 @@ def _seconds(value: str) -> int:
     return int(value[:-1])
 
 
-def test_a_release_that_never_gets_ready_is_unhealthy_before_the_deploy_gives_up() -> None:
-    """deploy.sh rolls back an unhealthy backend; the checks must decide within --wait-timeout."""
+def test_a_backend_ready_within_its_start_period_is_seen_healthy_before_the_wait_ends() -> None:
+    """deploy.sh rolls back when `up --wait` times out. A release that never gets ready times out
+    (whatever its checks say); one that is ready within the start period is checked every
+    start_interval there, so it is seen healthy before the wait ends (epic E17 H4)."""
     backend = _compose("docker-compose.deploy.yml")["services"]["backend"]["healthcheck"]
     wait = int(re.search(r"--wait-timeout (\d+)", (DEPLOY / "deploy.sh").read_text()).group(1))
 
-    # The last check of the start period may already count; at worst each check hits its timeout.
-    each = _seconds(backend["interval"]) + _seconds(backend["timeout"])
-    unhealthy_after = _seconds(backend["start_period"]) + backend["retries"] * each
-    assert unhealthy_after < wait
+    seen_by = (
+        _seconds(backend["start_period"])
+        + _seconds(backend["start_interval"])
+        + _seconds(backend["timeout"])
+    )
+    assert seen_by < wait
 
 
 @pytest.mark.parametrize(

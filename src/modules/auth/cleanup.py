@@ -17,6 +17,7 @@ from src.core.config import Settings
 from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
+from src.core.heartbeat import register_loop
 from src.modules.auth.access_mails import delete_old_access_mails
 from src.modules.auth.accounts import AccountService
 from src.modules.auth.invitations import delete_old_invitations
@@ -97,12 +98,14 @@ async def run_cleanup_loop(
     settings_provider: Callable[[], Settings],
 ) -> None:
     """Run until cancelled: one tick and the due erasures, then wait an hour."""
+    beat = register_loop("auth-cleanup", CLEANUP_INTERVAL)
     while True:
         try:
             await cleanup_tick(session_factory_provider())
             await erase_due_accounts(
                 session_factory_provider(), bus_provider(), settings_provider()
             )
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("auth_cleanup_failed")
         await _sleep(CLEANUP_INTERVAL.total_seconds())

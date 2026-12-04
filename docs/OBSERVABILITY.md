@@ -139,4 +139,7 @@ answers `429` as usual.
 - `LoggingHandler` of `opentelemetry-sdk` is deprecated in favour of
   `opentelemetry-instrumentation-logging`; switch when that package is added.
 - The stack keeps its data in the container (lost on `docker compose down`), which is fine for
-  local diagnosis. Production monitoring for the VPS is not part of the MVP.
+  local diagnosis. On a VPS an uptime monitor outside the host reads `GET /health/detail` with
+  its key (epic E17: docs/API.md section 16, docs/DEPLOYMENT.md "Health of each part"): the
+  database, migrations, marker, each background loop, the outbox and probes that really write to
+  the database, the files directory and log in to the mail server.

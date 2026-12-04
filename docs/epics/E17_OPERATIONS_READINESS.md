@@ -1,6 +1,7 @@
 # E17. Operations readiness
 
-- **Phase:** 2. **Status:** designed (2026-12-04); PR 1 (H1, H2) in progress. **Epic issue:**
+- **Phase:** 2. **Status:** designed (2026-12-04); PR 1 (H1, H2) done (#254); PR 2 (H3, H4) in
+  progress. **Epic issue:**
   [#253](https://github.com/Chemoday/apartment-association-platform/issues/253); tasks H1-H9 are
   issues #244-#252. Comes from a review of how installations are run, by the association's own
   admin and by an operator who runs many of them.
@@ -49,8 +50,8 @@ association's own admin, a stable and safe interface.
 3. Every third-party image a host pulls at run time (the database, the edge proxy) is pinned by
    digest, and each image has one pin in the repository (scripts read it from the compose file).
    The base images of the app's own image, CI and the local compose file keep their tags.
-4. `/health/detail` answers nothing without the key and never runs more than one database query
-   per cache period (H4).
+4. `/health/detail` answers `404` without the key, never runs a probe, and computes its answer
+   at most once per 30 seconds (H4).
 5. A refused installation marker stops the start-up with its own exit code and is not retried by
    the deploy (H6).
 
@@ -60,8 +61,8 @@ association's own admin, a stable and safe interface.
 | --- | --- | --- |
 | H1 ([#244](https://github.com/Chemoday/apartment-association-platform/issues/244)) | One edge network per installation (`aap-edge-<env>`); the database network internal (`private`) | PR 1 |
 | H2 ([#245](https://github.com/Chemoday/apartment-association-platform/issues/245)) | Fewer rights for containers; third-party images pinned by digest | PR 1 |
-| H3 | Every background loop records its last successful pass | PR 2 |
-| H4 | `GET /health/detail` behind `HEALTH_TOKEN`: database, migrations, marker, each loop, the outbox | PR 2 |
+| H3 ([#246](https://github.com/Chemoday/apartment-association-platform/issues/246)) | Every background loop records its last successful pass | PR 2 |
+| H4 ([#247](https://github.com/Chemoday/apartment-association-platform/issues/247)) | `GET /health/detail` behind `HEALTH_TOKEN`: database, migrations, marker, each loop, probes that really run, the outbox; Docker checks every 2 minutes | PR 2 |
 | H5 | The installation marker is checked before the migrations (design: docs/BACKLOG.md B-3) | PR 3 |
 | H6 | A lock timeout for migrations, distinct exit codes of the start-up, the migration as its own deploy step | PR 3 |
 | R6 | Backups (epic E13, R6; design B-3) | PR 4 |
@@ -113,19 +114,72 @@ association's own admin, a stable and safe interface.
   `bootstrap.sh` and `install.sh` read the Caddy image from `deploy/edge/docker-compose.yml`.
   How to move a pin: docs/DEPLOYMENT.md "Resource limits and disk hygiene".
 
-### H3-H9
+### H3. Every background loop records its last successful pass
 
-Designed in detail in the contract commit of their pull requests (docs/API.md,
-docs/DEPLOYMENT.md, docs/OBSERVABILITY.md). The outline:
+- `src/core/heartbeat.py` holds one registry per app process. Each loop registers itself when it
+  starts, with its own interval constant (`register("files-janitor", JANITOR_INTERVAL)`), and
+  marks every pass that ended without an exception (`beat()`). A pass that did nothing because
+  another process holds the loop's lock also counts: the loop is alive.
+- A loop is **stale** when its last successful pass, or its start if it never had one, is older
+  than three intervals and at least five minutes. Loops that are switched off by their setting
+  never register and are not reported.
+- The loops (the names of their asyncio tasks): `domain-event-relay`,
+  `notifications-dispatcher`, `notifications-scheduler`, `maintenance-publisher`,
+  `meters-period-opener`, `files-janitor`, `auth-cleanup`, `auth-invitation-queue`,
+  `registry-watch`, `chat-purge`, `ai-janitor`, `translation-janitor`, and the new
+  `health-probe` (H4).
 
-- **H3, H4.** A registry of loop heartbeats in the app process; each loop declares its interval
-  and marks every successful pass (a pass skipped because another process holds the loop's lock
-  also counts). `GET /health/detail` with `Authorization: Bearer <HEALTH_TOKEN>` (unset: 404)
-  returns technical fields only: version and commit, migration head of the database and of the
-  image, the marker, the database, each loop (age of the last pass, its interval, `ok` or
-  `stale`), the outbox (pending events, age of the oldest). Answer `200` when everything is fine,
-  `503` otherwise, so an uptime monitor needs no JSON; values are cached for 30 seconds; the
-  route has a per-IP limit. `/health/ready` stays as it is for Docker and `--wait`.
+### H4. `GET /health/detail` behind `HEALTH_TOKEN`, with probes that really run
+
+The owner's rule (2026-12-04): health is checked by operations that really run, but an outside
+request never makes the server do work. So the checks are of two kinds:
+
+- **Passive:** the heartbeats of H3. A pass of a loop is real work (sending e-mails, publishing
+  events); running that work on request would prove nothing about the loop and would have side
+  effects (extra e-mails).
+- **Probes** that the new loop `health-probe` runs on its own schedule (every minute it runs the
+  probes that are due) and records (status, time, duration, a machine code on failure):
+
+  | Probe | What it does | What it catches | Every |
+  | --- | --- | --- | --- |
+  | `database_write` | writes (inserts or updates) the one row of `core_health_probe` and commits (5 s timeout) | a read-only database, a full disk, long locks: `SELECT 1` sees none of them | 1 min |
+  | `files_write` | writes, syncs and deletes a small file in `FILES_DIR/tmp`, the same check as at startup (5 s timeout; brought by the files module) | a full disk, wrong ownership of the files directory | 1 min |
+  | `email` | connects to the SMTP server, starts TLS as `SMTP_TLS` says, logs in when credentials are set, quits; no message (30 s timeout) | a revoked password, a blocked IP, a dead mail server | 1 h |
+
+  `email` is registered by the plugin `common.email_smtp`, so an installation without e-mail
+  has no such probe; the core runs whatever probes the modules and plugins hand it. A probe still
+  running past its timeout (a hung disk or server) shows `TIMEOUT` and is not started again until
+  that run ends, so runs never pile up.
+
+`GET /health/detail`:
+
+- **Key:** `Authorization: Bearer <HEALTH_TOKEN>`. Without the setting, with no header or with a
+  wrong key the route answers `404`, as if it did not exist; the key is compared in constant
+  time and must be at least 32 bytes (the start-up refuses a shorter one). `bootstrap.sh` and
+  `install.sh` generate it once, like the other secrets.
+- **Answer:** `200` when everything is fine, `503` otherwise, with the same JSON body
+  (docs/API.md section 16): the database (`SELECT 1` and its latency), the migrations (the
+  database's revision and the image's head), the installation marker, each loop, each probe,
+  the outbox (pending events, age of the oldest). Technical fields only: no names, no addresses,
+  no counts of people, no exception texts.
+- **Cost:** the answer is computed at most once per 30 seconds (four short queries, cut off after
+  5 seconds when the database does not answer) and served from memory in between, so an uptime monitor may poll every minute; probes are never run by a
+  request.
+- `/health/ready` stays as it is (no key, the database only) for Docker and `deploy.sh --wait`.
+
+**Docker health checks, now rarer** (owner, 2026-12-04): every 2 minutes instead of 30 seconds
+for the backend and the database, since Docker restarts nothing on `unhealthy` and the uptime
+monitor watches from outside. The start periods grow to 120 seconds (the backend from 60, the
+database from 30, enough for a crash recovery), so a slow
+start is still checked every 2 seconds and is seen healthy well within `deploy.sh`'s 180-second
+`--wait`. A release that is not ready within those 120 seconds is next checked only after
+another 2 minutes, past the wait, so its deploy fails and rolls back; until H6 moves the
+migration out of the start-up, a migration longer than about 100 seconds would hit this.
+
+### H5-H9
+
+Designed in detail in the contract commit of their pull requests. The outline:
+
 - **H5, H6.** When `core_instance` exists, the marker is checked before any migration; an empty
   database is migrated first and claimed afterwards. Migrations set a lock timeout
   (`MIGRATION_LOCK_TIMEOUT`, default 10 s). `entrypoint.sh` exits 10 when the marker is refused,

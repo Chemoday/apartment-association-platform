@@ -31,6 +31,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.core.database import Base
 from src.core.event_bus import DomainEvent, EventBus
 from src.core.events_registry import EventRegistry, UnknownEventTypeError, get_event_registry
+from src.core.heartbeat import register_loop
 
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -336,6 +337,7 @@ async def run_relay_loop(
     session_factory: SessionFactory, bus: EventBus, *, retention_days: int
 ) -> None:
     """Run until cancelled: a relay pass at startup, then every few seconds; hourly retention."""
+    beat = register_loop("domain-event-relay", RELAY_INTERVAL_SECONDS)
     loop = asyncio.get_running_loop()
     next_purge = loop.time()
     while True:
@@ -345,6 +347,7 @@ async def run_relay_loop(
             if loop.time() >= next_purge:
                 await purge_published_events(session_factory, retention_days)
                 next_purge = loop.time() + PURGE_INTERVAL_SECONDS
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops the loop
             logger.exception("domain_event_relay_pass_failed")
         await asyncio.sleep(RELAY_INTERVAL_SECONDS)

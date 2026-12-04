@@ -3870,3 +3870,57 @@ text to translate. Every endpoint needs a signed-in user of the building.
 | 422 | `VALIDATION_ERROR`, `NOTHING_TO_TRANSLATE`, `TEXT_TOO_LONG` |
 | 429 | `RATE_LIMITED` |
 | 503 | `AI_UNAVAILABLE` |
+
+## 16. Health of an installation (`src/core`), epic E17
+
+For operators and uptime monitors, not for the client app. Outside `/api/v1` and without a
+session. Design: docs/epics/E17_OPERATIONS_READINESS.md, H3 and H4.
+
+### `GET /health` and `GET /health/ready`
+- `/health`: the process answers. `200 {"status": "ok"}`.
+- `/health/ready`: the database answers `SELECT 1`. `200 {"status": "ok", "database": "ok"}`,
+  or `503 DATABASE_UNAVAILABLE`. Docker's health check and `deploy.sh --wait` use it; no key.
+
+### `GET /health/detail`
+- **Header:** `Authorization: Bearer <HEALTH_TOKEN>`. Without the setting `HEALTH_TOKEN`, without
+  the header or with a wrong key: `404 NOT_FOUND` (the error format of section 0), the same answer
+  in all three cases, so a caller without the key learns nothing about the installation.
+- **Status:** `200` when `status` is `ok`, `503` when it is `failing`; the body is the same.
+- **Cost:** computed at most once per 30 seconds; `checked_at` says when. Never runs a probe.
+
+```json
+{
+  "status": "ok",
+  "checked_at": "2026-12-05T09:00:00Z",
+  "database": {"status": "ok", "latency_ms": 2},
+  "migrations": {"status": "ok", "database": "043", "image": "043"},
+  "marker": {"status": "ok"},
+  "loops": [
+    {"name": "domain-event-relay", "status": "ok", "interval_seconds": 5,
+     "last_success_age_seconds": 3}
+  ],
+  "probes": [
+    {"name": "database_write", "status": "ok", "interval_seconds": 60, "age_seconds": 41,
+     "duration_ms": 4, "error_code": null}
+  ],
+  "outbox": {"status": "ok", "pending": 0, "oldest_age_seconds": 0}
+}
+```
+
+| Part | `status` | Counts as failing |
+| :--- | :--- | :--- |
+| `database` | `ok`, `failing` | `failing`: the database part (four short queries) failed or did not finish within 5 s; the answer then comes at once, so a monitor timeout of 10 s is enough |
+| `migrations` | `ok` (same revision), `ahead` (the database is newer: a rollback, docs/DEPLOYMENT.md "Rollback"), `behind` (the image is newer: the migration did not run), `unknown` | `behind`, `unknown` |
+| `marker` | `ok`, `mismatch` (`core_instance` names another installation), `missing`, `unknown` (the database did not answer) | everything but `ok` |
+| each loop | `ok`, `stale` (no successful pass for three intervals and at least 5 minutes) | `stale` |
+| each probe | `ok`, `failing`, `pending` (not run yet; for good when the setting `HEALTH_PROBES_ENABLED` is `false`) | `failing` |
+| `outbox` | `ok`, `late` (the oldest unpublished event is older than 10 minutes), `unknown` (the database did not answer; `pending` and `oldest_age_seconds` absent) | `late`, `unknown` |
+
+- `loops` lists the loops that run (a loop switched off by its setting is absent), with
+  `last_success_age_seconds` `null` before the first successful pass; `probes` lists the probes
+  of this installation (`database_write`, `files_write`, and `email` when the plugin
+  `common.email_smtp` is on).
+- A failing probe carries a machine code in `error_code`: `TIMEOUT`, `DATABASE_READ_ONLY`,
+  `DATABASE_ERROR`, `FILES_NOT_WRITABLE`, `SMTP_AUTH_FAILED`, `SMTP_UNAVAILABLE`,
+  `SMTP_NOT_SUPPORTED`. Never an exception text, an address or a host name.
+- Technical fields only: no names, e-mail addresses, counts of people or texts.

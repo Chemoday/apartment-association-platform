@@ -13,6 +13,7 @@ import structlog
 from sqlalchemy import delete, not_, or_, text
 
 from src.core.domain_events import SessionFactory
+from src.core.heartbeat import register_loop
 from src.modules.building_settings.service import BuildingSettings
 from src.modules.chat.models import ChatMessage
 from src.modules.chat.policies import HISTORY
@@ -52,9 +53,11 @@ async def purge_tick(session_factory: SessionFactory, now: datetime | None = Non
 
 async def run_purge_loop(session_factory_provider: Callable[[], SessionFactory]) -> None:
     """Run until cancelled: one tick, then wait a minute."""
+    beat = register_loop("chat-purge", PURGE_INTERVAL)
     while True:
         try:
             await purge_tick(session_factory_provider())
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("chat_purge_failed")
         await _sleep(PURGE_INTERVAL.total_seconds())

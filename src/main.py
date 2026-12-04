@@ -18,7 +18,9 @@ from src.core.event_bus import InMemoryEventBus
 from src.core.exceptions import register_exception_handlers
 from src.core.frontend import mount_frontend
 from src.core.headers import SecurityHeadersMiddleware
+from src.core.health import DetailCache
 from src.core.health import router as health_router
+from src.core.probes import ProbeRunner, database_write_probe, run_probe_loop
 from src.core.telemetry import configure_logging, setup_telemetry, shutdown_tracing
 from src.modules.ai.janitor import run_janitor_loop as run_ai_janitor_loop
 from src.modules.auth.background import BackgroundWork
@@ -42,6 +44,9 @@ from src.modules.files.service import (
     file_limits,
     run_janitor_loop,
     validate_files_settings,
+)
+from src.modules.files.service import (
+    write_probe as files_write_probe,
 )
 from src.modules.governance.router import router as governance_router
 from src.modules.issues.router import router as issues_router
@@ -157,6 +162,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 name="translation-janitor",
             )
         )
+    if settings.HEALTH_PROBES_ENABLED:
+        loops.append(
+            asyncio.create_task(run_probe_loop(app.state.probe_runner), name="health-probe")
+        )
     await app.state.auth_passwords.warm_up()  # the dummy hash for unknown e-mails
     yield
     await app.state.auth_background.drain(
@@ -229,6 +238,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.upload_gate = UploadGate()
     app.state.file_reservations = Reservations()
     app.state.files_session_factory = async_session_factory  # the janitor; tests swap it
+    # Health of each part (epic E17 H4): the probes of the core and of the plugins, run by the
+    # loop health-probe, and the answer of /health/detail, computed at most every 30 seconds.
+    app.state.health_session_factory = async_session_factory  # /health/detail; tests swap it
+    app.state.probe_runner = ProbeRunner(
+        [
+            database_write_probe(lambda: app.state.health_session_factory),
+            files_write_probe(lambda: app.state.file_disk),
+            *plugins.probes(),
+        ]
+    )
+    app.state.health_detail = DetailCache()
     app.state.auth_background = BackgroundWork()
     app.state.invitation_queue = InvitationQueue(  # one drain at a time (docs/ARCHITECTURE.md 4.9)
         lambda: app.state.auth_session_factory,

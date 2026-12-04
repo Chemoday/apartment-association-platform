@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
 from src.core.domain_events import SessionFactory
+from src.core.heartbeat import register_loop
 from src.modules.notifications import routes  # noqa: F401  (registers the checks)
 from src.modules.notifications.messages import compose, default_catalog, email_text
 from src.modules.notifications.models import ChannelBinding, Delivery
@@ -502,10 +503,12 @@ def _outcome(result: DeliveryResult) -> Outcome:
 
 async def run_dispatcher_loop(dispatcher: Dispatcher) -> None:
     """Run until cancelled; a full batch is followed at once by the next one."""
+    beat = register_loop("notifications-dispatcher", DISPATCH_INTERVAL_SECONDS)
     while True:
         handled = 0
         try:
             handled = await dispatcher.tick()
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops the loop
             logger.exception("notification_dispatch_failed")
         if handled < DISPATCH_BATCH_SIZE:

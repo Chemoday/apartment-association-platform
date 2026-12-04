@@ -428,7 +428,7 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
 
 ---
 
-## 6. Core infrastructure (`src/core`): durable domain events and the installation marker
+## 6. Core infrastructure (`src/core`): durable domain events, the installation marker and the write probe
 
 *`src/core/` holds no domain models, but it owns these infrastructure tables: the persistent part of the event outbox (docs/BACKEND_CONVENTIONS.md 2.B) and the installation marker (epic E13, task R1). Their models live in `src/core/` and are listed in `src/app/models_registry.py`.*
 
@@ -464,6 +464,13 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
 
 - The files directory carries the same id in the file `FILES_DIR/INSTANCE` (docs/DEPLOYMENT.md "Demo mode and the installation marker").
 - A database that existed before migration 030 gets its marker on its first start after it, with the settings of that start (dev and prod: demo).
+
+### Table: `core_health_probe` (epic E17, task H4; migration 043)
+*(The write probe of `/health/detail` (docs/API.md section 16): the loop `health-probe` writes (inserts or updates) its one row every minute and commits, which proves the database accepts writes. Holds no personal data.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `SMALLINT` | `PK, CHECK (id = 1)` | Always 1; the migration inserts the row, and the probe puts it back if it is missing |
+| `checked_at` | `TIMESTAMPTZ` | `NOT NULL` | The time of the last successful write probe |
 
 ---
 
