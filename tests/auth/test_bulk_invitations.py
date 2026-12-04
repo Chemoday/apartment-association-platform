@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
+from src.modules.auth import mail as mail_module
 from src.modules.auth import queue as queue_module
 from src.modules.auth.bulk import BulkListTooLong, parse_bulk_list
 from src.modules.auth.invitations import InvitationQueueService, QueuedMail
@@ -684,8 +685,8 @@ async def test_a_send_that_hangs_is_cut_off_and_tried_again(
         await asyncio.sleep(3600)
         return True
 
-    monkeypatch.setattr(queue_module, "send_auth_email", hang)
-    monkeypatch.setattr(queue_module, "INVITATION_SEND_TIMEOUT", timedelta(milliseconds=50))
+    monkeypatch.setattr(mail_module, "send_auth_email", hang)
+    monkeypatch.setattr(mail_module, "INVITATION_SEND_TIMEOUT", timedelta(milliseconds=50))
     await drain(client)
     row = await row_of(db_session, created.json()["invitation_id"])
     assert row.send_attempts == 1 and row.send_due_at is not None

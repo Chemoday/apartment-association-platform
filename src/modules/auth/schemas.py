@@ -17,7 +17,15 @@ from src.core.validation import (
     clean_text,
     safe_text,
 )
-from src.modules.property.schemas import BuildingRole, DisplayMode, Locale, ObjectKind, RelationType
+from src.modules.property.schemas import (
+    BuildingRole,
+    DisplayMode,
+    EndReason,
+    EndRequestStatus,
+    Locale,
+    ObjectKind,
+    RelationType,
+)
 
 MAX_EMAIL_LENGTH = 254
 
@@ -628,3 +636,59 @@ class OwnEndRequest(BaseModel):
 
 class OwnEndResponse(BaseModel):
     account_closed: bool
+
+
+class ObjectMemberView(BaseModel):
+    membership_id: uuid.UUID
+    user_id: uuid.UUID
+    relation_type: RelationType
+    since: datetime
+    display_label: str  # the badge rules (masked)
+    pending_request_id: uuid.UUID | None
+
+
+class ObjectMembersResponse(BaseModel):
+    memberships: list[ObjectMemberView]
+
+
+class EndRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_code: EndReason
+
+
+class MailState(StrEnum):
+    NOT_DUE = "NOT_DUE"
+    SENT = "SENT"
+    RETRYING = "RETRYING"
+    NO_ADDRESS = "NO_ADDRESS"
+
+
+class EndRequestMails(BaseModel):
+    proposed: MailState
+    confirmed: MailState
+
+
+class EndRequestView(BaseModel):
+    request_id: uuid.UUID
+    membership_id: uuid.UUID
+    apartment_id: uuid.UUID
+    apartment_label: str
+    subject_label: str  # masked
+    reason_code: EndReason
+    status: EndRequestStatus
+    proposed_by: str  # full name, for the board only (AGENTS.md, epic E16)
+    proposed_by_is_party: bool
+    proposed_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None
+    self_confirmable_from: datetime | None
+    can_confirm: bool
+    can_reject: bool
+    can_cancel: bool
+    mails: EndRequestMails
+
+
+class EndRequestsResponse(BaseModel):
+    requests: list[EndRequestView]
+    total: int

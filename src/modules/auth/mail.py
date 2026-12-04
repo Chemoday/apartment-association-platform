@@ -5,6 +5,7 @@ NOTIFICATIONS_ENABLED, and a token must never be stored in a delivery row. They 
 and carry no unsubscribe link. The texts come from src/modules/auth/messages.csv.
 """
 
+import asyncio
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -13,7 +14,7 @@ import structlog
 
 from src.core.config import Settings
 from src.core.messages import MessageCatalog
-from src.modules.auth.policies import demo_mail_allowed
+from src.modules.auth.policies import INVITATION_SEND_TIMEOUT, demo_mail_allowed
 from src.modules.property.schemas import Locale, ObjectRef
 from src.plugins.registry import OutgoingMessage, PluginRegistry
 
@@ -99,6 +100,23 @@ async def send_auth_email(plugins: PluginRegistry, settings: Settings, mail: Aut
     if not result.ok:
         logger.warning("auth_mail_failed", kind=mail.kind, error_code=result.error_code)
     return result.ok
+
+
+async def send_queued_mail(plugins: PluginRegistry, settings: Settings, mail: AuthMail) -> str:
+    """The send of a queued e-mail (invitations, epic E16 access e-mails): 'sent'; 'failed'
+    (refused or unreachable: counts toward the retries); or, without any working e-mail,
+    'not_allowed' (demo mode without AUTH_MAIL_IN_DEMO) and 'no_channel' (no e-mail plugin),
+    which wait and never count as a broken mail server."""
+    if not mail_allowed(settings, mail.email):
+        return "not_allowed"
+    if plugins.channel(EMAIL_CHANNEL) is None:
+        return "no_channel"
+    try:
+        async with asyncio.timeout(INVITATION_SEND_TIMEOUT.total_seconds()):
+            ok = await send_auth_email(plugins, settings, mail)
+    except TimeoutError:
+        ok = False
+    return "sent" if ok else "failed"
 
 
 def invitation_target(

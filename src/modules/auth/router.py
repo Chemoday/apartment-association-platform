@@ -6,6 +6,7 @@ request's commit, so the plain token lives only in memory and never in a stored 
 """
 
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -25,6 +26,7 @@ from src.modules.auth.invitations import (
 from src.modules.auth.join import JoinService
 from src.modules.auth.links import LinkService, deliver_magic_link
 from src.modules.auth.mail import AuthMail, send_auth_mails
+from src.modules.auth.owner_access import OwnerAccessService
 from src.modules.auth.passwords import PasswordService
 from src.modules.auth.policies import CSRF_HEADER, REFRESH_COOKIE
 from src.modules.auth.schemas import (
@@ -35,6 +37,9 @@ from src.modules.auth.schemas import (
     ConnectionItem,
     ConnectionOverview,
     ConnectionStatus,
+    EndRequestCreate,
+    EndRequestsResponse,
+    EndRequestView,
     InvitationCreate,
     InvitationView,
     IssuedSession,
@@ -49,6 +54,7 @@ from src.modules.auth.schemas import (
     JoinTarget,
     MagicLinkAccepted,
     MagicLinkRequest,
+    ObjectMembersResponse,
     OwnEndRequest,
     OwnEndResponse,
     PaperUpdate,
@@ -71,7 +77,7 @@ from src.modules.auth.schemas import (
     SignInStatus,
 )
 from src.modules.auth.service import AuthService, clear_refresh_cookie, set_refresh_cookie
-from src.modules.property.schemas import CurrentUserDTO
+from src.modules.property.schemas import CurrentUserDTO, EndRequestStatus
 
 router = APIRouter(
     prefix="/api/v1/auth",
@@ -641,6 +647,89 @@ async def end_own_membership(
 ) -> OwnEndResponse:
     """End one's own membership ("I no longer have this object"); needs a fresh sign-in."""
     return await accounts.end_own(user, _claims(request), membership_id, body.reason_code)
+
+
+def get_owner_access_service(request: Request, session: DbSession) -> OwnerAccessService:
+    return OwnerAccessService(session, request.app.state.settings)
+
+
+OWNER_ACCESS_ERRORS = {
+    **SIGNED_IN,
+    403: ["FORBIDDEN", "ACTOR_IS_PARTY", "PROPOSER_NOT_ALLOWED"],
+}
+
+
+@router.get(
+    "/apartments/{apartment_id}/memberships",
+    response_model=ObjectMembersResponse,
+    responses=error_responses(OWNER_ACCESS_ERRORS),
+)
+async def object_memberships(
+    apartment_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> ObjectMembersResponse:
+    """The object's active memberships, for a board member who may propose an end."""
+    return await service.members(user, apartment_id)
+
+
+@router.post(
+    "/memberships/{membership_id}/end-requests",
+    status_code=201,
+    response_model=EndRequestView,
+    responses=error_responses(
+        {
+            **OWNER_ACCESS_ERRORS,
+            404: ["MEMBERSHIP_NOT_FOUND"],
+            409: ["END_REQUEST_PENDING", "NOT_OWNER_ACCESS"],
+        }
+    ),
+)
+async def propose_end(
+    membership_id: uuid.UUID,
+    body: EndRequestCreate,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestView:
+    """Propose ending someone's owner access; another board member confirms."""
+    return await service.propose(user, membership_id, body.reason_code)
+
+
+@router.get(
+    "/end-requests",
+    response_model=EndRequestsResponse,
+    responses=error_responses({**SIGNED_IN, 403: ["FORBIDDEN"]}),
+)
+async def end_requests(
+    status: EndRequestStatus | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestsResponse:
+    """End requests of the building, newest first, for the board."""
+    return await service.list_requests(user, status, limit, offset)
+
+
+@router.post(
+    "/end-requests/{request_id}/cancel",
+    response_model=EndRequestView,
+    responses=error_responses(
+        {
+            **SIGNED_IN,
+            403: ["FORBIDDEN"],
+            404: ["END_REQUEST_NOT_FOUND"],
+            409: ["END_REQUEST_STALE"],
+        }
+    ),
+)
+async def cancel_end_request(
+    request_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestView:
+    """The proposer withdraws a pending request."""
+    return await service.cancel(user, request_id)
 
 
 # --- Password (A5) -------------------------------------------------------------------------------

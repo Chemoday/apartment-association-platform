@@ -756,3 +756,53 @@ class RegistryState(BaseModel):
     accepted_at: datetime | None
     proposal: RegistryFacts | None
     proposal_fetched_at: datetime | None
+
+
+# --- Ending owner access (epic E16): what module auth reads about people and requests ------------
+
+
+class BoardMemberDTO(BaseModel):
+    """An active CHAIRMAN or BOARD account, with its last activity (the absence rule)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    user_id: uuid.UUID
+    building_role: BuildingRole
+    last_active_at: datetime | None
+
+
+class ObjectMemberDTO(BaseModel):
+    """An active membership of an object, without people's names."""
+
+    model_config = ConfigDict(frozen=True)
+
+    membership_id: uuid.UUID
+    user_id: uuid.UUID
+    relation_type: RelationType
+    since: datetime
+
+
+class EndRequestDTO(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    request_id: uuid.UUID
+    building_id: uuid.UUID
+    membership_id: uuid.UUID
+    apartment_id: uuid.UUID
+    subject_user_id: uuid.UUID
+    relation_type_at_proposal: RelationType
+    membership_started_at: datetime
+    reason_code: EndReason
+    status: EndRequestStatus
+    proposed_by: uuid.UUID
+    proposed_by_is_party: bool
+    proposed_at: datetime
+    decided_by: uuid.UUID | None
+    decided_at: datetime | None
+
+
+class ProposeOutcome(StrEnum):
+    CREATED = "CREATED"
+    NOT_FOUND = "NOT_FOUND"  # not an active membership of the building
+    NOT_OWNER = "NOT_OWNER"  # a tenant or a resident is ended directly
+    PENDING_EXISTS = "PENDING_EXISTS"

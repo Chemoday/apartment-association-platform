@@ -25,7 +25,7 @@ from src.modules.auth.schemas import (
     PasswordWeakness,
     StaffRole,
 )
-from src.modules.property.schemas import BuildingRole, Locale
+from src.modules.property.schemas import BoardMemberDTO, BuildingRole, Locale
 
 if TYPE_CHECKING:
     from src.plugins.registry import PluginRegistry
@@ -77,6 +77,11 @@ INVITATION_RETRY_LAST = timedelta(hours=3)
 # AUTH_MAIL_IN_DEMO) nothing counts: the invitation waits, tried again every hour.
 INVITATION_MAX_FAILED_SENDS = 8
 INVITATION_UNAVAILABLE_RETRY = timedelta(hours=1)
+
+
+# The e-mails of ending owner access are kept this long after they went out or found no address
+# (docs/SCHEMA.md, auth_access_mails), except those of a request that is still pending.
+ACCESS_MAIL_RETENTION = timedelta(days=90)
 
 
 def invitation_retry_delay(attempt: int) -> timedelta:
@@ -374,3 +379,106 @@ def password_wait(failures: Sequence[datetime], limit: int, now: datetime) -> in
     delay = min(PASSWORD_FIRST_DELAY * 2**doublings, PASSWORD_MAX_DELAY)
     remaining = (failures[-1] + delay - now).total_seconds()
     return math.ceil(remaining) if remaining > 0 else None
+
+
+# --- Ending owner access (epic E16, docs/API.md section 7) ---------------------------------------
+
+ABSENCE = timedelta(days=30)  # a chairman signs in at least once per monthly reading period
+BOARD_OF_ONE_WAIT = timedelta(days=14)  # the proposer confirms alone after this
+ERASURE_PAUSE = timedelta(days=14)  # between someone else's end and the erasure of an empty account
+RESTORE_WINDOW = timedelta(days=14)  # a restore within this of the end
+UNDO_WINDOW = timedelta(hours=72)  # the undo of a mistaken invitation
+
+
+class ActorRule(StrEnum):
+    OK = "OK"
+    OK_AS_PARTY = "OK_AS_PARTY"  # a sole chairman who is a party (decision 3 of E16)
+    FORBIDDEN = "FORBIDDEN"
+    ACTOR_IS_PARTY = "ACTOR_IS_PARTY"
+    PROPOSER_NOT_ALLOWED = "PROPOSER_NOT_ALLOWED"
+    NOT_CONFIRMABLE_YET = "NOT_CONFIRMABLE_YET"
+
+
+def is_absent(last_active_at: datetime | None, now: datetime) -> bool:
+    """A chairman is absent after 30 days without a sign-in or a refresh; no record is never
+    absence (signing out changes nothing, demo mode never records)."""
+    return last_active_at is not None and last_active_at < now - ABSENCE
+
+
+def _member(board: Sequence[BoardMemberDTO], user_id: object) -> BoardMemberDTO | None:
+    return next((member for member in board if member.user_id == user_id), None)
+
+
+def proposer_rule(
+    caller: object, board: Sequence[BoardMemberDTO], parties: Collection[object], now: datetime
+) -> ActorRule:
+    """Who may propose ending owner access to an object: a chairman who is not a party; a board
+    member only when every active chairman is a party or absent; a chairman who is a party only
+    when no other board member exists."""
+    member = _member(board, caller)
+    if member is None:
+        return ActorRule.FORBIDDEN
+    if caller in parties:
+        alone = all(other.user_id == caller for other in board)
+        if member.building_role == BuildingRole.CHAIRMAN and alone:
+            return ActorRule.OK_AS_PARTY
+        return ActorRule.ACTOR_IS_PARTY
+    if member.building_role == BuildingRole.CHAIRMAN:
+        return ActorRule.OK
+    chairmen = [m for m in board if m.building_role == BuildingRole.CHAIRMAN]
+    if all(c.user_id in parties or is_absent(c.last_active_at, now) for c in chairmen):
+        return ActorRule.OK
+    return ActorRule.PROPOSER_NOT_ALLOWED
+
+
+def other_confirmer_exists(
+    proposer: object, board: Sequence[BoardMemberDTO], parties: Collection[object], now: datetime
+) -> bool:
+    """Someone besides the proposer who could confirm: a board member who is no party and not
+    absent. An absent chairman does not count, or the board member who proposes in their place
+    could never get the change confirmed (it waits like a board of one instead); one who comes
+    back may still confirm."""
+    return any(
+        m.user_id != proposer and m.user_id not in parties and not is_absent(m.last_active_at, now)
+        for m in board
+    )
+
+
+def confirm_rule(
+    caller: object,
+    *,
+    proposer: object,
+    proposer_is_party: bool,
+    proposed_at: datetime,
+    proposal_mail_done: bool,
+    board: Sequence[BoardMemberDTO],
+    parties: Collection[object],
+    now: datetime,
+) -> ActorRule:
+    """A confirmer is a board member who is neither the proposer nor a party. When nobody else
+    qualifies (a board of one, or the others absent), the proposer confirms after 14 days and
+    only once the first e-mail to the subject went out (or the subject has no address)."""
+    if _member(board, caller) is None:
+        return ActorRule.FORBIDDEN
+    if caller != proposer:
+        return ActorRule.ACTOR_IS_PARTY if caller in parties else ActorRule.OK
+    if caller in parties and not proposer_is_party:
+        return ActorRule.ACTOR_IS_PARTY
+    if other_confirmer_exists(proposer, board, parties, now):
+        return ActorRule.NOT_CONFIRMABLE_YET
+    if now < proposed_at + BOARD_OF_ONE_WAIT or not proposal_mail_done:
+        return ActorRule.NOT_CONFIRMABLE_YET
+    return ActorRule.OK
+
+
+def reject_rule(
+    caller: object,
+    *,
+    proposer: object,
+    board: Sequence[BoardMemberDTO],
+    parties: Collection[object],
+) -> ActorRule:
+    """Any board member who is neither the proposer (who cancels instead) nor a party."""
+    if _member(board, caller) is None or caller == proposer:
+        return ActorRule.FORBIDDEN
+    return ActorRule.ACTOR_IS_PARTY if caller in parties else ActorRule.OK

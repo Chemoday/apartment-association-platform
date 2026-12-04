@@ -139,7 +139,7 @@ class MembershipService:
         if membership_id is not None and user is not None:  # None: created meanwhile elsewhere
             if user.close_due_at is not None:
                 user.close_due_at = None  # a new membership cancels a pending erasure
-            await self._log(
+            await self.log_change(
                 user.building_id,
                 user_id,
                 action,
@@ -183,7 +183,7 @@ class MembershipService:
         membership.relation_type = RelationType.OWNER
         membership.can_vote = True
         await self.session.flush()
-        await self._log(
+        await self.log_change(
             user.building_id,
             user_id,
             MembershipAction.RAISED,
@@ -228,7 +228,7 @@ class MembershipService:
                 select(User.building_id).where(User.id == membership.user_id)
             )
             assert building_id is not None
-            await self._log(
+            await self.log_change(
                 building_id,
                 membership.user_id,
                 action,
@@ -298,7 +298,7 @@ class MembershipService:
         )
         for membership_id, apartment_id, relation_type in active:
             await self._supersede_requests(membership_id, except_id=None, now=now)
-            await self._log(
+            await self.log_change(
                 user.building_id,
                 user_id,
                 MembershipAction.ACCOUNT_CLOSED,
@@ -333,7 +333,7 @@ class MembershipService:
             .execution_options(synchronize_session=False)
         )
 
-    async def _log(
+    async def log_change(
         self,
         building_id: uuid.UUID,
         subject_user_id: uuid.UUID,
@@ -370,7 +370,7 @@ class MembershipService:
         return entry.id
 
     async def _log_role(self, user: User, actor: uuid.UUID | None) -> None:
-        await self._log(
+        await self.log_change(
             user.building_id,
             user.id,
             MembershipAction.ROLE_CHANGED,

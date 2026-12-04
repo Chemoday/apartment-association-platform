@@ -38,8 +38,9 @@ class AuthorBadgeService:
     ) -> dict[uuid.UUID, AuthorBadgeDTO]:
         """Authors of board topics by full name (epic E8, the documented exception to masking).
 
-        Only communication's BOARD_TOPIC posts and comments and maintenance's log entries use it
-        (AGENTS.md); a closed account shows
+        Only communication's BOARD_TOPIC posts and comments, maintenance's log entries and the
+        acting board members of auth's membership log (epic E16, board only) use it (AGENTS.md);
+        a closed account shows
         "Former resident", which closing writes into the name. Names of other buildings are
         never returned.
         """
