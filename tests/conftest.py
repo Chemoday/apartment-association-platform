@@ -25,6 +25,7 @@ os.environ.setdefault("CHAT_PURGE_ENABLED", "false")  # tests call the chat purg
 os.environ.setdefault("TRANSLATION_JANITOR_ENABLED", "false")  # tests call its tick directly
 os.environ.setdefault("AI_JANITOR_ENABLED", "false")  # tests call its tick directly
 os.environ.setdefault("REGISTRY_WATCH_ENABLED", "false")  # tests call the watch tick directly
+os.environ.setdefault("HEALTH_PROBES_ENABLED", "false")  # tests run the probes themselves
 os.environ.setdefault("FILES_IN_DEMO", "true")
 os.environ.setdefault(
     "FILES_MIN_FREE_MB", "0"
@@ -265,6 +266,7 @@ def db_app(app: FastAPI, db_session: AsyncSession) -> Iterator[FastAPI]:
     app.state.property_session_factory = subscriber_session  # the registry watch's ticks
     app.state.translation_session_factory = subscriber_session  # the translation janitor
     app.state.ai_session_factory = subscriber_session  # the AI janitor
+    app.state.health_session_factory = subscriber_session  # /health/detail
     yield app
     app.dependency_overrides.pop(get_db_session, None)
 

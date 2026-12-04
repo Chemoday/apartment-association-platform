@@ -67,6 +67,48 @@
         }
       }
     },
+    "/health/detail": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Health Detail",
+        "description": "The health of each part, behind `Authorization: Bearer <HEALTH_TOKEN>` (epic E17 H4).\n\nWithout the setting, the header or with a wrong key: 404. Computed at most every 30 seconds;\nnever runs a probe (the loop health-probe does).",
+        "operationId": "health_detail_health_detail_get",
+        "responses": {
+          "200": {
+            "description": "Every part is fine (docs/API.md section 16)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A part fails; the same body says which",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (or not visible to the caller). error_code: `NOT_FOUND`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/refresh": {
       "post": {
         "tags": [
@@ -16913,6 +16955,35 @@
         ],
         "title": "DashboardResponse"
       },
+      "DatabasePart": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "failing"
+            ],
+            "title": "Status"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "latency_ms"
+        ],
+        "title": "DatabasePart"
+      },
       "DeadlineUpdate": {
         "properties": {
           "closes_at": {
@@ -18434,6 +18505,61 @@
         ],
         "title": "FileUsage"
       },
+      "HealthDetail": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "failing"
+            ],
+            "title": "Status"
+          },
+          "checked_at": {
+            "type": "string",
+            "title": "Checked At"
+          },
+          "database": {
+            "$ref": "#/components/schemas/DatabasePart"
+          },
+          "migrations": {
+            "$ref": "#/components/schemas/MigrationsPart"
+          },
+          "marker": {
+            "$ref": "#/components/schemas/MarkerPart"
+          },
+          "loops": {
+            "items": {
+              "$ref": "#/components/schemas/LoopPart"
+            },
+            "type": "array",
+            "title": "Loops"
+          },
+          "probes": {
+            "items": {
+              "$ref": "#/components/schemas/ProbePart"
+            },
+            "type": "array",
+            "title": "Probes"
+          },
+          "outbox": {
+            "$ref": "#/components/schemas/OutboxPart"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "checked_at",
+          "database",
+          "migrations",
+          "marker",
+          "loops",
+          "probes",
+          "outbox"
+        ],
+        "title": "HealthDetail",
+        "description": "docs/API.md section 16; the same body with 200 (`ok`) and 503 (`failing`)."
+      },
       "HideRequest": {
         "properties": {
           "reason": {
@@ -19839,6 +19965,45 @@
         ],
         "title": "LogKind"
       },
+      "LoopPart": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "stale"
+            ],
+            "title": "Status"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "title": "Interval Seconds"
+          },
+          "last_success_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success Age Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "interval_seconds",
+          "last_success_age_seconds"
+        ],
+        "title": "LoopPart"
+      },
       "MagicLinkAccepted": {
         "properties": {
           "accepted": {
@@ -19876,6 +20041,25 @@
           "NO_ADDRESS"
         ],
         "title": "MailState"
+      },
+      "MarkerPart": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "mismatch",
+              "missing",
+              "unknown"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "MarkerPart"
       },
       "MasterMeterRow": {
         "properties": {
@@ -20428,6 +20612,49 @@
         ],
         "title": "MeterUnit"
       },
+      "MigrationsPart": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "ahead",
+              "behind",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "database",
+          "image"
+        ],
+        "title": "MigrationsPart"
+      },
       "NextSubmission": {
         "properties": {
           "period_code": {
@@ -20895,6 +21122,46 @@
           "value"
         ],
         "title": "OptionView"
+      },
+      "OutboxPart": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "late",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          },
+          "oldest_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Age Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "OutboxPart"
       },
       "OwnEndReason": {
         "type": "string",
@@ -22453,6 +22720,70 @@
           "preview_badge"
         ],
         "title": "PrivacyUpdateResponse"
+      },
+      "ProbePart": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "failing",
+              "pending"
+            ],
+            "title": "Status"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "title": "Interval Seconds"
+          },
+          "age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age Seconds"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "interval_seconds",
+          "age_seconds",
+          "duration_ms",
+          "error_code"
+        ],
+        "title": "ProbePart"
       },
       "ProblemCode": {
         "type": "string",

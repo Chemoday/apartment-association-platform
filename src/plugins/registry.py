@@ -20,6 +20,7 @@ from typing import Protocol
 from fastapi import Request
 
 from src.core.config import Settings
+from src.core.probes import Probe
 from src.plugins.countries.ee.facts import EEBuildingFacts
 
 _PLUGIN_NAME = re.compile(r"[a-z0-9_]+(\.[a-z0-9_]+)*")
@@ -297,6 +298,7 @@ class PluginRegistry:
         self._channels: dict[str, NotificationChannel] = {}
         self._building_registries: dict[str, BuildingRegistryProvider] = {}
         self._ai_provider: AiProvider | None = None
+        self._probes: dict[str, Probe] = {}
         self._loaded: set[str] = set()
 
     def register_exporter(self, exporter: ReadingExporter) -> None:
@@ -321,6 +323,15 @@ class PluginRegistry:
 
     def channels(self) -> list[NotificationChannel]:
         return list(self._channels.values())
+
+    def register_probe(self, probe: Probe) -> None:
+        """A health probe of the plugin (epic E17 H4), run by the core loop health-probe."""
+        if probe.name in self._probes:
+            raise ValueError(f"probe {probe.name!r} is already registered")
+        self._probes[probe.name] = probe
+
+    def probes(self) -> list[Probe]:
+        return list(self._probes.values())
 
     def register_building_registry(self, provider: BuildingRegistryProvider) -> None:
         country = provider.country_code.upper()

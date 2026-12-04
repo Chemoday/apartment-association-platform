@@ -70,7 +70,7 @@ else
 fi
 
 for env_name in dev prod; do
-    for secret in POSTGRES_PASSWORD JWT_SECRET_KEY AUTH_HASH_SECRET; do
+    for secret in POSTGRES_PASSWORD JWT_SECRET_KEY AUTH_HASH_SECRET HEALTH_TOKEN; do
         grep -q "^$secret=." "$AAP_ROOT/$env_name/.env" 2> /dev/null \
             || diff_ "$env_name: $secret missing in .env"
     done

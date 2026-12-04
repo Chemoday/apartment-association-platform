@@ -192,6 +192,7 @@ def test_a_real_installation_with_e_mail(tmp_path: Path) -> None:
     assert kept["SMTP_PASSWORD"] == f"'{PASSWORD}'"  # literal for Docker Compose
     assert sorted(kept) == [
         "AUTH_HASH_SECRET",
+        "HEALTH_TOKEN",
         "JWT_SECRET_KEY",
         "NOTIFICATIONS_HASH_SECRET",
         "POSTGRES_PASSWORD",

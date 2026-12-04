@@ -733,7 +733,7 @@ _write_secrets() {
     [[ -z "$(tail -c1 "$SECRETS_FILE")" ]] || echo >> "$SECRETS_FILE"
     grep -q '^POSTGRES_PASSWORD=' "$SECRETS_FILE" || printf 'POSTGRES_PASSWORD=%s\n' "$(secret 24)" >> "$SECRETS_FILE"
     local name
-    for name in JWT_SECRET_KEY AUTH_HASH_SECRET NOTIFICATIONS_HASH_SECRET; do
+    for name in JWT_SECRET_KEY AUTH_HASH_SECRET NOTIFICATIONS_HASH_SECRET HEALTH_TOKEN; do
         grep -q "^$name=" "$SECRETS_FILE" || printf '%s=%s\n' "$name" "$(secret 32)" >> "$SECRETS_FILE"
     done
     if [[ -n "$SMTP_PASSWORD_NEW" ]]; then

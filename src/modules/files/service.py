@@ -60,6 +60,7 @@ from src.core.event_bus import EventBus
 from src.core.exceptions import DomainError
 from src.core.heartbeat import register_loop
 from src.core.images import EncodedPhoto, reencode_photo
+from src.core.probes import Probe, ProbeFailed
 from src.modules.files.events import StorageUsageHigh
 from src.modules.files.models import FileAlert, StoredFile
 from src.modules.files.schemas import (
@@ -475,12 +476,22 @@ class LocalDisk:
         self.ensure_layout()
         for leftover in self.tmp.iterdir():
             _remove(leftover)
-        probe = self.tmp / f"probe-{uuid.uuid4().hex}"
         try:
-            probe.write_bytes(b"")
-            probe.unlink()
+            self.check_writable()
         except OSError as exc:
             raise RuntimeError(f"FILES_DIR {self.root} is not writable") from exc
+
+    def check_writable(self) -> None:
+        """Write, sync and delete a small file in tmp/; OSError when the directory takes no
+        write (a full disk, a wrong owner). At startup and every minute (write_probe)."""
+        probe = self.tmp / f"probe-{uuid.uuid4().hex}"
+        try:
+            with probe.open("wb") as handle:
+                handle.write(b"probe")
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            probe.unlink(missing_ok=True)
 
     def _dir(self, file_id: uuid.UUID) -> Path:
         name = str(file_id)
@@ -1312,6 +1323,25 @@ async def _reconcile(
             logger.error("file_blob_corrupt", file_id=str(file_id))
     await asyncio.to_thread(disk.mark_reconciled)
     report.reconciled = True
+
+
+def write_probe(disk_provider: Callable[[], LocalDisk]) -> Probe:
+    """The health probe of the files directory (epic E17 H4, docs/API.md section 16): a full
+    disk or a wrong owner shows here before an upload fails."""
+
+    async def run() -> None:
+        try:
+            await asyncio.to_thread(disk_provider().check_writable)
+        except OSError as exc:
+            raise ProbeFailed("FILES_NOT_WRITABLE") from exc
+
+    return Probe(
+        name="files_write",
+        interval=timedelta(minutes=1),
+        timeout_seconds=5.0,
+        run=run,
+        error_code="FILES_NOT_WRITABLE",
+    )
 
 
 async def run_janitor_loop(

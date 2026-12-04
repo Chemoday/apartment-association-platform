@@ -5,12 +5,14 @@ SMTP_HOST at its provider. The notifications module renders the texts; this plug
 plain-text message and submits it. Addresses and texts are never logged.
 """
 
+from datetime import timedelta
 from email.message import EmailMessage
 from email.policy import EmailPolicy
 from email.utils import formatdate, make_msgid, parseaddr
 
 import aiosmtplib
 
+from src.core.probes import Probe, ProbeFailed
 from src.plugins.registry import DeliveryResult, OutgoingMessage, PluginRegistry
 
 CHANNEL_NAME = "email"
@@ -126,6 +128,29 @@ class SmtpEmailChannel:
             return DeliveryResult(ok=False, error_code="SMTP_NOT_SUPPORTED")
         return DeliveryResult(ok=True)
 
+    async def probe(self) -> None:
+        """The health probe (epic E17 H4): connect, TLS as configured, log in as a send does
+        (only with a username), quit; no message. Catches a revoked password, a blocked IP or a
+        dead server before a resident misses a link. Raises ProbeFailed with SMTP_AUTH_FAILED,
+        SMTP_UNAVAILABLE (no connection, TLS or greeting) or SMTP_NOT_SUPPORTED."""
+        client = aiosmtplib.SMTP(
+            hostname=self._host,
+            port=self._port,
+            use_tls=self._tls == "tls",
+            start_tls=self._tls == "starttls",
+            timeout=self._timeout,
+        )
+        try:
+            async with client:
+                if self._username:
+                    await client.login(self._username, self._password)
+        except aiosmtplib.SMTPAuthenticationError as exc:
+            raise ProbeFailed("SMTP_AUTH_FAILED") from exc
+        except (OSError, TimeoutError, aiosmtplib.SMTPServerDisconnected) as exc:
+            raise ProbeFailed("SMTP_UNAVAILABLE") from exc
+        except aiosmtplib.SMTPException as exc:
+            raise ProbeFailed("SMTP_NOT_SUPPORTED") from exc
+
 
 def smtp_reply_result(code: int) -> DeliveryResult:
     """4xx is temporary (retry), anything else a final rejection."""
@@ -145,13 +170,21 @@ def register(registry: PluginRegistry) -> None:
         settings.SMTP_USERNAME or settings.SMTP_PASSWORD.get_secret_value()
     ):
         raise RuntimeError("SMTP credentials need SMTP_TLS=starttls or tls (never in clear text)")
-    registry.register_channel(
-        SmtpEmailChannel(
-            host=settings.SMTP_HOST,
-            port=settings.SMTP_PORT,
-            sender=settings.SMTP_FROM,
-            tls=settings.SMTP_TLS,
-            username=settings.SMTP_USERNAME,
-            password=settings.SMTP_PASSWORD.get_secret_value(),
+    channel = SmtpEmailChannel(
+        host=settings.SMTP_HOST,
+        port=settings.SMTP_PORT,
+        sender=settings.SMTP_FROM,
+        tls=settings.SMTP_TLS,
+        username=settings.SMTP_USERNAME,
+        password=settings.SMTP_PASSWORD.get_secret_value(),
+    )
+    registry.register_channel(channel)
+    registry.register_probe(
+        Probe(
+            name="email",
+            interval=timedelta(hours=1),
+            timeout_seconds=30.0,
+            run=channel.probe,
+            error_code="SMTP_UNAVAILABLE",
         )
     )

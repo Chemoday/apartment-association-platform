@@ -39,10 +39,11 @@ services:
       - private
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "app", "-d", "app"]
-      interval: 30s
+      interval: 2m
       timeout: 3s
       retries: 3
-      start_period: 30s
+      # Long enough for a crash recovery: checked every second meanwhile (epic E17 H4).
+      start_period: 120s
       start_interval: 1s
 
   backend:
@@ -100,6 +101,8 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_TLS: ${SMTP_TLS:-starttls}
       NOTIFICATIONS_HASH_SECRET: ${NOTIFICATIONS_HASH_SECRET:-}
+      # The key of GET /health/detail (epic E17 H4), from /opt/aap/<env>/.env; empty = 404.
+      HEALTH_TOKEN: ${HEALTH_TOKEN:-}
       # The AI provider (epic E15, docs/DEPLOYMENT.md "AI providers"): off until ENABLED_PLUGINS
       # names one; the keys come from /opt/aap/<env>/.env.
       AI_GOOGLE_API_KEY: ${AI_GOOGLE_API_KEY:-}
@@ -122,13 +125,15 @@ services:
         aliases:
           - aap-${APP_ENV}-backend
     # Rare once started, fast while starting (docs/DEPLOYMENT.md "Resource limits"): every check
-    # is a new process in the container; start_interval needs Docker Engine 25 or newer.
+    # is a new process in the container; start_interval needs Docker Engine 25 or newer. Every
+    # 2 minutes (epic E17 H4): Docker restarts nothing on unhealthy, and an uptime monitor reads
+    # /health/detail from outside; the 120 s start period keeps a slow start within --wait.
     healthcheck:
       test: ["CMD", "python", "-S", "-I", "/app/src/core/healthcheck.py"]
-      interval: 30s
+      interval: 2m
       timeout: 5s
       retries: 3
-      start_period: 60s
+      start_period: 120s
       start_interval: 2s
 
 volumes:

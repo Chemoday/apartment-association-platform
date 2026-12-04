@@ -9,6 +9,7 @@ step logs a warning and skips instead.
 
 import asyncio
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 
 import structlog
@@ -59,10 +60,27 @@ def alembic_config(database_url: str) -> Config:
     return config
 
 
+@lru_cache(maxsize=1)
+def _script() -> ScriptDirectory:
+    """The migrations of this image; they never change while it runs."""
+    return ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
+
+
+def image_head() -> str | None:
+    """The newest migration revision of this image (/health/detail, docs/API.md section 16)."""
+    return _script().get_current_head()
+
+
+@lru_cache(maxsize=1)
+def image_revisions() -> frozenset[str]:
+    """Every migration revision this image knows."""
+    return frozenset(revision.revision for revision in _script().walk_revisions())
+
+
 def run_startup_migrations(database_url: str | None = None) -> MigrationAction:
     database_url = database_url or settings.DATABASE_URL
     config = alembic_config(database_url)
-    known = {revision.revision for revision in ScriptDirectory.from_config(config).walk_revisions()}
+    known = set(image_revisions())
     current = asyncio.run(_current_revisions(database_url))
 
     action = plan_migration(current, known)

@@ -13,6 +13,7 @@ NON_PRODUCTION_ENVIRONMENTS = frozenset({"local", "dev", "test"})
 
 # HS256 keys shorter than the hash output are brute-forceable (RFC 7518, section 3.2).
 MIN_JWT_SECRET_BYTES = 32
+MIN_HEALTH_TOKEN_BYTES = 32
 
 
 class Settings(BaseSettings):
@@ -174,6 +175,12 @@ class Settings(BaseSettings):
     TRANSLATION_JANITOR_ENABLED: bool = True
     AI_JANITOR_ENABLED: bool = True
 
+    # Health of each part (epic E17 H4, docs/API.md section 16): the key of GET /health/detail
+    # (empty = the route answers 404; at least 32 bytes when set) and the loop health-probe that
+    # writes to the database and the files directory and logs in to the mail server.
+    HEALTH_TOKEN: SecretStr = SecretStr("")
+    HEALTH_PROBES_ENABLED: bool = True
+
     OTEL_SERVICE_NAME: str = "apartment-platform-backend"
     # OTLP/HTTP collector base URL, e.g. "http://otel-collector:4318". Empty disables export.
     OTEL_EXPORTER_OTLP_ENDPOINT: str = ""
@@ -200,6 +207,14 @@ class Settings(BaseSettings):
     def _jwt_secret_is_strong_enough(cls, value: str) -> str:
         if value and len(value.encode()) < MIN_JWT_SECRET_BYTES:
             raise ValueError(f"JWT_SECRET_KEY must be at least {MIN_JWT_SECRET_BYTES} bytes")
+        return value
+
+    @field_validator("HEALTH_TOKEN")
+    @classmethod
+    def _health_token_is_strong_enough(cls, value: SecretStr) -> SecretStr:
+        secret = value.get_secret_value()
+        if secret and len(secret.encode()) < MIN_HEALTH_TOKEN_BYTES:
+            raise ValueError(f"HEALTH_TOKEN must be at least {MIN_HEALTH_TOKEN_BYTES} bytes")
         return value
 
 

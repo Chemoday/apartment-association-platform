@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 import structlog
 from sqlalchemy import Boolean, CheckConstraint, DateTime, SmallInteger, String, func, select, text
@@ -102,6 +103,15 @@ async def read_marker(session: AsyncSession) -> InstanceRecord | None:
     return await session.get(InstanceRecord, 1)
 
 
+def compare_marker(
+    record: InstanceRecord | None, instance_id: str
+) -> Literal["ok", "mismatch", "missing"]:
+    """The marker of the database against this installation's INSTANCE_ID."""
+    if record is None:
+        return "missing"
+    return "ok" if record.instance_id == instance_id.strip() else "mismatch"
+
+
 async def check_instance(
     session: AsyncSession, config: Settings, files_root: Path
 ) -> InstanceMarker:
@@ -124,7 +134,7 @@ async def check_instance(
         raise InstanceRefused(RefusalReason.FILES_OF_ANOTHER_INSTANCE, found=on_file)
 
     if record is not None:
-        if record.instance_id != instance_id:
+        if compare_marker(record, instance_id) == "mismatch":
             raise InstanceRefused(
                 RefusalReason.DATABASE_OF_ANOTHER_INSTANCE, found=record.instance_id
             )

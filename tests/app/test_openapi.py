@@ -40,10 +40,18 @@ def test_fastapi_default_error_shape_is_never_documented(contract: dict) -> None
     assert "HTTPValidationError" not in json.dumps(contract)
 
 
+# A 503 of /health/detail is the result of a check, not an error of the call: the same body as
+# its 200 (docs/API.md section 16, epic E17 H4).
+HEALTH_RESULTS = {("/health/detail", "get", "503")}
+
+
 def test_every_error_response_uses_the_shared_error_schema(contract: dict) -> None:
     for path, method, operation in operations(contract):
         for status, response in operation["responses"].items():
-            if status.startswith(("4", "5")):
+            if (path, method, status) in HEALTH_RESULTS:
+                schema = response["content"]["application/json"]["schema"]
+                assert schema == {"$ref": "#/components/schemas/HealthDetail"}
+            elif status.startswith(("4", "5")):
                 schema = response["content"]["application/json"]["schema"]
                 assert schema == {"$ref": "#/components/schemas/ErrorResponse"}, (method, path)
 
