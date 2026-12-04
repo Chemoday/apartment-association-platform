@@ -11,14 +11,31 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
 from src.core.exceptions import DomainError
-from src.modules.auth.access_mails import queue_access_mail
-from src.modules.auth.errors import forbidden, membership_not_found
+from src.modules.auth.access_mails import queue_access_mail, tell_other_owners
+from src.modules.auth.errors import (
+    actor_is_party,
+    end_request_not_found,
+    end_request_pending,
+    end_request_stale,
+    forbidden,
+    log_entry_not_found,
+    membership_not_found,
+    not_confirmable_yet,
+    not_correctable,
+    not_owner_access,
+    not_restorable,
+    not_undoable,
+    proposer_not_allowed,
+    restore_window_passed,
+    undo_window_passed,
+)
 from src.modules.auth.invitations import InvitationService
 from src.modules.auth.models import AccessMail
 from src.modules.auth.policies import (
     BOARD_OF_ONE_WAIT,
     ERASURE_PAUSE,
     RESTORE_WINDOW,
+    UNDO_WINDOW,
     ActorRule,
     confirm_rule,
     other_confirmer_exists,
@@ -33,14 +50,18 @@ from src.modules.auth.schemas import (
     EndRequestMails,
     EndRequestsResponse,
     EndRequestView,
+    LogEntryView,
     MailState,
+    MembershipLogResponse,
     ObjectMembersResponse,
     ObjectMemberView,
     RestoreResponse,
+    UndoResponse,
 )
 from src.modules.property.schemas import (
     BOARD_ROLES,
     BoardMemberDTO,
+    BuildingRole,
     ConfirmOutcome,
     CorrectionDTO,
     CorrectionStatus,
@@ -48,6 +69,7 @@ from src.modules.property.schemas import (
     EndReason,
     EndRequestDTO,
     EndRequestStatus,
+    LogEntryDTO,
     MembershipAction,
     ProposeOutcome,
     RelationType,
@@ -58,6 +80,7 @@ from src.modules.property.service import (
     BuildingService,
     EndRequestService,
     MembershipService,
+    PeopleService,
 )
 
 
@@ -67,24 +90,12 @@ def _now() -> datetime:
 
 def _refused(rule: ActorRule) -> DomainError:
     if rule == ActorRule.ACTOR_IS_PARTY:
-        return DomainError(
-            403, "ACTOR_IS_PARTY", "You have this object yourself: another board member decides."
-        )
+        return actor_is_party()
     if rule == ActorRule.PROPOSER_NOT_ALLOWED:
-        return DomainError(403, "PROPOSER_NOT_ALLOWED", "The chairman proposes this.")
+        return proposer_not_allowed()
     if rule == ActorRule.NOT_CONFIRMABLE_YET:
-        return DomainError(
-            409,
-            "NOT_CONFIRMABLE_YET",
-            "Another board member confirms this, or you once the wait is over.",
-        )
+        return not_confirmable_yet()
     return forbidden()
-
-
-def _not_restorable() -> DomainError:
-    return DomainError(
-        409, "NOT_RESTORABLE", "The membership is active, or the account was already erased."
-    )
 
 
 def _correction_view(correction: CorrectionDTO) -> CorrectionView:
@@ -96,19 +107,17 @@ def _correction_view(correction: CorrectionDTO) -> CorrectionView:
     )
 
 
-def end_request_not_found() -> DomainError:
-    return DomainError(404, "END_REQUEST_NOT_FOUND", "No such end request.")
-
-
-def end_request_stale() -> DomainError:
-    return DomainError(409, "END_REQUEST_STALE", "The request is no longer pending; reload.")
-
-
-_MAIL_STATES = {
-    AccessMailOutcome.SENT: MailState.SENT,
-    AccessMailOutcome.NO_ADDRESS: MailState.NO_ADDRESS,
-    AccessMailOutcome.DUE: MailState.RETRYING,
-}
+def _mail_state(mail: tuple[AccessMailOutcome, int] | None) -> MailState:
+    """NOT_DUE before the e-mail is queued; SENDING while it was never tried (or waits for a
+    working e-mail); RETRYING once an attempt did not get it out."""
+    if mail is None:
+        return MailState.NOT_DUE
+    outcome, attempts = mail
+    if outcome == AccessMailOutcome.SENT:
+        return MailState.SENT
+    if outcome == AccessMailOutcome.NO_ADDRESS:
+        return MailState.NO_ADDRESS
+    return MailState.RETRYING if attempts else MailState.SENDING
 
 
 class OwnerAccessService:
@@ -116,6 +125,7 @@ class OwnerAccessService:
         self.session = session
         self.settings = settings
         self.requests = EndRequestService(session)
+        self.memberships = MembershipService(session)
         self.buildings = BuildingService(session)
         self.badges = AuthorBadgeService(session)
 
@@ -135,10 +145,9 @@ class OwnerAccessService:
         badges = await self.badges.get_masked_author_badges(
             [(m.user_id, apartment_id) for m in members]
         )
-        pending, _ = await self.requests.list_requests(
-            caller.building_id, EndRequestStatus.PENDING, limit=500, offset=0
+        by_membership = await self.requests.pending_by_membership(
+            [m.membership_id for m in members]
         )
-        by_membership = {r.membership_id: r.request_id for r in pending}
         return ObjectMembersResponse(
             memberships=[
                 ObjectMemberView(
@@ -159,6 +168,8 @@ class OwnerAccessService:
         self, caller: CurrentUserDTO, membership_id: uuid.UUID, reason: EndReason
     ) -> EndRequestView:
         now = _now()
+        # Every action decides under the people lock (re-entrant), on what stays put.
+        await self.memberships.lock_people(caller.building_id)
         place = await self.requests.object_of(membership_id)
         if place is None or place[1] != caller.building_id:
             raise membership_not_found()
@@ -178,13 +189,9 @@ class OwnerAccessService:
         if outcome == ProposeOutcome.NOT_FOUND:
             raise membership_not_found()
         if outcome == ProposeOutcome.NOT_OWNER:
-            raise DomainError(
-                409, "NOT_OWNER_ACCESS", "Only owner access needs a request; end it directly."
-            )
+            raise not_owner_access()
         if outcome == ProposeOutcome.PENDING_EXISTS:
-            raise DomainError(
-                409, "END_REQUEST_PENDING", "A change is already pending for this person."
-            )
+            raise end_request_pending()
         assert request is not None
         await queue_access_mail(
             self.session,
@@ -216,6 +223,7 @@ class OwnerAccessService:
         owner access: pending owner invitations of the person for that object go, an account
         left empty is erased after the pause, and the person gets the second e-mail."""
         now = _now()
+        await self.memberships.lock_people(caller.building_id)
         request = await self._request(caller, request_id)
         if request.status != EndRequestStatus.PENDING:
             raise end_request_stale()
@@ -241,7 +249,7 @@ class OwnerAccessService:
         )
         close_due = None
         if result.account_left_empty:
-            close_due = await MembershipService(self.session).schedule_close(
+            close_due = await self.memberships.schedule_close(
                 request.subject_user_id, now + ERASURE_PAUSE
             )
         await queue_access_mail(
@@ -257,6 +265,7 @@ class OwnerAccessService:
         return await self._view(caller, request_id)
 
     async def reject(self, caller: CurrentUserDTO, request_id: uuid.UUID) -> EndRequestView:
+        await self.memberships.lock_people(caller.building_id)
         request = await self._request(caller, request_id)
         board = await self.requests.board_members(caller.building_id)
         parties = {m.user_id for m in await self.requests.object_members(request.apartment_id)}
@@ -269,6 +278,7 @@ class OwnerAccessService:
 
     async def cancel(self, caller: CurrentUserDTO, request_id: uuid.UUID) -> EndRequestView:
         self._board_member(caller)
+        await self.memberships.lock_people(caller.building_id)
         request = await self._request(caller, request_id)
         if request.proposed_by != caller.id:
             raise forbidden()
@@ -276,34 +286,98 @@ class OwnerAccessService:
             raise end_request_stale()
         return await self._view(caller, request_id)
 
+    # --- The undo of a mistaken invitation (task O4e) -------------------------------------------
+
+    async def undo_invitation(
+        self, caller: CurrentUserDTO, membership_id: uuid.UUID
+    ) -> UndoResponse:
+        """The chairman whose invitation (or confirmed join code) opened this membership ends it
+        alone within 72 hours, as WRONG_PERSON; never a tenant raised to owner. The person gets
+        the second e-mail and an account left empty waits out the pause."""
+        if caller.building_role != BuildingRole.CHAIRMAN:
+            raise forbidden()
+        now = _now()
+        # Under the lock a second click finds the membership ended (MEMBERSHIP_NOT_FOUND).
+        await self.memberships.lock_people(caller.building_id)
+        membership = await PeopleService(self.session).membership_ref(membership_id)
+        if membership is None or membership.building_id != caller.building_id:
+            raise membership_not_found()
+        change = await self.requests.last_change(membership_id)
+        if change is None or change.action not in (
+            MembershipAction.OPENED,
+            MembershipAction.REOPENED,
+        ):
+            raise not_undoable()
+        if change.actor_user_id != caller.id:
+            raise forbidden()
+        if now > change.created_at + UNDO_WINDOW:
+            raise undo_window_passed()
+        still_active = await self.memberships.end_membership(
+            membership_id, actor=caller.id, reason=EndReason.WRONG_PERSON
+        )
+        await InvitationService(self.session, self.settings).drop_owner_invitations(
+            membership.user_id, membership.apartment_id, caller.building_id
+        )
+        close_due = None
+        if not still_active:
+            close_due = await self.memberships.schedule_close(
+                membership.user_id, now + ERASURE_PAUSE
+            )
+        await queue_access_mail(
+            self.session,
+            kind=AccessMailKind.ENDED,
+            building_id=caller.building_id,
+            user_id=membership.user_id,
+            apartment_id=membership.apartment_id,
+            close_due_at=close_due,
+            now=now,
+        )
+        return UndoResponse(account_close_due_at=close_due)
+
     # --- Restore and corrections (task O4c) -----------------------------------------------------
 
     async def restore(self, caller: CurrentUserDTO, membership_id: uuid.UUID) -> RestoreResponse:
-        """Within 14 days of an end, give the membership back with its start and privacy mode.
-        A proposer under the rules restores it alone, except that an owner's end of their own
-        tenant is restored only by that owner."""
+        """Within 14 days of an end someone else made, give the membership back with its start
+        and privacy mode. A proposer under the rules restores it alone, never the person
+        concerned; an owner's end of their own tenant is restored only by that owner while they
+        still own the object. Restored owner access tells the object's other owners, like an
+        added owner (they may have bought it meanwhile)."""
         now = _now()
+        await self.memberships.lock_people(caller.building_id)
         place = await self.requests.object_of(membership_id)
         if place is None or place[1] != caller.building_id:
             raise membership_not_found()
+        apartment_id = place[0]
         end = await self.requests.last_end(membership_id)
-        if end is None or end.action == MembershipAction.ACCOUNT_CLOSED or not end.subject_active:
-            raise _not_restorable()
+        if (
+            end is None
+            or end.action == MembershipAction.ACCOUNT_CLOSED
+            or not end.subject_active
+            or end.actor_user_id == end.subject_user_id  # given up by the person: not undone
+        ):
+            raise not_restorable()
         if now > end.created_at + RESTORE_WINDOW:
-            raise DomainError(409, "RESTORE_WINDOW_PASSED", "More than 14 days have passed.")
-        board = await self.requests.board_members(caller.building_id)
-        is_party = False
-        ended_by_owner = (
-            end.relation_type == RelationType.TENANT
-            and end.actor_user_id is not None
-            and end.actor_user_id != end.subject_user_id
-            and all(m.user_id != end.actor_user_id for m in board)
+            raise restore_window_passed()
+        if caller.id == end.subject_user_id:  # also a sole chairman: never their own access
+            raise actor_is_party()
+        people = PeopleService(self.session)
+        actor_owns = end.actor_user_id is not None and await people.is_owner_of(
+            end.actor_user_id, apartment_id
         )
-        if ended_by_owner:
-            if caller.id != end.actor_user_id:
+        is_party = False
+        if (
+            end.relation_type == RelationType.TENANT
+            and end.actor_is_party
+            and (actor_owns or caller.id == end.actor_user_id)
+        ):
+            # An owner ended their own tenant: only that owner, while they still own the object.
+            if caller.id != end.actor_user_id or not actor_owns:
                 raise forbidden()
+            is_party = True
         else:
-            parties = {m.user_id for m in await self.requests.object_members(place[0])}
+            board = await self.requests.board_members(caller.building_id)
+            parties = {m.user_id for m in await self.requests.object_members(apartment_id)}
+            parties.add(end.subject_user_id)  # no longer a member, still the person concerned
             rule = proposer_rule(caller.id, board, parties, now)
             if rule not in (ActorRule.OK, ActorRule.OK_AS_PARTY):
                 raise _refused(rule)
@@ -312,7 +386,15 @@ class OwnerAccessService:
             membership_id, end=end, actor=caller.id, actor_is_party=is_party, now=now
         )
         if not restored:
-            raise _not_restorable()
+            raise not_restorable()
+        if end.relation_type == RelationType.OWNER:
+            await tell_other_owners(
+                self.session,
+                building_id=caller.building_id,
+                apartment_id=apartment_id,
+                new_owner=end.subject_user_id,
+                now=now,
+            )
         return RestoreResponse(membership_id=membership_id)
 
     async def correct(
@@ -321,11 +403,12 @@ class OwnerAccessService:
         """A new reason for an end row; returns the view and whether it is still pending (the
         person's account was erased: a second board member confirms)."""
         self._board_member(caller)
+        await self.memberships.lock_people(caller.building_id)
         entry = await self.requests.log_entry(log_id)
         if entry is None or entry.building_id != caller.building_id:
-            raise DomainError(404, "LOG_ENTRY_NOT_FOUND", "No such log entry.")
+            raise log_entry_not_found()
         if entry.action not in (MembershipAction.ENDED, MembershipAction.END_CONFIRMED):
-            raise DomainError(409, "NOT_CORRECTABLE", "Only the reason of an end is corrected.")
+            raise not_correctable()
         await self._not_a_party(caller, entry.apartment_id)
         correction = await self.requests.correct(entry, reason=reason, actor=caller.id, now=_now())
         return _correction_view(correction), correction.status == CorrectionStatus.PENDING
@@ -342,9 +425,10 @@ class OwnerAccessService:
     ) -> CorrectionView:
         """A second board member, neither the proposer nor a party, confirms or rejects."""
         self._board_member(caller)
+        await self.memberships.lock_people(caller.building_id)
         correction = await self.requests.correction(correction_id)
         if correction is None or correction.building_id != caller.building_id:
-            raise DomainError(404, "LOG_ENTRY_NOT_FOUND", "No such correction.")
+            raise log_entry_not_found()
         if correction.proposed_by == caller.id:
             raise forbidden()
         await self._not_a_party(caller, correction.apartment_id)
@@ -362,6 +446,65 @@ class OwnerAccessService:
         members = await self.requests.object_members(apartment_id)
         if any(m.user_id == caller.id for m in members):
             raise _refused(ActorRule.ACTOR_IS_PARTY)
+
+    # --- Reading the log (task O5) --------------------------------------------------------------
+
+    async def log(
+        self,
+        caller: CurrentUserDTO,
+        apartment_id: uuid.UUID | None,
+        limit: int,
+        offset: int,
+    ) -> MembershipLogResponse:
+        """The board reads every change of people: subjects masked, acting board members by
+        full name (the AGENTS.md exception of epic E16), anyone else by role. A board member who
+        acted as a party (their own object, their own tenant) is shown by role too, so the name
+        never tells which object a board member holds. A former board member shows by role."""
+        self._board_member(caller)
+        entries, total = await self.requests.log_page(
+            caller.building_id, apartment_id, limit, offset
+        )
+        board_ids = {m.user_id for m in await self.requests.board_members(caller.building_id)}
+
+        def named(entry: LogEntryDTO) -> bool:
+            return entry.actor_user_id in board_ids and not entry.actor_is_party
+
+        names = await self.badges.get_named_author_badges(
+            caller.building_id, {e.actor_user_id for e in entries if named(e)}
+        )
+        keys = [(e.subject_user_id, e.apartment_id) for e in entries]
+        keys += [(a, e.apartment_id) for e in entries if (a := e.actor_user_id) is not None]
+        masked = await self.badges.get_masked_author_badges(keys)
+        labels = await self._labels(caller.building_id)
+
+        def actor(entry: LogEntryDTO) -> str | None:
+            if entry.actor_user_id is None:
+                return None
+            if named(entry):
+                return names[entry.actor_user_id].display_label
+            return masked[(entry.actor_user_id, entry.apartment_id)].role_badge.value.title()
+
+        return MembershipLogResponse(
+            entries=[
+                LogEntryView(
+                    log_id=e.log_id,
+                    created_at=e.created_at,
+                    action=e.action,
+                    apartment_id=e.apartment_id,
+                    apartment_label=labels.get(e.apartment_id) if e.apartment_id else None,
+                    relation_type=e.relation_type,
+                    subject_label=masked[(e.subject_user_id, e.apartment_id)].display_label,
+                    actor=actor(e),
+                    actor_is_party=e.actor_is_party,
+                    reason_code=e.reason_code,
+                    building_role=e.building_role,
+                    end_request_id=e.end_request_id,
+                    corrects_log_id=e.corrects_log_id,
+                )
+                for e in entries
+            ],
+            total=total,
+        )
 
     # --- Views -----------------------------------------------------------------------------------
 
@@ -381,21 +524,39 @@ class OwnerAccessService:
         board = await self.requests.board_members(caller.building_id)
         return (await self._views(caller, [request], board))[0]
 
+    async def _labels(self, building_id: uuid.UUID) -> dict[uuid.UUID, str]:
+        """The object labels of the building, in one query."""
+        return {
+            a.id: object_label(a.kind, a.number)
+            for a in await self.buildings.list_apartments(building_id)
+        }
+
     async def _mails(
         self, request_ids: list[uuid.UUID]
-    ) -> dict[tuple[uuid.UUID, AccessMailKind], AccessMailOutcome]:
+    ) -> dict[tuple[uuid.UUID, AccessMailKind], tuple[AccessMailOutcome, int]]:
         if not request_ids:
             return {}
         rows = await self.session.execute(
-            select(AccessMail.end_request_id, AccessMail.kind, AccessMail.outcome).where(
-                AccessMail.end_request_id.in_(request_ids)
-            )
+            select(
+                AccessMail.end_request_id, AccessMail.kind, AccessMail.outcome, AccessMail.attempts
+            ).where(AccessMail.end_request_id.in_(request_ids))
         )
-        return {(rid, kind): outcome for rid, kind, outcome in rows if rid is not None}
+        return {
+            (rid, kind): (outcome, attempts)
+            for rid, kind, outcome, attempts in rows
+            if rid is not None
+        }
+
+    @staticmethod
+    def _done(mail: tuple[AccessMailOutcome, int] | None) -> bool:
+        return mail is not None and mail[0] in (
+            AccessMailOutcome.SENT,
+            AccessMailOutcome.NO_ADDRESS,
+        )
 
     async def proposal_mail_done(self, request_id: uuid.UUID) -> bool:
-        outcome = (await self._mails([request_id])).get((request_id, AccessMailKind.PROPOSED))
-        return outcome in (AccessMailOutcome.SENT, AccessMailOutcome.NO_ADDRESS)
+        mails = await self._mails([request_id])
+        return self._done(mails.get((request_id, AccessMailKind.PROPOSED)))
 
     async def _views(
         self,
@@ -412,15 +573,15 @@ class OwnerAccessService:
         subjects = await self.badges.get_masked_author_badges(
             [(r.subject_user_id, r.apartment_id) for r in requests]
         )
+        labels = await self._labels(caller.building_id)
+        members = await self.requests.members_by_object({r.apartment_id for r in requests})
         views = []
         for request in requests:
-            apartment = await self.buildings.apartment_ref(request.apartment_id)
-            assert apartment is not None
-            parties = {m.user_id for m in await self.requests.object_members(request.apartment_id)}
+            parties = {m.user_id for m in members.get(request.apartment_id, [])}
             pending = request.status == EndRequestStatus.PENDING
             proposal = mails.get((request.request_id, AccessMailKind.PROPOSED))
             confirmed = mails.get((request.request_id, AccessMailKind.ENDED))
-            mail_done = proposal in (AccessMailOutcome.SENT, AccessMailOutcome.NO_ADDRESS)
+            mail_done = self._done(proposal)
             can_confirm = pending and (
                 confirm_rule(
                     caller.id,
@@ -438,13 +599,13 @@ class OwnerAccessService:
                 reject_rule(caller.id, proposer=request.proposed_by, board=board, parties=parties)
                 == ActorRule.OK
             )
-            alone = not other_confirmer_exists(request.proposed_by, board, parties)
+            alone = not other_confirmer_exists(request.proposed_by, board, parties, now)
             views.append(
                 EndRequestView(
                     request_id=request.request_id,
                     membership_id=request.membership_id,
                     apartment_id=request.apartment_id,
-                    apartment_label=object_label(apartment.kind, apartment.number),
+                    apartment_label=labels[request.apartment_id],
                     subject_label=subjects[
                         (request.subject_user_id, request.apartment_id)
                     ].display_label,
@@ -464,12 +625,7 @@ class OwnerAccessService:
                     can_reject=can_reject,
                     can_cancel=pending and request.proposed_by == caller.id,
                     mails=EndRequestMails(
-                        proposed=_MAIL_STATES.get(proposal, MailState.NOT_DUE)
-                        if proposal
-                        else MailState.NOT_DUE,
-                        confirmed=_MAIL_STATES.get(confirmed, MailState.NOT_DUE)
-                        if confirmed
-                        else MailState.NOT_DUE,
+                        proposed=_mail_state(proposal), confirmed=_mail_state(confirmed)
                     ),
                 )
             )

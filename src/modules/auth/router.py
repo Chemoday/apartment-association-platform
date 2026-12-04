@@ -57,6 +57,7 @@ from src.modules.auth.schemas import (
     JoinTarget,
     MagicLinkAccepted,
     MagicLinkRequest,
+    MembershipLogResponse,
     ObjectMembersResponse,
     OwnEndRequest,
     OwnEndResponse,
@@ -79,6 +80,7 @@ from src.modules.auth.schemas import (
     SessionView,
     SignInResponse,
     SignInStatus,
+    UndoResponse,
 )
 from src.modules.auth.service import AuthService, clear_refresh_cookie, set_refresh_cookie
 from src.modules.property.schemas import CorrectionStatus, CurrentUserDTO, EndRequestStatus
@@ -800,6 +802,43 @@ async def restore_membership(
 ) -> RestoreResponse:
     """Within 14 days of an end, give the membership back with its start and privacy mode."""
     return await service.restore(user, membership_id)
+
+
+@router.post(
+    "/memberships/{membership_id}/undo-invitation",
+    response_model=UndoResponse,
+    responses=error_responses(
+        {
+            **SIGNED_IN,
+            403: ["FORBIDDEN"],
+            404: ["MEMBERSHIP_NOT_FOUND"],
+            409: ["UNDO_WINDOW_PASSED", "NOT_UNDOABLE"],
+        }
+    ),
+)
+async def undo_invitation(
+    membership_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> UndoResponse:
+    """The chairman undoes their own mistaken invitation within 72 hours."""
+    return await service.undo_invitation(user, membership_id)
+
+
+@router.get(
+    "/membership-log",
+    response_model=MembershipLogResponse,
+    responses=error_responses({**SIGNED_IN, 403: ["FORBIDDEN"]}),
+)
+async def membership_log(
+    apartment_id: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> MembershipLogResponse:
+    """Every change of people, newest first, for the board."""
+    return await service.log(user, apartment_id, limit, offset)
 
 
 CORRECTION_ERRORS = {

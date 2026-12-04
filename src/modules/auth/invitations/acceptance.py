@@ -8,6 +8,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
+from src.modules.auth.access_mails import tell_other_owners
 from src.modules.auth.errors import conflict, invalid_link
 from src.modules.auth.invitations.store import TOKEN_BYTES, InvitationStore
 from src.modules.auth.mail import AuthMail
@@ -153,6 +154,15 @@ class InvitationAcceptanceService:
                 actor=invitation.invited_by_user_id,
             )
         self._mark_accepted(invitation, user_id, membership_id, applied=True, now=now)
+        if membership_id is not None and invitation.kind == InvitationKind.OWNER:
+            assert invitation.apartment_id is not None
+            await tell_other_owners(
+                self.session,
+                building_id=invitation.building_id,
+                apartment_id=invitation.apartment_id,
+                new_owner=user_id,
+                now=now,
+            )
         await self.store.drop_links(invitation.id)
         return await AuthService(self.session, self.settings).start_session(
             user_id, AuthMethod.REGISTRATION, user_agent
@@ -209,6 +219,15 @@ class InvitationAcceptanceService:
                     actor=invitation.invited_by_user_id,
                 )
         self._mark_accepted(invitation, caller.id, membership_id, applied=applied, now=now)
+        if applied and membership_id is not None and invitation.kind == InvitationKind.OWNER:
+            assert invitation.apartment_id is not None
+            await tell_other_owners(
+                self.session,
+                building_id=invitation.building_id,
+                apartment_id=invitation.apartment_id,
+                new_owner=caller.id,
+                now=now,
+            )
         await self.store.drop_links(invitation.id)
         await self.session.flush()
         return applied

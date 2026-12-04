@@ -3,6 +3,7 @@ to decide who may act, and the requests themselves. Who may act is auth's rule; 
 reads and writes, under the people lock, and writes the log rows."""
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 
 from sqlalchemy import func, select
@@ -84,8 +85,18 @@ class EndRequestService:
 
     async def object_members(self, apartment_id: uuid.UUID) -> list[ObjectMemberDTO]:
         """The active memberships of an object, owners first, then by start."""
+        return (await self.members_by_object({apartment_id})).get(apartment_id, [])
+
+    async def members_by_object(
+        self, apartment_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[ObjectMemberDTO]]:
+        """The active memberships of several objects in one query, each list sorted like
+        object_members."""
+        if not apartment_ids:
+            return {}
         rows = await self.session.execute(
             select(
+                ApartmentMembership.apartment_id,
                 ApartmentMembership.id,
                 ApartmentMembership.user_id,
                 ApartmentMembership.relation_type,
@@ -93,18 +104,43 @@ class EndRequestService:
             )
             .join(User, User.id == ApartmentMembership.user_id)
             .where(
-                ApartmentMembership.apartment_id == apartment_id,
+                ApartmentMembership.apartment_id.in_(apartment_ids),
                 ACTIVE_MEMBERSHIP,
                 User.is_active.is_(True),
             )
         )
-        members = [
-            ObjectMemberDTO(membership_id=mid, user_id=uid, relation_type=rel, since=since)
-            for mid, uid, rel, since in rows
-        ]
-        return sorted(
-            members, key=lambda m: (_RELATION_ORDER[m.relation_type], m.since, m.membership_id)
+        found: dict[uuid.UUID, list[ObjectMemberDTO]] = {}
+        for apartment_id, mid, uid, rel, since in rows:
+            found.setdefault(apartment_id, []).append(
+                ObjectMemberDTO(membership_id=mid, user_id=uid, relation_type=rel, since=since)
+            )
+        for members in found.values():
+            members.sort(key=lambda m: (_RELATION_ORDER[m.relation_type], m.since, m.membership_id))
+        return found
+
+    async def pending_request_ids(self) -> list[uuid.UUID]:
+        """Every pending request of the installation (few: one per membership at most)."""
+        return list(
+            await self.session.scalars(
+                select(MembershipEndRequest.id).where(
+                    MembershipEndRequest.status == EndRequestStatus.PENDING
+                )
+            )
         )
+
+    async def pending_by_membership(
+        self, membership_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, uuid.UUID]:
+        """The pending request of each of these memberships, if any."""
+        if not membership_ids:
+            return {}
+        rows = await self.session.execute(
+            select(MembershipEndRequest.membership_id, MembershipEndRequest.id).where(
+                MembershipEndRequest.membership_id.in_(membership_ids),
+                MembershipEndRequest.status == EndRequestStatus.PENDING,
+            )
+        )
+        return {membership_id: request_id for membership_id, request_id in rows}
 
     async def object_of(self, membership_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID] | None:
         """(apartment_id, building_id) of a membership, ended or not."""
@@ -321,6 +357,45 @@ class EndRequestService:
                 select(MembershipLogEntry, User.is_active)
                 .join(User, User.id == MembershipLogEntry.subject_user_id)
                 .where(MembershipLogEntry.id == log_id)
+            )
+        ).first()
+        return _entry(row[0], row[1]) if row else None
+
+    async def log_page(
+        self, building_id: uuid.UUID, apartment_id: uuid.UUID | None, limit: int, offset: int
+    ) -> tuple[list[LogEntryDTO], int]:
+        """The building's log, newest first, optionally for one object."""
+        conditions = [MembershipLogEntry.building_id == building_id]
+        if apartment_id is not None:
+            conditions.append(MembershipLogEntry.apartment_id == apartment_id)
+        total = await self.session.scalar(
+            select(func.count(MembershipLogEntry.id)).where(*conditions)
+        )
+        rows = await self.session.execute(
+            select(MembershipLogEntry, User.is_active)
+            .join(User, User.id == MembershipLogEntry.subject_user_id)
+            .where(*conditions)
+            .order_by(MembershipLogEntry.created_at.desc(), MembershipLogEntry.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return [_entry(e, active) for e, active in rows], int(total or 0)
+
+    async def last_change(self, membership_id: uuid.UUID) -> LogEntryDTO | None:
+        """The newest row that changed the membership's state or relation (the undo of a
+        mistaken invitation needs it to be the OPENED or REOPENED row of that invitation)."""
+        row = (
+            await self.session.execute(
+                select(MembershipLogEntry, User.is_active)
+                .join(User, User.id == MembershipLogEntry.subject_user_id)
+                .where(
+                    MembershipLogEntry.membership_id == membership_id,
+                    MembershipLogEntry.action.in_(
+                        (*_MEMBERSHIP_STATE_ACTIONS, MembershipAction.RAISED)
+                    ),
+                )
+                .order_by(MembershipLogEntry.created_at.desc(), MembershipLogEntry.id.desc())
+                .limit(1)
             )
         ).first()
         return _entry(row[0], row[1]) if row else None

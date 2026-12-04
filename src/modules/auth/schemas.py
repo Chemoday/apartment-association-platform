@@ -24,6 +24,7 @@ from src.modules.property.schemas import (
     EndReason,
     EndRequestStatus,
     Locale,
+    MembershipAction,
     ObjectKind,
     RelationType,
 )
@@ -660,6 +661,7 @@ class EndRequestCreate(BaseModel):
 
 class MailState(StrEnum):
     NOT_DUE = "NOT_DUE"
+    SENDING = "SENDING"
     SENT = "SENT"
     RETRYING = "RETRYING"
     NO_ADDRESS = "NO_ADDRESS"
@@ -714,3 +716,28 @@ class CorrectionView(BaseModel):
 
 class CorrectionsResponse(BaseModel):
     corrections: list[CorrectionView]
+
+
+class UndoResponse(BaseModel):
+    account_close_due_at: datetime | None
+
+
+class LogEntryView(BaseModel):
+    log_id: uuid.UUID
+    created_at: datetime
+    action: MembershipAction
+    apartment_id: uuid.UUID | None
+    apartment_label: str | None
+    relation_type: RelationType | None
+    subject_label: str  # masked by the badge rules
+    actor: str | None  # a board member's full name, else the role; None for the system
+    actor_is_party: bool
+    reason_code: EndReason | None
+    building_role: BuildingRole | None
+    end_request_id: uuid.UUID | None
+    corrects_log_id: uuid.UUID | None
+
+
+class MembershipLogResponse(BaseModel):
+    entries: list[LogEntryView]
+    total: int
