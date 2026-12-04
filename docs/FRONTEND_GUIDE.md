@@ -79,7 +79,7 @@ Build the navigation from `GET /api/v1/property/me` (`building_role`, `membershi
 | Delete a forum topic | no | yes | yes | no |
 | Forum: read, post topics, comment | yes | yes | yes | yes |
 | Apartment cards (`/property/apartments`) | no | yes | yes | no |
-| Apartment readings (`/meters/apartments/{id}/readings`) | own apartments | every apartment | every apartment | every apartment |
+| Apartment readings (`/meters/apartments/{id}/readings`) | own apartments, from the month before moving in (epic E16) | every apartment | every apartment | every apartment |
 | Messages with the board (`APARTMENT_THREAD`) | own apartments, threads since moving in | every apartment | every apartment | only as a member of an apartment |
 | Board micro-forum (`BOARD_TOPIC`): read, post, comment, delete | no | yes | yes | no |
 | Polls: create, open, close, extend, cancel | no | yes | yes | no |
@@ -150,7 +150,8 @@ any level ──► 422 READING_BELOW_PREVIOUS  → show previous_value, no popu
 - **If the user edits the value between the popups, start again at level 0.** Cancel at any popup
   sends nothing.
 - STEP_1 carries `consumption_delta`, `average_delta` and `max_reasonable_delta` for the popup text;
-  STEP_2 carries `consumption_delta`. Show the delta with the unit.
+  STEP_2 carries `consumption_delta`. Show the delta with the unit. `average_delta` can be `null`
+  for a member without readings in the months they see (epic E16): leave the "usually" part out.
 - Disable the submit button while a request is in flight; a double click with the same value is
   a harmless no-op on the backend, but a second popup chain is confusing.
 - Other outcomes to handle on this form:
@@ -919,3 +920,8 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
   `409 NOT_CONFIRMABLE_YET` "Another board member confirms this, or you after <date>"; `409
   RESTORE_WINDOW_PASSED` "More than 14 days have passed".
 - Never show who acted to the person concerned; names appear only on the board's pages.
+- **Shorter reading histories (O6):** a member's apartment readings and consumption chart start at
+  the month before their membership started (`periods` is shorter); staff see every period. Do not
+  pad the chart with empty months before it, and do not call it "no data". The hints
+  (`average_delta`, `previous_delta`) count only those months, so they are `null` more often; the
+  anomaly popup's `average_delta` can be `null` too.

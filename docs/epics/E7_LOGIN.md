@@ -31,8 +31,8 @@ docs/API.md sections 0 and 7, docs/ARCHITECTURE.md section 4 and docs/FRONTEND_G
     the chairman's invitations (single, bulk or confirmed join codes, E13 section 6b).
 - **"Replace tenant" closes the old access and invites a new person.** An account is never handed
   over to another person, because it carries personal things: the notification feed, linked chats
-  and browsers, sessions, forum comments, preferences. The meter history belongs to the apartment
-  and stays.
+  and browsers, sessions, forum comments, preferences. The meter history stays with the apartment;
+  a new member sees it from the month before they joined (epic E16, decision 9).
 - **Sessions:** a week without a visit means a new sign-in.
 - **Demo mode stays on everywhere for now** (local, dev, prod), and external notification channels
   stay off in it (E1 10.10). Login works in demo mode too. Login e-mails in demo mode go out only

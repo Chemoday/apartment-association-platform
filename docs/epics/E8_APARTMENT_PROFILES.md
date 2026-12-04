@@ -72,8 +72,9 @@ From 2026-11-05:
 - `GET /api/v1/meters/apartments/{apartment_id}/readings` (chairman, board, accountant, and the
   apartment's own members): the apartment's meters with one reading per period, newest period
   first, at most 24 periods. Each reading carries its value, consumption and source
-  (`AUTO_ESTIMATED` marks an estimate). The history belongs to the apartment, so a new resident
-  also sees older readings. The resident's 12-month chart has its own call,
+  (`AUTO_ESTIMATED` marks an estimate). Changed by epic E16 (decision 9): a member sees the
+  periods from the month before their membership started onward, the staff see all. The
+  resident's 12-month chart has its own call,
   `GET /api/v1/meters/apartments/{apartment_id}/consumption` (docs/API.md section 3), which
   sums these readings per month and resource type.
 - The router layer combines nothing: the frontend calls property for the card and meters for the

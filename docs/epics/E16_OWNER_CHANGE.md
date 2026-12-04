@@ -1,8 +1,8 @@
 # E16. Ending an owner's access to an object (a sale, a death, an inheritance)
 
-- **Phase:** 2. **Status:** designed with the owner (2026-12-04); O1-O5 implemented in the first
-  pull request (contract in docs/API.md section 7, "Ending owner access"); O6 (readings) in the
-  second. **Epic issue:**
+- **Phase:** 2. **Status:** designed with the owner (2026-12-04); O1-O6 implemented in one pull
+  request (contract in docs/API.md section 7, "Ending owner access", and section 3 for the
+  readings). **Epic issue:**
   [#230](https://github.com/Chemoday/apartment-association-platform/issues/230). Planning record:
   docs/cli_planning/2026-12-04-owner-change.md. Comes from docs/BACKLOG.md B-10.
 - **Goal:** when an apartment, a parking space or a garage (epic E14) changes hands, the old
@@ -180,7 +180,7 @@ Pull request 1 (contract first):
   owner is added, **O4e** the mistaken-invitation undo.
 - **O5** reading the log.
 
-Pull request 2:
+Then, in the same pull request (the owner, 2026-12-04: it is small enough):
 - **O6** the readings rule (decision 9): contract, then the filter in module `meters`.
 
 ## 8. Later (no reader now)

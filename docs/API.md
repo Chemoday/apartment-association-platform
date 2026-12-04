@@ -698,7 +698,9 @@ Returns the resident's apartment meters, previous readings, current period statu
 whose next submission goes to P, else M; if that period does not exist (the job has not run
 yet), the latest period that is `OPEN_FOR_RESIDENTS`, else the latest period overall. `period` is
 `null` when the building has no periods yet. Only active meters of the user's own apartments are
-listed.
+listed. For a `period_code` before a member's first period of an object (the month before their
+membership started, epic E16), that object's meters come without `reading`, `previous_value`,
+`average_delta` and `previous_delta`; the staff see every period.
 ```json
 {
   "period": { "period_code": "2026-10", "status": "OPEN_FOR_RESIDENTS", "due_date": "2026-11-04T21:59:59Z" },
@@ -751,6 +753,7 @@ Consumption hints, so the client can show "your usual consumption is about 4.2 m
 - `average_delta`: the meter's 3-period average before this period, exactly the value the anomaly check uses (docs/ROADMAP_MVP.md, section C: only `RESIDENT`, `ADMIN_OVERRIDE` and `IOT_WEBHOOK` readings that are not confirmed anomalies count). `null` when there is no such history.
 - `previous_delta`: the consumption of the latest earlier period that has a reading for the meter (any source). `null` when there is none.
 - Both are `null` when `period` is `null`. There is no comparison with the rest of the building: other apartments' consumption is not shown to residents.
+- For a member both count only the periods they see (epic E16: from the month before their membership started), also `next_submission.average_delta`; earlier consumption was someone else's. The anomaly check itself still uses the meter's whole history, so a member's `average_delta` can differ from the one the check used. The staff get the full values.
 
 ### `GET /api/v1/meters/periods`
 The reading periods of the user's building, newest first, for a period selector and the archive of exports. Any user of the building.
@@ -834,7 +837,7 @@ Who may submit, and in which period status:
   "message": "New reading cannot be lower than previous reading (124.000)."
 }
 ```
-`409 Conflict`, popup #1 (`confirmation_level == 0` and delta > threshold):
+`409 Conflict`, popup #1 (`confirmation_level == 0` and delta > threshold). The check uses the meter's whole history; a member is shown in `average_delta` only the average of the periods they see (epic E16), `null` when there is none:
 ```json
 {
   "error_code": "ANOMALY_CONFIRMATION_STEP_1",
@@ -950,7 +953,7 @@ Transitions period status (OPEN_FOR_RESIDENTS ↔ REVIEW_BY_BOARD ↔ LOCKED).
 
 ### `GET /api/v1/meters/readings/{reading_id}/history`
 Returns chronological audit trail from meters_reading_logs.
-- Visible to `CHAIRMAN`, `BOARD` and `ACCOUNTANT`, and to members of the meter's apartment. Anyone else gets `404 READING_NOT_FOUND`.
+- Visible to `CHAIRMAN`, `BOARD` and `ACCOUNTANT`, and to members of the meter's apartment for a reading of a period they may see (see "Which periods a member sees" below). Anyone else gets `404 READING_NOT_FOUND`.
 - The actor is shown only as a masked author badge (`null` for the system), never as a name or user id.
 - Response: `{"reading_id", "meter_id", "period_code", "entries": [{"changed_at", "old_value", "new_value", "source", "reason", "changed_by": {"display_label", "role_badge"} | null}]}`.
 
@@ -958,10 +961,15 @@ Returns chronological audit trail from meters_reading_logs.
 The reading history of one apartment across periods (epic E8, task P1): the apartment card of the
 board, and later the resident's consumption chart.
 - Visible to `CHAIRMAN`, `BOARD` and `ACCOUNTANT` for every apartment of the building, and to the
-  active members of that apartment. The history belongs to the apartment, so a new resident also
-  sees the readings from before they moved in. Anyone else, and an unknown apartment, gets
+  active members of that apartment. Anyone else, and an unknown apartment, gets
   `404 APARTMENT_NOT_FOUND`.
-- `periods` are the building's latest 24 periods, newest first, with or without readings.
+- **Which periods a member sees** (epic E16, decision 9; it ends E8's "the history belongs to the
+  apartment"): an owner, tenant or resident sees the periods from the month before the month
+  their membership started (`since`, in the installation's time zone: the handover reading)
+  onward; earlier readings belonged to someone else. `CHAIRMAN`, `BOARD` and `ACCOUNTANT` see
+  every period, also for an object they live in. A returning member sees from their new start.
+- `periods` are the building's latest 24 periods the caller may see, newest first, with or
+  without readings.
 - `meters` are the apartment's active meters, plus replaced meters that have a reading in those
   periods (`is_active: false`), by resource type and location.
 - Each meter's `readings` are newest first and only for periods that have one; a period without a
@@ -993,11 +1001,13 @@ One apartment's consumption per month, ready for a chart (the resident's 12-mont
 board's apartment card).
 - Visible to the same people as `GET /meters/apartments/{apartment_id}/readings`: `CHAIRMAN`,
   `BOARD` and `ACCOUNTANT` for every apartment of the building, and the active members of that
-  apartment. Anyone else, and an unknown apartment, gets `404 APARTMENT_NOT_FOUND`.
+  apartment, with the same periods (a member: from the month before their membership started).
+  Anyone else, and an unknown apartment, gets `404 APARTMENT_NOT_FOUND`.
 - `months`: how many of the building's latest periods, 1 to 24, default 12. Anything else is
   `422 VALIDATION_ERROR`.
 - `periods` are those periods **oldest first** (chart order), with their status, so a chart can
-  mark the month that is still open. A building with fewer periods returns fewer.
+  mark the month that is still open. A building with fewer periods returns fewer, and so does a
+  member for the months before the one before their membership started.
 - `resources` has one series per resource type and unit of the apartment's meters (active ones,
   plus replaced ones with a reading in those periods), alphabetically by `resource_type`, then
   `unit`; pick a chart colour by `resource_type`, not by position. Each series has one entry per
