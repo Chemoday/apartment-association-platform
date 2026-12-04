@@ -30,6 +30,9 @@ def _compose(name: str) -> dict:
     return yaml.safe_load((DEPLOY / name).read_text())
 
 
+CADDY_IMAGE = _compose("edge/docker-compose.yml")["services"]["caddy"]["image"]
+
+
 @pytest.mark.parametrize("compose_file", ["docker-compose.deploy.yml", "edge/docker-compose.yml"])
 def test_every_service_rotates_its_logs_and_has_a_memory_limit(compose_file: str) -> None:
     for name, service in _compose(compose_file)["services"].items():
@@ -472,7 +475,7 @@ def _caddy_validate(etc_caddy: Path, *env: str) -> subprocess.CompletedProcess[s
     return subprocess.run(
         [
             "docker", "run", "--rm", "-v", f"{etc_caddy}:/etc/caddy:ro",
-            *[arg for pair in env for arg in ("-e", pair)], "caddy:2.8.4-alpine",
+            *[arg for pair in env for arg in ("-e", pair)], CADDY_IMAGE,
             "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile",
         ],
         capture_output=True,
@@ -639,3 +642,38 @@ def test_every_script_that_starts_the_edge_creates_and_uses_its_networks() -> No
     assert '"$AAP_ROOT/edge/networks.project.yml"' in check
     uninstall = (DEPLOY.parent / "install" / "uninstall.sh").read_text()
     assert "docker network rm aap-edge-site aap-edge" in uninstall
+
+
+def test_containers_hold_no_rights_they_do_not_use() -> None:
+    """Epic E17 H2: the backend needs no capability; the database entrypoint still needs root's
+    rights to own its data directory; the edge proxy only binds ports 80 and 443."""
+    deploy = _compose("docker-compose.deploy.yml")["services"]
+    caddy = _compose("edge/docker-compose.yml")["services"]["caddy"]
+    for service in (deploy["backend"], deploy["db"], caddy):
+        assert service["security_opt"] == ["no-new-privileges:true"]
+    assert deploy["backend"]["cap_drop"] == ["ALL"] and "cap_add" not in deploy["backend"]
+    assert "cap_drop" not in deploy["db"] and "cap_add" not in deploy["db"]
+    assert caddy["cap_drop"] == ["ALL"] and caddy["cap_add"] == ["NET_BIND_SERVICE"]
+
+
+def test_third_party_images_are_pinned_by_digest_in_one_place() -> None:
+    """A tag may bring another image on any pull; each image has a single pin, and the scripts
+    read the edge image from the edge compose file instead of repeating it."""
+    pinned = re.compile(r"^[a-z0-9./-]+:[\w.-]+@sha256:[0-9a-f]{64}$")
+    db = _compose("docker-compose.deploy.yml")["services"]["db"]["image"]
+    assert pinned.match(db), db
+    assert pinned.match(CADDY_IMAGE), CADDY_IMAGE
+    scripts = [
+        DEPLOY / "bootstrap.sh",
+        DEPLOY.parent / "install" / "install.sh",
+        DEPLOY / "deploy.sh",
+        DEPLOY / "host" / "check.sh",
+    ]
+    for script in scripts:
+        text = script.read_text()
+        assert not re.search(r"\b(caddy|postgres):\d", text), script.name
+    read_pin = "sed -n 's/^ *image: *//p'"
+    assert read_pin in (DEPLOY / "bootstrap.sh").read_text()
+    assert read_pin in (DEPLOY.parent / "install" / "install.sh").read_text()
+    edge_file = (DEPLOY / "edge" / "docker-compose.yml").read_text()
+    assert re.findall(r"^ *image: *(.+)$", edge_file, re.M) == [CADDY_IMAGE]

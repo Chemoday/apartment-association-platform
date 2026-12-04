@@ -33,7 +33,6 @@ IMAGE="ghcr.io/${REPO,,}"
 BACKEND="aap-${ENV_NAME}-backend-1"
 APP_UID=1000  # the backend's user in its image; it owns the files directory
 DISK_BUDGET_GB=15
-CADDY_IMAGE=caddy:2.8.4-alpine
 # The version this installer belongs to: .github/scripts/build-release.sh sets it in the installer
 # of a release; empty in the repository (docs/DEPLOYMENT.md "Versions and releases").
 RELEASE_VERSION=""
@@ -842,9 +841,11 @@ start_edge() {
     cp "$release/install/Caddyfile" "$release/deploy/edge/environment.caddy" "$staged/"
     chmod 755 "$staged"
     chmod 644 "$staged"/*
-    local checked
+    local checked caddy_image
+    # The edge image comes from the release's edge compose file, its only pin (epic E17 H2).
+    caddy_image=$(sed -n 's/^ *image: *//p' "$release/deploy/edge/docker-compose.yml")
     if ! checked=$(docker run --rm -v "$staged:/etc/caddy:ro" -e SITE_HOST="$SITE_HOST" -e TLS_MODE="$TLS_MODE" \
-        "$CADDY_IMAGE" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1); then
+        "$caddy_image" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1); then
         rm -rf "$staged"
         printf '%s\n' "$checked" | tail -n 5 >&2
         die "edge: the proxy configuration does not validate"

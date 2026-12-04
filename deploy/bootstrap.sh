@@ -123,8 +123,10 @@ install -d -o root -g root -m 755 "$AAP_ROOT/edge/caddy"
 # Validate the new Caddyfile before it replaces the running one: a broken edge would take down
 # every environment. A change of the edge compose file recreates the container (a few seconds
 # offline for dev and prod).
+# The edge image comes from the edge compose file, its only pin (epic E17 H2).
+caddy_image=$(sed -n 's/^ *image: *//p' "$HERE/edge/docker-compose.yml")
 if ! validate_output=$(docker run --rm -v "$HERE/edge:/etc/caddy:ro" -e HTTPS_PORT="$HTTPS_PORT" \
-    -e PROD_HOST="$PROD_HOST" -e DEV_HOST="$DEV_HOST" caddy:2.8.4-alpine \
+    -e PROD_HOST="$PROD_HOST" -e DEV_HOST="$DEV_HOST" "$caddy_image" \
     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1); then
     echo "$validate_output" | tail -5 >&2
     echo "edge/Caddyfile does not validate; the running edge proxy was left as it is" >&2

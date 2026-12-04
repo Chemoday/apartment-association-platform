@@ -16,8 +16,14 @@ x-logging: &logging
 
 services:
   db:
-    image: postgres:16-alpine
+    # Pinned by digest (epic E17 H2): a new database image restarts the database, so it changes
+    # only on purpose (docs/DEPLOYMENT.md "Resource limits and disk hygiene").
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
+    # Its entrypoint still needs root's rights to own the data directory and switch to postgres;
+    # nothing in it may gain more.
+    security_opt:
+      - no-new-privileges:true
     # The write-ahead log may otherwise grow to 1 GB per instance; temp files are capped per session.
     command: ["postgres", "-c", "max_wal_size=256MB", "-c", "temp_file_limit=512MB"]
     mem_limit: 384m
@@ -43,6 +49,11 @@ services:
     image: ${IMAGE_REF:?set by deploy.sh}
     pull_policy: never
     restart: unless-stopped
+    # The app runs as uid 1000 and needs no capability (epic E17 H2).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # Two password hashes at a time need 128 MB (E7) and re-encoding one photo 30-75 MB (E11).
     # The CPU cap leaves the event loop room while a worker thread encodes a photo.
     mem_limit: 512m
