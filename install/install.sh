@@ -33,7 +33,6 @@ IMAGE="ghcr.io/${REPO,,}"
 BACKEND="aap-${ENV_NAME}-backend-1"
 APP_UID=1000  # the backend's user in its image; it owns the files directory
 DISK_BUDGET_GB=15
-CADDY_IMAGE=caddy:2.8.4-alpine
 # The version this installer belongs to: .github/scripts/build-release.sh sets it in the installer
 # of a release; empty in the repository (docs/DEPLOYMENT.md "Versions and releases").
 RELEASE_VERSION=""
@@ -842,19 +841,28 @@ start_edge() {
     cp "$release/install/Caddyfile" "$release/deploy/edge/environment.caddy" "$staged/"
     chmod 755 "$staged"
     chmod 644 "$staged"/*
-    local checked
+    local checked caddy_image
+    # The edge image comes from the release's edge compose file, its only pin (epic E17 H2).
+    caddy_image=$(sed -n 's/^ *image: *//p' "$release/deploy/edge/docker-compose.yml")
     if ! checked=$(docker run --rm -v "$staged:/etc/caddy:ro" -e SITE_HOST="$SITE_HOST" -e TLS_MODE="$TLS_MODE" \
-        "$CADDY_IMAGE" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1); then
+        "$caddy_image" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1); then
         rm -rf "$staged"
         printf '%s\n' "$checked" | tail -n 5 >&2
         die "edge: the proxy configuration does not validate"
     fi
-    install -m 644 "$release/deploy/edge/docker-compose.yml" "$AAP_ROOT/edge/"
+    install -m 644 "$release/deploy/edge/docker-compose.yml" "$release/deploy/edge/networks.site.yml" \
+        "$AAP_ROOT/edge/"
     install -m 644 "$staged/Caddyfile" "$staged/environment.caddy" "$AAP_ROOT/edge/caddy/"
     rm -rf "$staged"
     printf 'HTTPS_PORT=443\nSITE_HOST=%s\nTLS_MODE=%s\n' "$SITE_HOST" "$TLS_MODE" > "$AAP_ROOT/edge/.env"
-    docker network inspect aap-edge > /dev/null 2>&1 || docker network create aap-edge > /dev/null
-    local edge=(docker compose -p aap-edge -f "$AAP_ROOT/edge/docker-compose.yml" --env-file "$AAP_ROOT/edge/.env")
+    # The site's own edge network (epic E17, H1), plus the shared network of older releases, kept
+    # while a rollback to one of them is possible (deploy/edge/networks.site.yml).
+    local network
+    for network in "aap-edge-$ENV_NAME" aap-edge; do
+        docker network inspect "$network" > /dev/null 2>&1 || docker network create "$network" > /dev/null
+    done
+    local edge=(docker compose -p aap-edge -f "$AAP_ROOT/edge/docker-compose.yml"
+        -f "$AAP_ROOT/edge/networks.site.yml" --env-file "$AAP_ROOT/edge/.env")
     "${edge[@]}" up -d --remove-orphans > /dev/null 2>&1 || die "edge: the proxy did not start"
     local _
     for _ in $(seq 1 15); do

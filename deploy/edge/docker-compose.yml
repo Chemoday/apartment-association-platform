@@ -1,11 +1,21 @@
 # The only containers of this project that bind host ports. Started as project "aap-edge" by
 # bootstrap.sh on the project's VPS (PROD_HOST, DEV_HOST) and by install/install.sh on an
 # association's own VPS (SITE_HOST, TLS_MODE); settings come from /opt/aap/edge/.env. None of the
-# hosts is required here: each Caddyfile is validated before it is used.
+# hosts is required here: each Caddyfile is validated before it is used. The networks of the host
+# come from a layout file given after this one: networks.project.yml (prod, dev; bootstrap.sh) or
+# networks.site.yml (site; install/install.sh).
 services:
   caddy:
-    image: caddy:2.8.4-alpine
+    # Pinned by digest (epic E17 H2); bootstrap.sh and install.sh read the image from this line.
+    image: caddy:2.8.4-alpine@sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17
     restart: unless-stopped
+    # Only binding ports 80 and 443 needs a capability.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     mem_limit: 256m
     pids_limit: 200
     logging:
@@ -28,14 +38,7 @@ services:
       - ./caddy:/etc/caddy:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks:
-      - edge
 
 volumes:
   caddy_data:
   caddy_config:
-
-networks:
-  edge:
-    external: true
-    name: aap-edge

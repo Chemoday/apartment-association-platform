@@ -72,6 +72,21 @@ exec 9> "$AAP_ROOT/releases/.deploy.lock"
 flock -s 9
 
 pull_image
+
+# The environment's own edge network (epic E17, H1). bootstrap.sh and install.sh create it and the
+# edge proxy joins it from its layout file; until they run again after this change, the deploy
+# creates the network and attaches a running edge proxy itself, so the site stays reachable.
+EDGE_NETWORK="aap-edge-$ENV_NAME"
+EDGE_PROXY=aap-edge-caddy-1  # service "caddy" of the edge Compose project "aap-edge"
+docker network inspect "$EDGE_NETWORK" > /dev/null 2>&1 || docker network create "$EDGE_NETWORK" > /dev/null
+# The container's own list of networks also covers a stopped edge proxy.
+if edge_networks=$(docker container inspect "$EDGE_PROXY" \
+    --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' 2> /dev/null) \
+    && [[ " $edge_networks " != *" $EDGE_NETWORK "* ]]; then
+    log "attaching the edge proxy to $EDGE_NETWORK"
+    docker network connect "$EDGE_NETWORK" "$EDGE_PROXY"
+fi
+
 log "starting $SHA (previous: ${previous:-none})"
 
 # --wait blocks until every service reports healthy; the backend healthcheck hits /health/ready.

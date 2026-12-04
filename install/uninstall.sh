@@ -48,7 +48,7 @@ for project in aap-site aap-edge; do
     mapfile -t ids < <(docker network ls -q --filter "$label")
     [[ ${#ids[@]} -eq 0 ]] || docker network rm "${ids[@]}" > /dev/null
 done
-docker network rm aap-edge > /dev/null 2>&1 || true
+docker network rm aap-edge-site aap-edge > /dev/null 2>&1 || true
 if [[ -n "$image" ]]; then
     mapfile -t ids < <(docker image ls "$image" -q | sort -u)
     [[ ${#ids[@]} -eq 0 ]] || docker image rm -f "${ids[@]}" > /dev/null 2>&1 || true

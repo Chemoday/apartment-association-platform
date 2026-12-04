@@ -1,0 +1,17 @@
+# The edge network of an association's own VPS (install/install.sh): the edge proxy and the site's
+# backend only (docs/DEPLOYMENT.md "Topology", epic E17 H1).
+services:
+  caddy:
+    networks:
+      - site
+      - legacy
+
+networks:
+  site:
+    external: true
+    name: aap-edge-site
+  # The shared network of releases before epic E17: kept while a rollback to such a release is
+  # possible, so its backend stays reachable. No new backend joins it.
+  legacy:
+    external: true
+    name: aap-edge

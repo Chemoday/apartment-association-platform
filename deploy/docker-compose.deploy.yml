@@ -3,7 +3,8 @@
 #   FILES_IN_DEMO, ENABLED_PLUGINS, INSTANCE_ID) from deploy/environments/<env>.env through
 #   deploy.sh, POSTGRES_PASSWORD and the other secrets from /opt/aap/<env>/.env. Without its
 #   settings an environment is a real installation: no demo mode, no seed.
-# No host ports are published: Caddy (deploy/edge) reaches the backend over the "aap-edge" network.
+# No host ports are published: Caddy (deploy/edge) reaches the backend over the environment's own
+# edge network "aap-edge-<env>", which holds the edge proxy and this backend only (epic E17, H1).
 #
 # Limits (docs/DEPLOYMENT.md "Resource limits"): several instances and unrelated services share
 # the host, so no container may grow without a bound. Logs are rotated per service.
@@ -15,8 +16,14 @@ x-logging: &logging
 
 services:
   db:
-    image: postgres:16-alpine
+    # Pinned by digest (epic E17 H2): a new database image restarts the database, so it changes
+    # only on purpose (docs/DEPLOYMENT.md "Resource limits and disk hygiene").
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
+    # Its entrypoint still needs root's rights to own the data directory and switch to postgres;
+    # nothing in it may gain more.
+    security_opt:
+      - no-new-privileges:true
     # The write-ahead log may otherwise grow to 1 GB per instance; temp files are capped per session.
     command: ["postgres", "-c", "max_wal_size=256MB", "-c", "temp_file_limit=512MB"]
     mem_limit: 384m
@@ -29,7 +36,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
-      - internal
+      - private
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "app", "-d", "app"]
       interval: 30s
@@ -42,6 +49,11 @@ services:
     image: ${IMAGE_REF:?set by deploy.sh}
     pull_policy: never
     restart: unless-stopped
+    # The app runs as uid 1000 and needs no capability (epic E17 H2).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # Two password hashes at a time need 128 MB (E7) and re-encoding one photo 30-75 MB (E11).
     # The CPU cap leaves the event loop room while a worker thread encodes a photo.
     mem_limit: 512m
@@ -60,8 +72,9 @@ services:
     logging: *logging
     environment:
       DATABASE_URL: postgresql+asyncpg://app:${POSTGRES_PASSWORD}@db:5432/app
-      # uvicorn trusts X-Forwarded-For from any peer here: no host port is published, so only the
-      # edge reaches the backend, and the edge overwrites the header (docs/ARCHITECTURE.md 4.8).
+      # uvicorn trusts X-Forwarded-For from any peer here: no host port is published and the edge
+      # network of this environment holds only the edge proxy and this backend, so only the edge
+      # reaches it, and the edge overwrites the header (docs/ARCHITECTURE.md 4.8).
       FORWARDED_ALLOW_IPS: "*"
       # The environment's name (dev, prod); an association's own VPS sets prod (install/).
       ENVIRONMENT: ${ENVIRONMENT:-${APP_ENV:?set by deploy.sh}}
@@ -104,7 +117,7 @@ services:
       db:
         condition: service_healthy
     networks:
-      internal: {}
+      private: {}
       edge:
         aliases:
           - aap-${APP_ENV}-backend
@@ -122,7 +135,12 @@ volumes:
   pgdata:
 
 networks:
-  internal: {}
+  # No route out: the database never talks to the internet; the backend reaches mail servers and
+  # AI providers through its edge network. A new name for the former network "internal": Compose
+  # does not change the settings of a network that already exists, so only a new one is internal.
+  private:
+    internal: true
+  # One per environment (dev, prod, site), created by bootstrap.sh, install.sh or deploy.sh.
   edge:
     external: true
-    name: aap-edge
+    name: aap-edge-${APP_ENV}
