@@ -18,6 +18,7 @@ from sqlalchemy import select, text
 from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
+from src.core.heartbeat import register_loop
 from src.modules.property.events import EnergyCertificateExpiring
 from src.modules.property.models import Building, BuildingRegistryRecord
 from src.modules.property.registry import load_block
@@ -125,9 +126,11 @@ class RegistryWatch:
 
 async def run_watch_loop(watch: RegistryWatch) -> None:
     """Run until cancelled: one tick, then wait 6 hours."""
+    beat = register_loop("registry-watch", WATCH_INTERVAL)
     while True:
         try:
             await watch.tick()
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("registry_watch_failed")
         await _sleep(WATCH_INTERVAL.total_seconds())

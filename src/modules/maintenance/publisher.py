@@ -21,6 +21,7 @@ from src.core.config import Settings
 from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
+from src.core.heartbeat import register_loop
 from src.modules.maintenance.models import Occurrence, Task
 from src.modules.maintenance.schemas import OccurrenceStatus, TaskStatus
 from src.modules.maintenance.service import MaintenanceService
@@ -114,9 +115,11 @@ class Publisher:
 
 async def run_publisher_loop(publisher: Publisher) -> None:
     """Run until cancelled: one tick, then wait for the next one."""
+    beat = register_loop("maintenance-publisher", PUBLISHER_INTERVAL)
     while True:
         try:
             await publisher.tick()
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops the loop
             logger.exception("maintenance_publisher_failed")
         await _sleep(PUBLISHER_INTERVAL.total_seconds())

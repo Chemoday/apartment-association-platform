@@ -12,6 +12,7 @@ import structlog
 from sqlalchemy import delete, text
 
 from src.core.domain_events import SessionFactory
+from src.core.heartbeat import register_loop
 from src.modules.ai.models import AiUserUsage
 from src.modules.ai.policies import hour_start
 from src.modules.ai.service import USER_ROWS_KEPT
@@ -47,9 +48,11 @@ async def purge_tick(session_factory: SessionFactory, now: datetime | None = Non
 
 async def run_janitor_loop(session_factory_provider: Callable[[], SessionFactory]) -> None:
     """Run until cancelled: one tick, then wait an hour."""
+    beat = register_loop("ai-janitor", INTERVAL)
     while True:
         try:
             await purge_tick(session_factory_provider())
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("ai_janitor_failed")
         await _sleep(INTERVAL.total_seconds())

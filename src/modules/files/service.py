@@ -58,6 +58,7 @@ from src.core.database import session_outbox
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
 from src.core.exceptions import DomainError
+from src.core.heartbeat import register_loop
 from src.core.images import EncodedPhoto, reencode_photo
 from src.modules.files.events import StorageUsageHigh
 from src.modules.files.models import FileAlert, StoredFile
@@ -1319,6 +1320,7 @@ async def run_janitor_loop(
     quota_provider: Callable[[], int] | None = None,
 ) -> None:
     """Run until cancelled: one tick, then wait an hour."""
+    beat = register_loop("files-janitor", JANITOR_INTERVAL)
     while True:
         try:
             await janitor_tick(
@@ -1326,6 +1328,7 @@ async def run_janitor_loop(
                 disk_provider(),
                 quota_bytes=quota_provider() if quota_provider is not None else None,
             )
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("files_janitor_failed")
         await _sleep(JANITOR_INTERVAL.total_seconds())

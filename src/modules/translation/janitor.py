@@ -13,6 +13,7 @@ import structlog
 from sqlalchemy import delete, text
 
 from src.core.domain_events import SessionFactory
+from src.core.heartbeat import register_loop
 from src.modules.translation.models import TranslationCacheRow
 
 logger = structlog.get_logger(__name__)
@@ -50,9 +51,11 @@ async def run_janitor_loop(
     session_factory_provider: Callable[[], SessionFactory], keep_days: int
 ) -> None:
     """Run until cancelled: one tick, then wait an hour."""
+    beat = register_loop("translation-janitor", INTERVAL)
     while True:
         try:
             await expire_tick(session_factory_provider(), keep_days)
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("translation_janitor_failed")
         await _sleep(INTERVAL.total_seconds())

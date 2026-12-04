@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 
 from src.core.config import Settings
 from src.core.domain_events import SessionFactory
+from src.core.heartbeat import register_loop
 from src.modules.auth.access_mails import access_mail_tick
 from src.modules.auth.invitations import InvitationQueueService
 from src.modules.auth.mail import send_queued_mail
@@ -142,9 +143,11 @@ class InvitationQueue:
 
     async def run_loop(self) -> None:
         """Run until cancelled: drain what is due, then wait 30 seconds (retries, the pacing)."""
+        beat = register_loop("auth-invitation-queue", LOOP_INTERVAL)
         while True:
             try:
                 await self.drain()
+                beat()
             except Exception:  # CancelledError is not an Exception, so cancelling still stops it
                 logger.exception("auth_invitation_queue_failed")
             await _sleep(LOOP_INTERVAL.total_seconds())

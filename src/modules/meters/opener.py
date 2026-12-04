@@ -16,6 +16,7 @@ import structlog
 from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
+from src.core.heartbeat import register_loop
 from src.modules.meters.service import ReadingPeriodService
 from src.modules.property.service import BuildingService
 
@@ -66,9 +67,11 @@ class PeriodOpener:
 
 async def run_opener_loop(opener: PeriodOpener) -> None:
     """Run until cancelled: one tick, then wait for the next one."""
+    beat = register_loop("meters-period-opener", OPENER_INTERVAL)
     while True:
         try:
             await opener.tick()
+            beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops the loop
             logger.exception("meters_period_opener_failed")
         await _sleep(OPENER_INTERVAL.total_seconds())
