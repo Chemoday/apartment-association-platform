@@ -37,6 +37,11 @@ same_file "$HERE/ssh-gate.sh" "$AAP_ROOT/bin/ssh-gate" "ssh-gate"
 same_file "$HERE/host/aap-disk-check.sh" "$AAP_ROOT/bin/aap-disk-check" "disk check script"
 same_file "$HERE/host/aap-disk-check.service" /etc/systemd/system/aap-disk-check.service "disk check service"
 same_file "$HERE/host/aap-disk-check.timer" /etc/systemd/system/aap-disk-check.timer "disk check timer"
+same_file "$HERE/host/aap-backup.sh" "$AAP_ROOT/bin/aap-backup" "backup script"
+for unit in aap-backup@.service aap-backup@.timer aap-backup-verify@.service \
+    aap-backup-verify@.timer; do
+    same_file "$HERE/host/$unit" "/etc/systemd/system/$unit" "backup unit $unit"
+done
 
 if grep -qx "HTTPS_PORT=$HTTPS_PORT" "$AAP_ROOT/edge/.env" 2> /dev/null; then
     ok "edge HTTPS port $HTTPS_PORT"
@@ -74,6 +79,18 @@ for env_name in dev prod; do
         grep -q "^$secret=." "$AAP_ROOT/$env_name/.env" 2> /dev/null \
             || diff_ "$env_name: $secret missing in .env"
     done
+    # Backups (docs/DEPLOYMENT.md "Backups"): on where backup.env exists, and then root-only.
+    if [[ -f "$AAP_ROOT/$env_name/backup.env" ]]; then
+        if [[ "$(stat -c '%u %a' "$AAP_ROOT/$env_name/backup.env")" == "0 600" ]] \
+            && systemctl is-active --quiet "aap-backup@$env_name.timer" \
+            && systemctl is-active --quiet "aap-backup-verify@$env_name.timer"; then
+            ok "$env_name: backups on"
+        else
+            diff_ "$env_name: backup.env not root-only 600, or its timers are not active"
+        fi
+    else
+        ok "$env_name: backups off (no backup.env)"
+    fi
     if [[ "$(stat -c '%u %a' "$AAP_ROOT/$env_name/files" 2> /dev/null)" == "1000 700" ]]; then
         ok "$env_name: files directory"
     else

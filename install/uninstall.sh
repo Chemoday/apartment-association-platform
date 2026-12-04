@@ -4,8 +4,9 @@
 #   bash /opt/aap/bin/uninstall.sh --delete-data [--yes]
 #
 # Removes the containers, volumes (the database, the certificates) and networks of the site and its
-# proxy, the platform's images, the disk check timer and /opt/aap. Docker itself stays. There is no
-# way back: the residents' data are gone (backups come with R6).
+# proxy, the platform's images, the disk check and backup timers and /opt/aap. Docker itself stays.
+# There is no way back on this server: the residents' data are gone, except in the backup
+# repository named in site/backup.env (docs/DEPLOYMENT.md "Backups"), which stays as it is.
 set -euo pipefail
 
 AAP_ROOT=${AAP_ROOT:-/opt/aap}
@@ -54,8 +55,13 @@ if [[ -n "$image" ]]; then
     [[ ${#ids[@]} -eq 0 ]] || docker image rm -f "${ids[@]}" > /dev/null 2>&1 || true
 fi
 if command -v systemctl > /dev/null; then
-    systemctl disable --now aap-disk-check.timer > /dev/null 2>&1 || true
-    rm -f /etc/systemd/system/aap-disk-check.service /etc/systemd/system/aap-disk-check.timer
+    for timer in aap-disk-check.timer aap-backup@ aap-backup-verify@; do
+        [[ "$timer" == *@ ]] && timer="${timer}site.timer"
+        systemctl disable --now "$timer" > /dev/null 2>&1 || true
+    done
+    rm -f /etc/systemd/system/aap-disk-check.service /etc/systemd/system/aap-disk-check.timer \
+        /etc/systemd/system/aap-backup@.service /etc/systemd/system/aap-backup@.timer \
+        /etc/systemd/system/aap-backup-verify@.service /etc/systemd/system/aap-backup-verify@.timer
     systemctl daemon-reload || true
 fi
 rm -rf -- "$AAP_ROOT"

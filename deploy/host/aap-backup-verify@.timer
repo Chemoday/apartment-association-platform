@@ -1,0 +1,11 @@
+# Installed by deploy/bootstrap.sh and install/install.sh; enabled with aap-backup@<env>.timer.
+[Unit]
+Description=Daily check of the newest backup of the %i environment
+
+[Timer]
+OnCalendar=*-*-* 04:47:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
