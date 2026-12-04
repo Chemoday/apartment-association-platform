@@ -50,8 +50,8 @@ from src.modules.auth.schemas import (
     EndRequestMails,
     EndRequestsResponse,
     EndRequestView,
-    LogEntryView,
     MailState,
+    MembershipLogEntryView,
     MembershipLogResponse,
     ObjectMembersResponse,
     ObjectMemberView,
@@ -486,7 +486,7 @@ class OwnerAccessService:
 
         return MembershipLogResponse(
             entries=[
-                LogEntryView(
+                MembershipLogEntryView(
                     log_id=e.log_id,
                     created_at=e.created_at,
                     action=e.action,

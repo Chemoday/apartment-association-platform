@@ -11863,7 +11863,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/src__modules__maintenance__schemas__LogEntryView"
+                    "$ref": "#/components/schemas/LogEntryView"
                   },
                   "title": "Response List Log Api V1 Maintenance Log Get"
                 }
@@ -11957,7 +11957,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/src__modules__maintenance__schemas__LogEntryView"
+                  "$ref": "#/components/schemas/LogEntryView"
                 }
               }
             }
@@ -16244,7 +16244,7 @@
       "ClosedOccurrence": {
         "properties": {
           "entry": {
-            "$ref": "#/components/schemas/src__modules__maintenance__schemas__LogEntryView"
+            "$ref": "#/components/schemas/LogEntryView"
           },
           "task": {
             "$ref": "#/components/schemas/TaskView"
@@ -19745,6 +19745,92 @@
         "type": "object",
         "title": "LogEdit"
       },
+      "LogEntryView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Task Id"
+          },
+          "task_title": {
+            "type": "string",
+            "title": "Task Title"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LogKind"
+          },
+          "planned_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Planned Date"
+          },
+          "closed_on": {
+            "type": "string",
+            "format": "date",
+            "title": "Closed On"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "recorded_by": {
+            "$ref": "#/components/schemas/AuthorBadgeDTO"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recorded At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AuthorBadgeDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "task_id",
+          "task_title",
+          "kind",
+          "planned_date",
+          "closed_on",
+          "note",
+          "cost",
+          "recorded_by",
+          "recorded_at",
+          "updated_at",
+          "updated_by"
+        ],
+        "title": "LogEntryView",
+        "description": "`cost` as a decimal string with 2 decimals; who recorded it by name (the board)."
+      },
       "LogKind": {
         "type": "string",
         "enum": [
@@ -20096,11 +20182,141 @@
         "title": "MembershipAction",
         "description": "What a row of the membership log records (epic E16, docs/SCHEMA.md section 2)."
       },
+      "MembershipLogEntryView": {
+        "properties": {
+          "log_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Log Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "action": {
+            "$ref": "#/components/schemas/MembershipAction"
+          },
+          "apartment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apartment Id"
+          },
+          "apartment_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apartment Label"
+          },
+          "relation_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RelationType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subject_label": {
+            "type": "string",
+            "title": "Subject Label"
+          },
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "actor_is_party": {
+            "type": "boolean",
+            "title": "Actor Is Party"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EndReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "building_role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildingRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Request Id"
+          },
+          "corrects_log_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Corrects Log Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "log_id",
+          "created_at",
+          "action",
+          "apartment_id",
+          "apartment_label",
+          "relation_type",
+          "subject_label",
+          "actor",
+          "actor_is_party",
+          "reason_code",
+          "building_role",
+          "end_request_id",
+          "corrects_log_id"
+        ],
+        "title": "MembershipLogEntryView"
+      },
       "MembershipLogResponse": {
         "properties": {
           "entries": {
             "items": {
-              "$ref": "#/components/schemas/src__modules__auth__schemas__LogEntryView"
+              "$ref": "#/components/schemas/MembershipLogEntryView"
             },
             "type": "array",
             "title": "Entries"
@@ -24838,222 +25054,6 @@
           "tasks"
         ],
         "title": "YearReport"
-      },
-      "src__modules__auth__schemas__LogEntryView": {
-        "properties": {
-          "log_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Log Id"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "action": {
-            "$ref": "#/components/schemas/MembershipAction"
-          },
-          "apartment_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Apartment Id"
-          },
-          "apartment_label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Apartment Label"
-          },
-          "relation_type": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RelationType"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "subject_label": {
-            "type": "string",
-            "title": "Subject Label"
-          },
-          "actor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Actor"
-          },
-          "actor_is_party": {
-            "type": "boolean",
-            "title": "Actor Is Party"
-          },
-          "reason_code": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EndReason"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "building_role": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/BuildingRole"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "end_request_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "End Request Id"
-          },
-          "corrects_log_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Corrects Log Id"
-          }
-        },
-        "type": "object",
-        "required": [
-          "log_id",
-          "created_at",
-          "action",
-          "apartment_id",
-          "apartment_label",
-          "relation_type",
-          "subject_label",
-          "actor",
-          "actor_is_party",
-          "reason_code",
-          "building_role",
-          "end_request_id",
-          "corrects_log_id"
-        ],
-        "title": "LogEntryView"
-      },
-      "src__modules__maintenance__schemas__LogEntryView": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "task_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Task Id"
-          },
-          "task_title": {
-            "type": "string",
-            "title": "Task Title"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/LogKind"
-          },
-          "planned_date": {
-            "type": "string",
-            "format": "date",
-            "title": "Planned Date"
-          },
-          "closed_on": {
-            "type": "string",
-            "format": "date",
-            "title": "Closed On"
-          },
-          "note": {
-            "type": "string",
-            "title": "Note"
-          },
-          "cost": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cost"
-          },
-          "recorded_by": {
-            "$ref": "#/components/schemas/AuthorBadgeDTO"
-          },
-          "recorded_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Recorded At"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          },
-          "updated_by": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AuthorBadgeDTO"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "task_id",
-          "task_title",
-          "kind",
-          "planned_date",
-          "closed_on",
-          "note",
-          "cost",
-          "recorded_by",
-          "recorded_at",
-          "updated_at",
-          "updated_by"
-        ],
-        "title": "LogEntryView",
-        "description": "`cost` as a decimal string with 2 decimals; who recorded it by name (the board)."
       }
     },
     "securitySchemes": {
