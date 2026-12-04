@@ -70,6 +70,8 @@ Section 12 (uploaded files) adds `UPLOAD_INTERRUPTED` (400), `UPLOADS_DISABLED` 
 
 Section 7 adds `INVALID_CREDENTIALS`, `SESSION_EXPIRED` (401), `CSRF_CHECK_FAILED`, `REAUTHENTICATION_REQUIRED` (403), `SESSION_NOT_FOUND`, `INVITATION_NOT_FOUND`, `USER_NOT_FOUND` (404), `EMAIL_ALREADY_REGISTERED`, `TENANT_LIMIT_REACHED`, `INVITATION_ALREADY_PENDING`, `INVITATION_ACCEPTED`, `INVITATION_NO_LONGER_VALID`, `LAST_CHAIRMAN` (409) and `PASSWORD_TOO_WEAK` (422); it reuses `RATE_LIMITED` (429) of section 6. `INVALID_CREDENTIALS`, `REAUTHENTICATION_REQUIRED` and `PASSWORD_TOO_WEAK` exist since A5.
 
+Epic E16 (section 7, "Ending owner access") adds `ACTOR_IS_PARTY`, `PROPOSER_NOT_ALLOWED` (403), `END_REQUEST_NOT_FOUND`, `LOG_ENTRY_NOT_FOUND` (404), `FOUR_EYES_REQUIRED`, `END_REQUEST_PENDING`, `END_REQUEST_STALE`, `NOT_CONFIRMABLE_YET`, `NOT_OWNER_ACCESS`, `UNDO_WINDOW_PASSED`, `NOT_UNDOABLE`, `RESTORE_WINDOW_PASSED`, `NOT_RESTORABLE`, `NOT_CORRECTABLE` (409).
+
 Section 14 (the building chat) adds `CHAT_DISABLED` (409) and reuses `FORBIDDEN` (403), `INVALID_AUTHOR_APARTMENT` (422) and `RATE_LIMITED` (429).
 
 Section 15 (translation of user content, epic E15) adds `OWN_CONTENT`, `TRANSLATION_DISABLED` (403), `SOURCE_NOT_FOUND` (404), `NOTHING_TO_TRANSLATE`, `TEXT_TOO_LONG` (422) and `AI_UNAVAILABLE` (503), and reuses `RATE_LIMITED` (429).
@@ -133,6 +135,8 @@ The payload never contains the raw `full_name`, `email` or `phone`, not even the
 }
 ```
 `since` is when the membership started; reopening an ended membership sets it to that moment. Board threads of the apartment started before it are not visible to the member (section 4).
+
+`"account_close_due_at": "2026-12-18T10:00:00Z" | null` (epic E16): set while the account has no active membership and no staff role because someone else ended its last one; the account is erased at that time unless the board restores the membership (section 7, "Ending owner access"). `null` otherwise. An account in this state sees only its own profile and this endpoint.
 
 The payload also has `"locale": "et" | "ru" | "en" | null`: the language of notifications sent outside the app (`null` = the instance default). It is not personal data.
 
@@ -2062,8 +2066,8 @@ restarts and while the installation has no working e-mail.
   then. An invitation that waits 7 days unsent expires like any other (`EXPIRED` with
   `delivery: "QUEUED"`) and leaves the queue; a resend puts it back.
 - **Pacing:** at most `AUTH_INVITATION_MAILS_PER_HOUR` (default 30) invitation e-mails per
-  installation in any hour (e-mails that went out, resends included); the rest wait their turn,
-  oldest first.
+  installation in any hour (e-mails that went out, resends included, and the e-mails of epic E16,
+  which go first); the rest wait their turn, oldest first.
 - **Retries:** a send that the mail server refuses, that cannot reach it or that takes longer than
   30 seconds is tried again after 1, 5, 15 and 60 minutes, then every 3 hours. **After 8 such
   failures in a row the queue gives up** (owner decision 2026-11-22, about 14 hours of tries):
@@ -2237,7 +2241,9 @@ Ends that person's `TENANT` membership in the apartment (`ended_at`). `204`.
 - Not a tenant there: `404 MEMBERSHIP_NOT_FOUND`.
 - Not an owner of the apartment: `403 FORBIDDEN`.
 - If it was the person's last active membership and they have no staff role, the account is
-  closed (below).
+  closed 14 days later, not at once (epic E16, "The pause before erasure"); only that owner may
+  restore the membership within those days.
+- The end is written to the membership log (`ENDED`, reason `OTHER`).
 
 #### `POST /api/v1/auth/apartments/{apartment_id}/tenants/{user_id}/replace` (owner of the apartment)
 Request `{"email": "new.tenant@example.com"}`. In one transaction it ends that tenant's membership
@@ -2296,22 +2302,32 @@ below need.
 - Not the chairman: `403 FORBIDDEN`.
 
 #### `DELETE /api/v1/auth/users/{user_id}/memberships/{membership_id}` (chairman)
-Ends one membership of a person of the building, e.g. an owner who sold one of two flats.
-- `204`. The same automatic closing applies.
+Ends one `TENANT` or `RESIDENT` membership of a person of the building.
+- `204`. If it was the person's last membership and they have no staff role, the account is
+  closed 14 days later (epic E16, "The pause before erasure").
+- **`409 FOUR_EYES_REQUIRED`** (epic E16, breaking): an `OWNER` membership ends only through an
+  end request ("Ending owner access" below) or by the owner themselves.
 - `404 MEMBERSHIP_NOT_FOUND`: not that person's active membership.
 - `404 USER_NOT_FOUND`: unknown, closed or another building.
+- The end is written to the membership log (`ENDED`, reason `OTHER`).
 
 #### `PUT /api/v1/auth/users/{user_id}/role` (chairman)
 Request `{"building_role": "BOARD"}` (`USER`, `BOARD`, `ACCOUNTANT`, `CHAIRMAN`). Response `200
 {"user_id", "building_role", "account_closed": false}`.
 - `409 LAST_CHAIRMAN`: it would leave the building without an active chairman. A handover is
   "give the other person `CHAIRMAN`, then lower your own role".
-- Setting `USER` for a person without an active membership closes the account
-  (`"account_closed": true`). The frontend asks for a confirmation first.
+- Setting `USER` for a person without an active membership closes the account at once
+  (`"account_closed": true`), as the account close below. The frontend asks for a confirmation
+  first.
 - `404 USER_NOT_FOUND`: unknown, closed or another building.
+- Every change is written to the membership log (`ROLE_CHANGED`) and notifies nobody.
 
 #### `DELETE /api/v1/auth/users/{user_id}` (chairman)
-Closes an account. `204`; `404 USER_NOT_FOUND`; `409 LAST_CHAIRMAN`.
+Closes an account at once (also the tool for a taken-over account and for an erasure request).
+`204`; `404 USER_NOT_FOUND`; `409 LAST_CHAIRMAN`; **`409 FOUR_EYES_REQUIRED`** (epic E16,
+breaking) while the account holds an active `OWNER` membership: end that owner access through an
+end request first. Each membership it ends is written to the membership log
+(`ACCOUNT_CLOSED`).
 
 **Closing:**
 - deactivates the account and ends all memberships;
@@ -2327,6 +2343,172 @@ What stays:
 
 There is no endpoint to change an e-mail address; changing one's own e-mail comes later (E7 page,
 scope).
+
+### Ending owner access (epic E16)
+Design: docs/epics/E16_OWNER_CHANGE.md. When an object changes hands, the old owner's access ends
+without one person deciding alone and without a trace; the building is never told. It is a
+safeguard on access in the app, not a legal register of ownership (E3 part B keeps its own).
+
+**Words used below.**
+- *Board members*: the active `CHAIRMAN` and `BOARD` accounts of the building.
+- *Parties* of an object: anyone with an active membership in it (the subject included).
+- *Absent* chairman: `core_users.last_active_at` older than 30 days (written at every sign-in and
+  token refresh of a staff account, at most once a day); no value is *not* absent.
+- *The pause*: 14 days between an end the subject did not make and the erasure of an account left
+  empty by it.
+
+**Reasons** (`reason_code`, codes only, never free text): `SALE`, `DEATH`,
+`REPRESENTATIVE_CHANGE` (a company changes its representative: never a sale), `WRONG_PERSON`,
+`OTHER`.
+
+**Who may act on an object's owner access:**
+- *Propose*: a chairman who is not a party. A board member only when every active chairman is a
+  party or absent. A chairman who is a party only when the building has no other active board
+  member (the log marks `actor_is_party`).
+- *Confirm or reject*: a board member who is neither the proposer nor a party. When nobody else
+  qualifies (a board of one, or every other board member is a party or absent), the proposer
+  confirms after 14 days, and only after e-mail 1 went out (or the subject has no e-mail address).
+  An absent chairman who comes back may still confirm.
+- *Cancel*: the proposer, while pending.
+- Eligibility is decided at the moment of the action, under the people lock.
+
+#### `POST /api/v1/auth/me/memberships/{membership_id}/end` (signed in, fresh sign-in)
+One's own end ("I no longer have this object"), for any relation; the normal path after a sale.
+Request `{"reason_code": "SALE"}` (`SALE`, `REPRESENTATIVE_CHANGE` or `OTHER`). Response `200
+{"account_closed": false}`.
+- Needs a sign-in within the last 10 minutes (`403 REAUTHENTICATION_REQUIRED`, as the password
+  change); the demo header is refused (`401 NOT_AUTHENTICATED`).
+- Ends the membership at once, supersedes a pending end request of it, drops the pending `OWNER`
+  invitations to the caller's e-mail for that object, and writes `ENDED`.
+- If it was the caller's last membership and they have no staff role, the account is closed at
+  once (`"account_closed": true`); the client warns first.
+- `404 MEMBERSHIP_NOT_FOUND`: not the caller's active membership.
+
+#### `GET /api/v1/auth/apartments/{apartment_id}/memberships` (a board member who may propose)
+The object's active memberships, to pick whose owner access to end:
+`{"memberships": [{"membership_id", "user_id", "relation_type", "since", "display_label",
+"pending_request_id"}]}`, ordered `OWNER`, `TENANT`, `RESIDENT`, then `since`. `display_label`
+follows the badge rules of section 0 (masked); no e-mails, no phones.
+- `403 FORBIDDEN`: not a board member. `403 PROPOSER_NOT_ALLOWED`: a board member while a
+  chairman may propose. `403 ACTOR_IS_PARTY`: the caller is a party and not allowed as such.
+
+#### `POST /api/v1/auth/memberships/{membership_id}/end-requests` (a proposer)
+Request `{"reason_code": "SALE"}`. Response `201 EndRequestView` (below). Writes `END_PROPOSED`
+and makes e-mail 1 due to the subject.
+- The membership must be an active `OWNER` one; a `TENANT` or `RESIDENT` membership is ended
+  directly by the chairman (`409 NOT_OWNER_ACCESS`).
+- `409 END_REQUEST_PENDING`: the membership already has a pending request (one per membership,
+  also when two board members propose at once).
+- `403 FORBIDDEN`, `403 PROPOSER_NOT_ALLOWED`, `403 ACTOR_IS_PARTY` as above; `404
+  MEMBERSHIP_NOT_FOUND`.
+
+#### `GET /api/v1/auth/end-requests?status=PENDING&limit=50&offset=0` (a board member)
+`{"requests": [EndRequestView], "total": 3}`, newest first; `status` optional (`PENDING`,
+`CONFIRMED`, `REJECTED`, `CANCELLED`, `SUPERSEDED`, `RESTORED`).
+```json
+{
+  "request_id": "uuid", "membership_id": "uuid", "apartment_id": "uuid", "apartment_label": "Apt. 14",
+  "subject_label": "K. K. (Apt. 14)", "reason_code": "SALE", "status": "PENDING",
+  "proposed_by": "Mari Tamm", "proposed_by_is_party": false, "proposed_at": "2026-12-04T10:00:00Z",
+  "decided_by": null, "decided_at": null,
+  "self_confirmable_from": "2026-12-18T10:00:00Z",
+  "can_confirm": false, "can_reject": true, "can_cancel": false,
+  "mails": {"proposed": "SENT", "confirmed": "NOT_DUE"}
+}
+```
+- `subject_label`: the badge rules (masked). `proposed_by`, `decided_by`: the full names of the
+  acting board members, for the board only (AGENTS.md, the board exception of epic E16).
+- `self_confirmable_from`: when the proposer may confirm alone if nobody else can; `null` while
+  another board member can confirm.
+- `mails`: `NOT_DUE` (not queued yet), `SENDING` (queued, not tried yet, or waiting for a working
+  e-mail), `SENT`, `RETRYING` (an attempt did not get it out), `NO_ADDRESS`.
+- `403 FORBIDDEN`: not a board member.
+
+#### `POST /api/v1/auth/end-requests/{request_id}/confirm`, `/reject`, `/cancel` (a board member)
+Response `200 EndRequestView`.
+- *Confirm*: the membership ends at once (`END_CONFIRMED`), the pending `OWNER` invitations to the
+  subject for that object are dropped, e-mail 2 is due, and an account left empty gets the pause.
+  The request must still match the membership period it was made for (the same start and
+  relation): otherwise `409 END_REQUEST_STALE` and nothing changes.
+- *Reject* writes `END_REJECTED`; *cancel* (the proposer) writes `END_CANCELLED`. Neither tells the
+  subject.
+- `409 NOT_CONFIRMABLE_YET`: the proposer confirming while another board member could, or before
+  `self_confirmable_from`, or before e-mail 1 went out. `403 ACTOR_IS_PARTY`, `403 FORBIDDEN`, `404
+  END_REQUEST_NOT_FOUND`, `409 END_REQUEST_STALE` (not pending any more).
+
+#### `POST /api/v1/auth/memberships/{membership_id}/undo-invitation` (the chairman who invited)
+Undoes a mistaken invitation (an owner invited to the wrong object). Response `200
+{"account_close_due_at": "..." | null}`. Allowed alone to the chairman whose invitation (or
+confirmed paper join code) created or reopened this membership, within 72 hours of that `OPENED`
+or `REOPENED` log row; never for a membership raised from tenant to owner (`RAISED`). It ends the
+membership with reason `WRONG_PERSON` (`ENDED`), e-mail 2 goes to the subject, and the pause
+applies. `409 UNDO_WINDOW_PASSED`, `409 NOT_UNDOABLE` (raised, or changed since), `403 FORBIDDEN`,
+`404 MEMBERSHIP_NOT_FOUND`.
+
+#### The pause before erasure, restore and corrections
+- **The pause:** every end the subject did not make (a confirmed request, the chairman ending a
+  tenant or resident, an owner ending their tenant, the undo) ends access at once; if the account
+  is left with no membership and no staff role, `core_users.close_due_at` is set 14 days later and
+  the clean-up erases it then (as "Closing" above) unless a restore or a new membership came first.
+  The chairman's account close is never paused.
+- **`POST /api/v1/auth/memberships/{membership_id}/restore`:** within 14 days of an end someone
+  else made (also when the account stayed open), the membership comes back with its original start
+  and privacy mode (`RESTORED`; the request, if any, becomes `RESTORED`). One's own end is never
+  restored: the person gave the access up (a new invitation instead). Who: a proposer under the
+  rules above, alone, never the person concerned (a party although no longer a member); an owner's
+  end of their own tenant is restored only by that owner while they still own the object. Restored
+  owner access sends e-mail 3 to the object's other owners. `200 {"membership_id": "uuid"}`; `409
+  RESTORE_WINDOW_PASSED`, `409 NOT_RESTORABLE` (active, ended by the person themselves, or the
+  account was erased), `403 ACTOR_IS_PARTY`, `403 FORBIDDEN`, `404 MEMBERSHIP_NOT_FOUND`.
+- **`POST /api/v1/auth/membership-log/{log_id}/corrections`:** a wrong reason of an end, corrected
+  by a new log row (`CORRECTED`, pointing at the row), never by editing it. Request
+  `{"reason_code": "DEATH"}`. While the subject's account exists, one board member who is not a
+  party corrects it (`200`). After the account was erased it needs a second person: `202` with a
+  pending correction that another board member (not the proposer, not a party) confirms with
+  `POST /api/v1/auth/membership-log/corrections/{correction_id}/confirm` (or rejects with
+  `/reject`); the board finds them with `GET
+  /api/v1/auth/membership-log/corrections?status=PENDING` (`{"corrections": [{"correction_id",
+  "log_id", "reason_code", "status"}]}`).
+  `403 ACTOR_IS_PARTY`, `403 FORBIDDEN`, `404 LOG_ENTRY_NOT_FOUND` (also an unknown correction),
+  `409 NOT_CORRECTABLE` (not an end row), `409 END_REQUEST_STALE` (deciding a correction that is no
+  longer pending).
+
+#### `GET /api/v1/auth/membership-log?apartment_id=&limit=50&offset=0` (a board member)
+The log, newest first, paginated, optionally for one object:
+```json
+{
+  "entries": [
+    {"log_id": "uuid", "created_at": "...", "action": "END_CONFIRMED", "apartment_id": "uuid",
+     "apartment_label": "Apt. 14", "relation_type": "OWNER", "subject_label": "Apt. 14",
+     "actor": "Mari Tamm", "actor_is_party": false, "reason_code": "SALE", "building_role": null,
+     "end_request_id": "uuid", "corrects_log_id": null}
+  ],
+  "total": 120
+}
+```
+- Actions: `OPENED`, `REOPENED`, `RAISED`, `ENDED`, `END_PROPOSED`, `END_CONFIRMED`,
+  `END_REJECTED`, `END_CANCELLED`, `ACCOUNT_CLOSED`, `RESTORED`, `CORRECTED`, `ROLE_CHANGED`
+  (`apartment_*` and `relation_type` `null`, `building_role` the new role).
+- `subject_label` by the badge rules (masked; a former resident shows as the object only);
+  `actor`: the full name of a board member, the role label ("Owner", "Resident") for anyone else,
+  `null` for the system (the clean-up).
+- The accountant and residents never read it (`403 FORBIDDEN`).
+
+#### E-mails of epic E16 (sent by the invitation queue under its pacing, retried, never switched off)
+No names of board members and no reason in any of them; in the person's language (section 7,
+"The language of an invitation" rules for the account).
+1. **Proposed** (to the subject): "The board proposed ending your owner
+   access to Apt. 14 in the app. It takes effect when it is confirmed (in a board of one, not before
+   <date>). If you still have this object, tell the board now."
+2. **Ended** (to the subject, at a confirmation or an undo): "Your owner access to Apt. 14 in the
+   app has ended. If this is a mistake, tell the board by <date>." When the account is left empty
+   it adds "Your account will be closed on <date>."
+3. **Owner added** (to each other active owner of the object): "A new owner was added to Apt. 14 in
+   the app. If you no longer have this object, end your owner access in your profile." Without
+   names.
+The queue retries a failed send (after 1, 5, 15 and 60 minutes, then every 3 hours) while the
+address exists; demo mode and a missing e-mail plugin wait, as for invitations. Logs carry the
+request id and the attempt only.
 
 ### The connection overview (epic E13, task R4b)
 Which apartments have someone in the app, for the chairman who brings the building in. The

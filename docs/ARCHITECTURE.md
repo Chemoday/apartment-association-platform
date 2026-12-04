@@ -401,6 +401,26 @@ Contract: docs/API.md section 7, "Join codes on paper"; tables: docs/SCHEMA.md s
 - **Clean-up:** the hourly loop of 4 also deletes join codes ended more than 30 days ago and join requests older than 30 days, writing an `EXPIRED` decision for each.
 - **Observability:** `auth_join_request_submitted` (the request and apartment ids only) and a warning `auth_join_requests_many` when the waiting requests of a building exceed its number of apartments (docs/OBSERVABILITY.md).
 
+### 4.11 Ending owner access (epic E16)
+Design: docs/epics/E16_OWNER_CHANGE.md; contract: docs/API.md section 7, "Ending owner access";
+tables: docs/SCHEMA.md sections 1, 2 and 7.
+- **Ownership of the data:** `property` owns the membership log, the end requests and the
+  corrections, and writes every row through `PropertyService` / `MembershipService` in the
+  transaction of the change (the actor is passed in). `auth` owns the people endpoints, the rules
+  of who may act (pure functions in `policies.py`: parties, absence, the board of one, the windows)
+  and the e-mails; it never imports `property` models.
+- **One lock:** every change of people takes `lock_people` first, then the rows, so two board
+  members, an accepted invitation, the clean-up's erasure and a restore are serialised; eligibility
+  is checked again under the lock.
+- **The e-mails** (`auth_access_mails`) are claimed, sent and recorded by the invitation queue's
+  tick (4.9), with its lease and pacing; the address is read at the moment of sending and never
+  stored or logged.
+- **The pause:** the hourly clean-up of 4 erases accounts past `core_users.close_due_at` under the
+  same lock, after checking again that they are still empty.
+- **Privacy:** log rows hold ids and codes only; the board reads subjects by the masked badge rules
+  and the acting board members by full name (the AGENTS.md exception); spans and logs carry ids,
+  actions and reason codes, never names or e-mails.
+
 ## 5. Module `governance` (epic E3)
 
 Design: [docs/epics/E3_GOVERNANCE_VOTING.md](epics/E3_GOVERNANCE_VOTING.md). Tables: docs/SCHEMA.md

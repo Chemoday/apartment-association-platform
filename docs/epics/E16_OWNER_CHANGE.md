@@ -1,7 +1,8 @@
 # E16. Ending an owner's access to an object (a sale, a death, an inheritance)
 
-- **Phase:** 2. **Status:** designed with the owner (2026-12-04); tasks O1-O6 in two pull
-  requests. **Epic issue:**
+- **Phase:** 2. **Status:** designed with the owner (2026-12-04); O1-O5 implemented in the first
+  pull request (contract in docs/API.md section 7, "Ending owner access"); O6 (readings) in the
+  second. **Epic issue:**
   [#230](https://github.com/Chemoday/apartment-association-platform/issues/230). Planning record:
   docs/cli_planning/2026-12-04-owner-change.md. Comes from docs/BACKLOG.md B-10.
 - **Goal:** when an apartment, a parking space or a garage (epic E14) changes hands, the old
@@ -96,8 +97,9 @@ Board members are the active `CHAIRMAN` and `BOARD` accounts.
   the board sees each as sent, retrying or without an address.
 - **`core_users.last_active_at`** (new): will be written by `auth` at every sign-in and token
   refresh, at most once a day, for staff roles only; never cleaned up while the account lives,
-  cleared when the account closes, and listed in the privacy docs (docs/VISION.md and the privacy
-  notice). A refresh can only make a chairman look present, never absent.
+  cleared when the account closes, and listed in docs/VISION.md (the privacy notice of a join
+  request is about that request only). A refresh can only make a chairman look present, never
+  absent; an absent board member does not count as another confirmer.
 - **`core_users.close_due_at`:** set when an end the subject did not make leaves the account
   empty; the clean-up erases the account after it, unless a restore or a new membership came first.
 - `property_memberships` is not restructured: the log answers "who had owner access on a date".
@@ -141,8 +143,9 @@ Board members are the active `CHAIRMAN` and `BOARD` accounts.
    is never the proposer, except in a board of one after 14 days with e-mail 1 sent. Eligibility is
    checked at the action.
 4. A confirmation needs a pending request on the same membership period; otherwise nothing changes.
-5. Every end supersedes a pending request of that membership and drops pending owner invitations
-   of that person for that object.
+5. Every end supersedes a pending request of that membership; every end of owner access (one's own,
+   a confirmed request, the undo) also drops pending owner invitations of that person for that
+   object. A tenancy's end leaves them: a tenant may be buying the flat.
 6. Every transition writes one log row per membership in the same transaction; rows are never
    updated or deleted.
 7. Replaying a membership's rows gives its current state and the current reason of each end.
