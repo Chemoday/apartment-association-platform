@@ -119,7 +119,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.AUTH_CLEANUP_ENABLED:
         loops.append(
             asyncio.create_task(
-                run_cleanup_loop(lambda: app.state.auth_session_factory), name="auth-cleanup"
+                run_cleanup_loop(
+                    lambda: app.state.auth_session_factory,
+                    lambda: app.state.event_bus,
+                    lambda: app.state.settings,
+                ),
+                name="auth-cleanup",
             )
         )
     if settings.AUTH_INVITATION_QUEUE_ENABLED:

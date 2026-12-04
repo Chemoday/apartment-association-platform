@@ -17,7 +17,17 @@ from src.core.validation import (
     clean_text,
     safe_text,
 )
-from src.modules.property.schemas import BuildingRole, DisplayMode, Locale, ObjectKind, RelationType
+from src.modules.property.schemas import (
+    BuildingRole,
+    CorrectionStatus,
+    DisplayMode,
+    EndReason,
+    EndRequestStatus,
+    Locale,
+    MembershipAction,
+    ObjectKind,
+    RelationType,
+)
 
 MAX_EMAIL_LENGTH = 254
 
@@ -504,6 +514,20 @@ class JoinOutcome(StrEnum):
     EXPIRED = "EXPIRED"
 
 
+class AccessMailKind(StrEnum):
+    """The e-mails of ending owner access (epic E16, docs/API.md section 7)."""
+
+    PROPOSED = "PROPOSED"
+    ENDED = "ENDED"
+    OWNER_ADDED = "OWNER_ADDED"
+
+
+class AccessMailOutcome(StrEnum):
+    DUE = "DUE"
+    SENT = "SENT"
+    NO_ADDRESS = "NO_ADDRESS"
+
+
 class JoinCodesIssue(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -593,3 +617,127 @@ class JoinDecisionView(BaseModel):
     outcome: JoinOutcome
     decided_by_user_id: uuid.UUID | None
     decided_at: datetime
+
+
+# --- Ending owner access (epic E16, docs/API.md section 7) --------------------------------------
+
+
+class OwnEndReason(StrEnum):
+    """The reasons a person may give for ending their own membership."""
+
+    SALE = "SALE"
+    REPRESENTATIVE_CHANGE = "REPRESENTATIVE_CHANGE"
+    OTHER = "OTHER"
+
+
+class OwnEndRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_code: OwnEndReason
+
+
+class OwnEndResponse(BaseModel):
+    account_closed: bool
+
+
+class ObjectMemberView(BaseModel):
+    membership_id: uuid.UUID
+    user_id: uuid.UUID
+    relation_type: RelationType
+    since: datetime
+    display_label: str  # the badge rules (masked)
+    pending_request_id: uuid.UUID | None
+
+
+class ObjectMembersResponse(BaseModel):
+    memberships: list[ObjectMemberView]
+
+
+class EndRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_code: EndReason
+
+
+class MailState(StrEnum):
+    NOT_DUE = "NOT_DUE"
+    SENDING = "SENDING"
+    SENT = "SENT"
+    RETRYING = "RETRYING"
+    NO_ADDRESS = "NO_ADDRESS"
+
+
+class EndRequestMails(BaseModel):
+    proposed: MailState
+    confirmed: MailState
+
+
+class EndRequestView(BaseModel):
+    request_id: uuid.UUID
+    membership_id: uuid.UUID
+    apartment_id: uuid.UUID
+    apartment_label: str
+    subject_label: str  # masked
+    reason_code: EndReason
+    status: EndRequestStatus
+    proposed_by: str  # full name, for the board only (AGENTS.md, epic E16)
+    proposed_by_is_party: bool
+    proposed_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None
+    self_confirmable_from: datetime | None
+    can_confirm: bool
+    can_reject: bool
+    can_cancel: bool
+    mails: EndRequestMails
+
+
+class EndRequestsResponse(BaseModel):
+    requests: list[EndRequestView]
+    total: int
+
+
+class RestoreResponse(BaseModel):
+    membership_id: uuid.UUID
+
+
+class CorrectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_code: EndReason
+
+
+class CorrectionView(BaseModel):
+    correction_id: uuid.UUID | None  # None: written at once
+    log_id: uuid.UUID
+    reason_code: EndReason
+    status: CorrectionStatus
+
+
+class CorrectionsResponse(BaseModel):
+    corrections: list[CorrectionView]
+
+
+class UndoResponse(BaseModel):
+    account_close_due_at: datetime | None
+
+
+class LogEntryView(BaseModel):
+    log_id: uuid.UUID
+    created_at: datetime
+    action: MembershipAction
+    apartment_id: uuid.UUID | None
+    apartment_label: str | None
+    relation_type: RelationType | None
+    subject_label: str  # masked by the badge rules
+    actor: str | None  # a board member's full name, else the role; None for the system
+    actor_is_party: bool
+    reason_code: EndReason | None
+    building_role: BuildingRole | None
+    end_request_id: uuid.UUID | None
+    corrects_log_id: uuid.UUID | None
+
+
+class MembershipLogResponse(BaseModel):
+    entries: list[LogEntryView]
+    total: int

@@ -45,3 +45,29 @@ If it was you, there is nothing to do. If it was not you, sign in with an e-mail
 
 Kui see olite teie, ei ole vaja midagi teha. Kui mitte, logige aadressil {link} sisse e-posti lingiga, määrake uus parool ja logige kõigist seadmetest välja jaotises „Seaded → Turvalisus“."
 footer,This is an automatic message from your apartment association: {site_url},Это автоматическое сообщение вашего квартирного товарищества: {site_url},See on teie korteriühistu automaatne teade: {site_url}
+owner_end_proposed.subject,A change of your owner access,Изменение вашего доступа владельца,Teie omaniku juurdepääsu muutmine
+owner_end_proposed.text,"The board of your apartment association proposed ending your owner access to {object} in the app. It takes effect when another board member confirms it, or, if there is no other, not before {date}.
+
+If you still have this object, tell the board now. The app: {link}","Правление вашего квартирного товарищества предложило прекратить ваш доступ владельца к объекту {object} в приложении. Это вступит в силу, когда другой член правления подтвердит, а если другого нет, не раньше {date}.
+
+Если этот объект всё ещё ваш, сообщите правлению сейчас. Приложение: {link}","Teie korteriühistu juhatus tegi ettepaneku lõpetada teie omaniku juurdepääs objektile {object} rakenduses. See jõustub, kui mõni teine juhatuse liige selle kinnitab, või kui teist pole, mitte enne {date}.
+
+Kui see objekt on endiselt teie oma, andke juhatusele kohe teada. Rakendus: {link}"
+owner_end_ended.subject,Your owner access has ended,Ваш доступ владельца прекращён,Teie omaniku juurdepääs on lõppenud
+owner_end_ended.text,"Your owner access to {object} in the app of your apartment association has ended. If this is a mistake, tell the board by {date}.
+
+The app: {link}","Ваш доступ владельца к объекту {object} в приложении квартирного товарищества прекращён. Если это ошибка, сообщите правлению до {date}.
+
+Приложение: {link}","Teie omaniku juurdepääs objektile {object} korteriühistu rakenduses on lõppenud. Kui see on viga, andke juhatusele teada hiljemalt {date}.
+
+Rakendus: {link}"
+owner_end_ended_closing.subject,Your owner access has ended,Ваш доступ владельца прекращён,Teie omaniku juurdepääs on lõppenud
+owner_end_ended_closing.text,"Your owner access to {object} in the app of your apartment association has ended. If this is a mistake, tell the board by {date}. Your account will be closed on {close_date}.
+
+The app: {link}","Ваш доступ владельца к объекту {object} в приложении квартирного товарищества прекращён. Если это ошибка, сообщите правлению до {date}. Ваша учётная запись будет закрыта {close_date}.
+
+Приложение: {link}","Teie omaniku juurdepääs objektile {object} korteriühistu rakenduses on lõppenud. Kui see on viga, andke juhatusele teada hiljemalt {date}. Teie konto suletakse {close_date}.
+
+Rakendus: {link}"
+owner_added.subject,A new owner was added,Добавлен новый владелец,Lisati uus omanik
+owner_added.text,"A new owner was added to {object} in the app of your apartment association. If you no longer have this object, end your owner access in your profile: {link}","К объекту {object} в приложении квартирного товарищества добавлен новый владелец. Если этот объект больше не ваш, прекратите свой доступ владельца в профиле: {link}","Objektile {object} korteriühistu rakenduses lisati uus omanik. Kui see objekt ei ole enam teie oma, lõpetage oma omaniku juurdepääs oma profiilis: {link}"

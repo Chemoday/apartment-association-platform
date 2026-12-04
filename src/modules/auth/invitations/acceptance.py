@@ -8,6 +8,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
+from src.modules.auth.access_mails import tell_other_owners
 from src.modules.auth.errors import conflict, invalid_link
 from src.modules.auth.invitations.store import TOKEN_BYTES, InvitationStore
 from src.modules.auth.mail import AuthMail
@@ -140,6 +141,7 @@ class InvitationAcceptanceService:
             phone=body.phone,
             locale=body.locale,
             building_role=role,
+            actor=invitation.invited_by_user_id,
         )
         membership_id = None
         if invitation.kind in _RELATION:
@@ -149,8 +151,18 @@ class InvitationAcceptanceService:
                 invitation.apartment_id,
                 _RELATION[invitation.kind],
                 body.privacy_display_mode,
+                actor=invitation.invited_by_user_id,
             )
         self._mark_accepted(invitation, user_id, membership_id, applied=True, now=now)
+        if membership_id is not None and invitation.kind == InvitationKind.OWNER:
+            assert invitation.apartment_id is not None
+            await tell_other_owners(
+                self.session,
+                building_id=invitation.building_id,
+                apartment_id=invitation.apartment_id,
+                new_owner=user_id,
+                now=now,
+            )
         await self.store.drop_links(invitation.id)
         return await AuthService(self.session, self.settings).start_session(
             user_id, AuthMethod.REGISTRATION, user_agent
@@ -187,13 +199,14 @@ class InvitationAcceptanceService:
                 invitation.apartment_id,
                 _RELATION[invitation.kind],
                 DisplayMode.APARTMENT_ONLY,
+                actor=invitation.invited_by_user_id,
             )
             applied = membership_id is not None
             if not applied and invitation.kind == InvitationKind.OWNER:
                 # Raising is not lowering: a tenant (or family member) who bought the flat.
                 current = await self.people.active_membership(caller.id, invitation.apartment_id)
                 if current is not None and await self.memberships.raise_to_owner(
-                    current.membership_id
+                    current.membership_id, actor=invitation.invited_by_user_id
                 ):
                     applied, membership_id = True, current.membership_id
         else:
@@ -201,9 +214,20 @@ class InvitationAcceptanceService:
             applied = staff_invitation_applies(account.building_role, invitation.building_role)
             if applied:
                 await self.memberships.set_building_role(
-                    caller.id, BuildingRole(invitation.building_role)
+                    caller.id,
+                    BuildingRole(invitation.building_role),
+                    actor=invitation.invited_by_user_id,
                 )
         self._mark_accepted(invitation, caller.id, membership_id, applied=applied, now=now)
+        if applied and membership_id is not None and invitation.kind == InvitationKind.OWNER:
+            assert invitation.apartment_id is not None
+            await tell_other_owners(
+                self.session,
+                building_id=invitation.building_id,
+                apartment_id=invitation.apartment_id,
+                new_owner=caller.id,
+                now=now,
+            )
         await self.store.drop_links(invitation.id)
         await self.session.flush()
         return applied

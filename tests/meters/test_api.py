@@ -19,6 +19,7 @@ from src.modules.property.models import ApartmentMembership
 from src.modules.property.schemas import BuildingRole
 from tests.db_utils import failing_commit
 from tests.factories import (
+    LONG_AGO,
     create_apartment,
     create_building,
     create_membership,
@@ -1061,7 +1062,7 @@ async def test_dashboard_without_any_period(
     building = await create_building(db_session, name="KÜ Uus 1")
     apartment = await create_apartment(db_session, building, "1")
     owner = await create_user(db_session, building, "New Owner")
-    await create_membership(db_session, owner, apartment)
+    await create_membership(db_session, owner, apartment, started_at=LONG_AGO)
     await create_meter(db_session, building, apartment, initial_value=Decimal("5.000"))
 
     body = (await api_client.get(f"{API}/my-dashboard", headers=as_user(owner))).json()

@@ -2,6 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +19,9 @@ from src.modules.meters.schemas import (
 )
 from src.modules.property.models import Apartment, ApartmentMembership, Building, User
 from src.modules.property.schemas import BuildingRole, DisplayMode, ObjectKind, RelationType
+
+# A membership start before every period the tests create (readings stay visible).
+LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
 
 
 async def create_building(session: AsyncSession, name: str = "KÜ Sõpruse 12") -> Building:
@@ -93,13 +97,17 @@ async def create_membership(
     apartment: Apartment,
     relation: RelationType = RelationType.OWNER,
     mode: DisplayMode = DisplayMode.APARTMENT_ONLY,
+    started_at: datetime | None = None,
 ) -> ApartmentMembership:
+    """`started_at` defaults to now; readings tests pass LONG_AGO, since a member sees readings
+    only from the month before their start (epic E16)."""
     membership = ApartmentMembership(
         apartment_id=apartment.id,
         user_id=user.id,
         relation_type=relation,
         can_vote=relation == RelationType.OWNER,
         privacy_display_mode=mode,
+        **({"started_at": started_at} if started_at is not None else {}),
     )
     session.add(membership)
     await session.flush()

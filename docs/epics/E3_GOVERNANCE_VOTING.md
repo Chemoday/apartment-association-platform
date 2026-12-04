@@ -160,6 +160,12 @@ the denominator of "12 of 30 apartments answered".
 Adds on top of part A, after a planning session (recorded in docs/cli_planning/) on: the change
 of an apartment's owner (docs/BACKLOG.md B-10), the shares in the common ownership (a new
 apartment field), elections of the board (B-9), and the legal weight of an electronic vote.
+- **Ending owner access (epic E16, owner decision 2026-12-04):** part B keeps what part A does
+  today: the electorate is a snapshot of objects, whoever holds the object's membership *now*
+  answers for it, one ballot per object, the last answer wins. So while an official poll is open, a
+  new owner may change the object's ballot and a former owner no longer can; informative polls are
+  not concerned. Part B keeps its own record of legal ownership and shares (it also counts owners
+  without an account) and never reads E16's membership log for that.
 - Kind `DECISION`, questions `FOR` / `AGAINST` / `ABSTAIN`, owners only, every apartment
   ownership in the electorate (also without an app user), non-answers counted as against.
 - Weights by the articles: per apartment, per owner, or by share; joint owners cast one ballot;

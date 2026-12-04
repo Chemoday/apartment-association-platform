@@ -18,6 +18,7 @@ from src.core.config import Settings, get_settings
 from src.main import create_app
 from src.modules.auth import links as links_module
 from src.modules.auth import service as auth_service
+from src.modules.auth.cleanup import erase_due_accounts
 from src.modules.auth.invitations import delete_old_invitations
 from src.modules.auth.invitations import store as invitations_module
 from src.modules.auth.mail import LANGUAGE_SEPARATOR, SUBJECT_JOINER, auth_catalog
@@ -720,11 +721,13 @@ async def test_a_tenant_invitation_stops_applying_without_an_owner(
     chairman = as_(world, world.chairman)
     people = (await client.get(f"{API}/users", headers=chairman)).json()["people"]
     owner = next(p for p in people if p["user_id"] == str(world.owner_14.id))
-    ended = await client.delete(
-        f"{API}/users/{world.owner_14.id}/memberships/{owner['memberships'][0]['membership_id']}",
-        headers=chairman,
+    # The owner ends their own access (epic E16; the chairman alone cannot).
+    ended = await client.post(
+        f"{API}/me/memberships/{owner['memberships'][0]['membership_id']}/end",
+        json={"reason_code": "SALE"},
+        headers=as_(world, world.owner_14),
     )
-    assert ended.status_code == 204
+    assert ended.status_code == 200
     listed = (await client.get(f"{API}/invitations", headers=chairman)).json()
     assert listed[0]["status"] == "NO_LONGER_VALID"
     assert (await redeem(client, token)).json()["error_code"] == "INVALID_LINK"
@@ -801,8 +804,19 @@ async def test_my_residents_replace_and_remove(
     assert replaced.status_code == 201 and replaced.json()["email"] == second
     old = await db_session.get(User, uuid.UUID(tenant_id))
     await db_session.refresh(old)
-    # The old tenant had nothing else, so the account is closed and wiped.
-    assert old is not None and (old.is_active, old.email, old.phone, old.full_name) == (
+    # The old tenant had nothing else: the account waits out the pause (epic E16), then the
+    # clean-up erases it.
+    assert old is not None and old.is_active and old.close_due_at is not None
+    app = client._transport.app  # type: ignore[attr-defined]
+    erased = await erase_due_accounts(
+        app.state.auth_session_factory,
+        app.state.event_bus,
+        app.state.settings,
+        now=datetime.now(UTC) + timedelta(days=15),
+    )
+    assert erased == 1
+    await db_session.refresh(old)
+    assert (old.is_active, old.email, old.phone, old.full_name) == (
         False,
         None,
         None,
@@ -954,15 +968,19 @@ async def test_ending_memberships_closes_only_the_last_one(
         select(ApartmentMembership).where(ApartmentMembership.user_id == world.owner_14.id)
     )
     assert m14 is not None
-    m2 = await create_membership(db_session, world.owner_14, world.apt_2)
+    m2 = await create_membership(
+        db_session, world.owner_14, world.apt_2, relation=RelationType.TENANT
+    )
     path = f"{API}/users/{world.owner_14.id}/memberships"
     assert (await client.delete(f"{path}/{m2.id}", headers=chairman)).status_code == 204
     assert await is_active(db_session, world.owner_14)
     assert (await client.delete(f"{path}/{m2.id}", headers=chairman)).json()["error_code"] == (
         "MEMBERSHIP_NOT_FOUND"
     )
-    assert (await client.delete(f"{path}/{m14.id}", headers=chairman)).status_code == 204
-    assert not await is_active(db_session, world.owner_14)
+    # Owner access never ends by the chairman alone (epic E16): an end request instead.
+    owner = await client.delete(f"{path}/{m14.id}", headers=chairman)
+    assert (owner.status_code, owner.json()["error_code"]) == (409, "FOUR_EYES_REQUIRED")
+    assert await is_active(db_session, world.owner_14)
     unknown = await client.delete(f"{API}/users/{uuid.uuid4()}", headers=chairman)
     assert unknown.json()["error_code"] == "USER_NOT_FOUND"
 

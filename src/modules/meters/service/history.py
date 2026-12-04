@@ -3,7 +3,7 @@
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import not_found
@@ -31,7 +31,13 @@ from src.modules.meters.schemas import (
     ReadingSource,
     ResourceType,
 )
-from src.modules.meters.service.common import STAFF_VIEW_ROLES, period_dto
+from src.modules.meters.service.common import (
+    STAFF_VIEW_ROLES,
+    first_period_for,
+    instance_timezone,
+    period_dto,
+    sees_period,
+)
 from src.modules.property.schemas import ApartmentRefDTO, CurrentUserDTO
 from src.modules.property.service import AuthorBadgeService, BuildingService
 
@@ -43,20 +49,24 @@ class ReadingHistoryService:
         self.session = session
         self.badges = AuthorBadgeService(session)
         self.buildings = BuildingService(session)
+        self.timezone = instance_timezone()
 
     async def get_apartment_readings(
         self, user: CurrentUserDTO, apartment_id: uuid.UUID
     ) -> ApartmentReadingsResponse:
         """The latest periods of the building and the apartment's readings in them.
 
-        Staff see every apartment of the building, a resident only their own; the history
-        belongs to the apartment, so it includes readings from before the resident moved in.
+        Staff see every apartment of the building and every period; a member only their own
+        object, from the month before their membership started (epic E16, decision 9).
         """
         apartment = await self._visible_apartment(user, apartment_id)
         periods = list(
             await self.session.scalars(
                 select(ReadingPeriod)
-                .where(ReadingPeriod.building_id == user.building_id)
+                .where(
+                    ReadingPeriod.building_id == user.building_id,
+                    *self._from_first(user, apartment_id),
+                )
                 .order_by(ReadingPeriod.period_code.desc())
                 .limit(APARTMENT_HISTORY_PERIODS)
             )
@@ -135,11 +145,17 @@ class ReadingHistoryService:
             raise not_found("APARTMENT_NOT_FOUND", "No such apartment.")
         return apartment
 
-    async def _latest_periods(self, building_id: uuid.UUID, months: int) -> list[ReadingPeriod]:
-        """The building's latest periods, oldest first (chart order)."""
+    def _from_first(self, user: CurrentUserDTO, apartment_id: uuid.UUID) -> list[ColumnElement]:
+        first = first_period_for(user, apartment_id, self.timezone)
+        return [] if first is None else [ReadingPeriod.period_code >= first]
+
+    async def _latest_periods(
+        self, building_id: uuid.UUID, months: int, conditions: list[ColumnElement] | None = None
+    ) -> list[ReadingPeriod]:
+        """The building's latest periods (those the conditions allow), oldest first."""
         latest = await self.session.scalars(
             select(ReadingPeriod)
-            .where(ReadingPeriod.building_id == building_id)
+            .where(ReadingPeriod.building_id == building_id, *(conditions or []))
             .order_by(ReadingPeriod.period_code.desc())
             .limit(months)
         )
@@ -163,7 +179,9 @@ class ReadingHistoryService:
     ) -> ApartmentConsumptionResponse:
         """One apartment's consumption per month and resource type; rights as its readings."""
         apartment = await self._visible_apartment(user, apartment_id)
-        periods = await self._latest_periods(user.building_id, months)
+        periods = await self._latest_periods(
+            user.building_id, months, self._from_first(user, apartment_id)
+        )
         rows = (
             await self.session.execute(
                 select(
@@ -305,7 +323,11 @@ class ReadingHistoryService:
         ).one_or_none()
         visible = row is not None and (
             user.building_role in STAFF_VIEW_ROLES
-            or (row.apartment_id is not None and user.membership_for(row.apartment_id))
+            or (
+                row.apartment_id is not None
+                and user.membership_for(row.apartment_id) is not None
+                and sees_period(user, row.apartment_id, row.period_code, self.timezone)
+            )
         )
         if not visible:
             raise not_found("READING_NOT_FOUND", "Reading not found.")

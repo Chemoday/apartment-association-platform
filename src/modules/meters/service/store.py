@@ -4,12 +4,10 @@ targets, the batched histories, the audit row, the reading event and the clock t
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.config import get_settings
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import not_found
 from src.modules.meters.events import MeterReadingSubmitted
@@ -26,7 +24,12 @@ from src.modules.meters.schemas import (
     PreviousOrigin,
     ReadingSource,
 )
-from src.modules.meters.service.common import HISTORY_SOURCES, MeterHistories, PastReading
+from src.modules.meters.service.common import (
+    HISTORY_SOURCES,
+    MeterHistories,
+    PastReading,
+    instance_timezone,
+)
 
 
 def _now() -> datetime:
@@ -41,7 +44,7 @@ class ReadingStore:
     def __init__(self, session: AsyncSession, outbox: EventOutbox | None = None) -> None:
         self.session = session
         self._outbox = outbox
-        self.timezone = ZoneInfo(get_settings().INSTANCE_TIMEZONE)
+        self.timezone = instance_timezone()
 
     def now(self) -> datetime:
         """The clock of the meters services (the tests set `_now` of this file)."""
@@ -208,14 +211,18 @@ class ReadingStore:
             return meter.initial_value, PreviousOrigin.INITIAL
         return None, None
 
-    async def history_deltas(self, meter_id: uuid.UUID, period: ReadingPeriod) -> list[Decimal]:
-        """Last 3 qualifying deltas before the period, oldest first (ROADMAP section C)."""
+    async def history_deltas(
+        self, meter_id: uuid.UUID, period: ReadingPeriod, first: str | None = None
+    ) -> list[Decimal]:
+        """Last 3 qualifying deltas before the period, oldest first (ROADMAP section C); with
+        `first`, only from that period on (what a member may see, epic E16)."""
         deltas = await self.session.scalars(
             select(MeterReading.consumption_delta)
             .join(ReadingPeriod, ReadingPeriod.id == MeterReading.period_id)
             .where(
                 MeterReading.meter_id == meter_id,
                 ReadingPeriod.period_code < period.period_code,
+                *([ReadingPeriod.period_code >= first] if first is not None else []),
                 MeterReading.source.in_(HISTORY_SOURCES),
                 MeterReading.is_anomaly_confirmed.is_(False),
                 MeterReading.previous_origin != PreviousOrigin.START,

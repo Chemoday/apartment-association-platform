@@ -291,6 +291,33 @@ class InvitationService:
                 delete(AuthInvitation).where(condition).execution_options(synchronize_session=False)
             )
 
+    async def drop_owner_invitations(
+        self, user_id: uuid.UUID, apartment_id: uuid.UUID, building_id: uuid.UUID
+    ) -> None:
+        """Epic E16: when a person's owner access to an object ends, the open OWNER invitations
+        to their e-mail for that object go too, so an old link cannot reopen it. The caller holds
+        the people lock."""
+        open_rows = list(
+            await self.session.execute(
+                select(AuthInvitation.id, AuthInvitation.email).where(
+                    AuthInvitation.building_id == building_id,
+                    AuthInvitation.apartment_id == apartment_id,
+                    AuthInvitation.kind == InvitationKind.OWNER,
+                    AuthInvitation.accepted_at.is_(None),
+                )
+            )
+        )
+        if not open_rows:
+            return
+        owners = await self.people.active_users_by_emails({email for _, email in open_rows})
+        own = [invitation_id for invitation_id, email in open_rows if owners.get(email) == user_id]
+        if own:
+            await self.session.execute(
+                delete(AuthInvitation)
+                .where(AuthInvitation.id.in_(own))
+                .execution_options(synchronize_session=False)
+            )
+
     @staticmethod
     def _accepted() -> DomainError:
         return conflict(

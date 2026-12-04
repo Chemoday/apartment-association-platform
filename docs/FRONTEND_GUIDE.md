@@ -79,7 +79,7 @@ Build the navigation from `GET /api/v1/property/me` (`building_role`, `membershi
 | Delete a forum topic | no | yes | yes | no |
 | Forum: read, post topics, comment | yes | yes | yes | yes |
 | Apartment cards (`/property/apartments`) | no | yes | yes | no |
-| Apartment readings (`/meters/apartments/{id}/readings`) | own apartments | every apartment | every apartment | every apartment |
+| Apartment readings (`/meters/apartments/{id}/readings`) | own apartments, from the month before moving in (epic E16) | every apartment | every apartment | every apartment |
 | Messages with the board (`APARTMENT_THREAD`) | own apartments, threads since moving in | every apartment | every apartment | only as a member of an apartment |
 | Board micro-forum (`BOARD_TOPIC`): read, post, comment, delete | no | yes | yes | no |
 | Polls: create, open, close, extend, cancel | no | yes | yes | no |
@@ -150,7 +150,8 @@ any level ──► 422 READING_BELOW_PREVIOUS  → show previous_value, no popu
 - **If the user edits the value between the popups, start again at level 0.** Cancel at any popup
   sends nothing.
 - STEP_1 carries `consumption_delta`, `average_delta` and `max_reasonable_delta` for the popup text;
-  STEP_2 carries `consumption_delta`. Show the delta with the unit.
+  STEP_2 carries `consumption_delta`. Show the delta with the unit. `average_delta` can be `null`
+  for a member without readings in the months they see (epic E16): leave the "usually" part out.
 - Disable the submit button while a request is in flight; a double click with the same value is
   a harmless no-op on the backend, but a second popup chain is confusing.
 - Other outcomes to handle on this form:
@@ -884,3 +885,43 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
   characters", ...); `413 FILE_TOO_LARGE` "The file is larger than 5 MB" (refuse it in the
   browser first, by `file.size`); `404 REGISTRY_NOT_ENABLED` hide the register option.
 - Numbers in cells stay text (decimal comma or point as typed); never parse them into floats.
+
+## 24. Ending owner access (epic E16, docs/API.md section 7)
+
+- **One's own end** (every member, in the profile, per object): "I no longer have this object",
+  with a reason (`SALE`, `REPRESENTATIVE_CHANGE`, `OTHER`). It needs a fresh sign-in: on `403
+  REAUTHENTICATION_REQUIRED` ask for the password (or a sign-in link) and retry. If it is the last
+  membership and the person has no staff role, warn first: "Your account will be closed."
+- **The board's page "Changes of people"** (chairman and board):
+  - pending end requests (`GET /auth/end-requests?status=PENDING`) with the object, the masked
+    subject, the reason, who proposed (full name), the e-mail states (`SENDING`, `SENT`,
+    `RETRYING`, `NO_ADDRESS`) and the buttons the flags allow (`can_confirm`, `can_reject`, `can_cancel`); in a
+    board of one show "You can confirm it yourself from <self_confirmable_from>";
+  - propose: pick an object, then a member from `GET /auth/apartments/{id}/memberships` (owners
+    only can be proposed; tenants and residents are ended directly), then a reason;
+  - the log (`GET /auth/membership-log`, paginated, filter by object) with restore (within 14
+    days of an end someone else made; never on one's own end, `409 NOT_RESTORABLE`) and
+    correct-the-reason actions. `actor` is a full name only for a board member acting on
+    someone else's object; otherwise a role (`Owner`, `Board`, ...) or empty for the system.
+- **When the chairman invites an owner to an object that already has owners** (seen in the
+  residents list): ask "Is this a sale?" and offer to propose ending the current owners' access
+  after the invitation.
+- **The chairman's direct paths** (`DELETE /auth/users/{id}/memberships/{id}` for an owner, `DELETE
+  /auth/users/{id}` for an account with owner access) now answer `409 FOUR_EYES_REQUIRED`: send the
+  chairman to propose an end instead.
+- **An undo of a mistaken invitation** ("Invited by mistake") appears on a membership the chairman
+  created by their own invitation or join code within 72 hours; `409 UNDO_WINDOW_PASSED` hides it.
+- **The empty account:** `GET /property/me` with `account_close_due_at` set and no memberships:
+  show only "Your access has ended. Your account will be closed on <date>. If this is a mistake,
+  contact the board." and the profile.
+- **Errors:** `403 ACTOR_IS_PARTY` "You have this object yourself: another board member decides";
+  `403 PROPOSER_NOT_ALLOWED` "The chairman decides this"; `409 END_REQUEST_PENDING` "A change is
+  already pending for this person"; `409 END_REQUEST_STALE` "This changed meanwhile; reload";
+  `409 NOT_CONFIRMABLE_YET` "Another board member confirms this, or you after <date>"; `409
+  RESTORE_WINDOW_PASSED` "More than 14 days have passed".
+- Never show who acted to the person concerned; names appear only on the board's pages.
+- **Shorter reading histories (O6):** a member's apartment readings and consumption chart start at
+  the month before their membership started (`periods` is shorter); staff see every period. Do not
+  pad the chart with empty months before it, and do not call it "no data". The hints
+  (`average_delta`, `previous_delta`) count only those months, so they are `null` more often; the
+  anomaly popup's `average_delta` can be `null` too.

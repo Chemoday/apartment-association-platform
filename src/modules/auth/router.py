@@ -6,6 +6,7 @@ request's commit, so the plain token lives only in memory and never in a stored 
 """
 
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -25,6 +26,7 @@ from src.modules.auth.invitations import (
 from src.modules.auth.join import JoinService
 from src.modules.auth.links import LinkService, deliver_magic_link
 from src.modules.auth.mail import AuthMail, send_auth_mails
+from src.modules.auth.owner_access import OwnerAccessService
 from src.modules.auth.passwords import PasswordService
 from src.modules.auth.policies import CSRF_HEADER, REFRESH_COOKIE
 from src.modules.auth.schemas import (
@@ -35,6 +37,12 @@ from src.modules.auth.schemas import (
     ConnectionItem,
     ConnectionOverview,
     ConnectionStatus,
+    CorrectionCreate,
+    CorrectionsResponse,
+    CorrectionView,
+    EndRequestCreate,
+    EndRequestsResponse,
+    EndRequestView,
     InvitationCreate,
     InvitationView,
     IssuedSession,
@@ -49,6 +57,10 @@ from src.modules.auth.schemas import (
     JoinTarget,
     MagicLinkAccepted,
     MagicLinkRequest,
+    MembershipLogResponse,
+    ObjectMembersResponse,
+    OwnEndRequest,
+    OwnEndResponse,
     PaperUpdate,
     PasswordLoginRequest,
     PasswordRemove,
@@ -61,15 +73,17 @@ from src.modules.auth.schemas import (
     ReplaceTenantRequest,
     ResendExpiredResponse,
     ResidentsResponse,
+    RestoreResponse,
     RoleUpdate,
     RoleUpdateResponse,
     SessionResponse,
     SessionView,
     SignInResponse,
     SignInStatus,
+    UndoResponse,
 )
 from src.modules.auth.service import AuthService, clear_refresh_cookie, set_refresh_cookie
-from src.modules.property.schemas import CurrentUserDTO
+from src.modules.property.schemas import CorrectionStatus, CurrentUserDTO, EndRequestStatus
 
 router = APIRouter(
     prefix="/api/v1/auth",
@@ -574,7 +588,12 @@ async def list_people(
     "/users/{user_id}/memberships/{membership_id}",
     status_code=204,
     responses=error_responses(
-        {**SIGNED_IN, 403: ["FORBIDDEN"], 404: ["MEMBERSHIP_NOT_FOUND", "USER_NOT_FOUND"]}
+        {
+            **SIGNED_IN,
+            403: ["FORBIDDEN"],
+            404: ["MEMBERSHIP_NOT_FOUND", "USER_NOT_FOUND"],
+            409: ["FOUR_EYES_REQUIRED"],
+        }
     ),
 )
 async def end_membership(
@@ -607,7 +626,12 @@ async def set_role(
     "/users/{user_id}",
     status_code=204,
     responses=error_responses(
-        {**SIGNED_IN, 403: ["FORBIDDEN"], 404: ["USER_NOT_FOUND"], 409: ["LAST_CHAIRMAN"]}
+        {
+            **SIGNED_IN,
+            403: ["FORBIDDEN"],
+            404: ["USER_NOT_FOUND"],
+            409: ["LAST_CHAIRMAN", "FOUR_EYES_REQUIRED"],
+        }
     ),
 )
 async def close_account(
@@ -618,6 +642,271 @@ async def close_account(
     """Close an account: signed out everywhere, personal data removed."""
     await accounts.close(user, user_id)
     return Response(status_code=204)
+
+
+# --- Ending owner access (epic E16) --------------------------------------------------------------
+
+
+@router.post(
+    "/me/memberships/{membership_id}/end",
+    response_model=OwnEndResponse,
+    responses=error_responses(
+        {**SIGNED_IN, 403: ["REAUTHENTICATION_REQUIRED"], 404: ["MEMBERSHIP_NOT_FOUND"]}
+    ),
+)
+async def end_own_membership(
+    membership_id: uuid.UUID,
+    body: OwnEndRequest,
+    request: Request,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    accounts: AccountService = Depends(get_account_service),
+) -> OwnEndResponse:
+    """End one's own membership ("I no longer have this object"); needs a fresh sign-in."""
+    return await accounts.end_own(user, _claims(request), membership_id, body.reason_code)
+
+
+def get_owner_access_service(request: Request, session: DbSession) -> OwnerAccessService:
+    return OwnerAccessService(session, request.app.state.settings)
+
+
+OWNER_ACCESS_ERRORS = {
+    **SIGNED_IN,
+    403: ["FORBIDDEN", "ACTOR_IS_PARTY", "PROPOSER_NOT_ALLOWED"],
+}
+
+
+@router.get(
+    "/apartments/{apartment_id}/memberships",
+    response_model=ObjectMembersResponse,
+    responses=error_responses(OWNER_ACCESS_ERRORS),
+)
+async def object_memberships(
+    apartment_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> ObjectMembersResponse:
+    """The object's active memberships, for a board member who may propose an end."""
+    return await service.members(user, apartment_id)
+
+
+@router.post(
+    "/memberships/{membership_id}/end-requests",
+    status_code=201,
+    response_model=EndRequestView,
+    responses=error_responses(
+        {
+            **OWNER_ACCESS_ERRORS,
+            404: ["MEMBERSHIP_NOT_FOUND"],
+            409: ["END_REQUEST_PENDING", "NOT_OWNER_ACCESS"],
+        }
+    ),
+)
+async def propose_end(
+    membership_id: uuid.UUID,
+    body: EndRequestCreate,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestView:
+    """Propose ending someone's owner access; another board member confirms."""
+    return await service.propose(user, membership_id, body.reason_code)
+
+
+@router.get(
+    "/end-requests",
+    response_model=EndRequestsResponse,
+    responses=error_responses({**SIGNED_IN, 403: ["FORBIDDEN"]}),
+)
+async def end_requests(
+    status: EndRequestStatus | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestsResponse:
+    """End requests of the building, newest first, for the board."""
+    return await service.list_requests(user, status, limit, offset)
+
+
+DECIDE_ERRORS = {
+    **SIGNED_IN,
+    403: ["FORBIDDEN", "ACTOR_IS_PARTY"],
+    404: ["END_REQUEST_NOT_FOUND"],
+    409: ["END_REQUEST_STALE", "NOT_CONFIRMABLE_YET"],
+}
+
+
+@router.post(
+    "/end-requests/{request_id}/confirm",
+    response_model=EndRequestView,
+    responses=error_responses(DECIDE_ERRORS),
+)
+async def confirm_end_request(
+    request_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestView:
+    """A second board member ends the owner access (a board of one: the proposer after 14 days)."""
+    return await service.confirm(user, request_id)
+
+
+@router.post(
+    "/end-requests/{request_id}/reject",
+    response_model=EndRequestView,
+    responses=error_responses(DECIDE_ERRORS),
+)
+async def reject_end_request(
+    request_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestView:
+    """Another board member turns the proposal down; the person is not told."""
+    return await service.reject(user, request_id)
+
+
+@router.post(
+    "/end-requests/{request_id}/cancel",
+    response_model=EndRequestView,
+    responses=error_responses(
+        {
+            **SIGNED_IN,
+            403: ["FORBIDDEN"],
+            404: ["END_REQUEST_NOT_FOUND"],
+            409: ["END_REQUEST_STALE"],
+        }
+    ),
+)
+async def cancel_end_request(
+    request_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestView:
+    """The proposer withdraws a pending request."""
+    return await service.cancel(user, request_id)
+
+
+@router.post(
+    "/memberships/{membership_id}/restore",
+    response_model=RestoreResponse,
+    responses=error_responses(
+        {
+            **OWNER_ACCESS_ERRORS,
+            404: ["MEMBERSHIP_NOT_FOUND"],
+            409: ["RESTORE_WINDOW_PASSED", "NOT_RESTORABLE"],
+        }
+    ),
+)
+async def restore_membership(
+    membership_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> RestoreResponse:
+    """Within 14 days of an end, give the membership back with its start and privacy mode."""
+    return await service.restore(user, membership_id)
+
+
+@router.post(
+    "/memberships/{membership_id}/undo-invitation",
+    response_model=UndoResponse,
+    responses=error_responses(
+        {
+            **SIGNED_IN,
+            403: ["FORBIDDEN"],
+            404: ["MEMBERSHIP_NOT_FOUND"],
+            409: ["UNDO_WINDOW_PASSED", "NOT_UNDOABLE"],
+        }
+    ),
+)
+async def undo_invitation(
+    membership_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> UndoResponse:
+    """The chairman undoes their own mistaken invitation within 72 hours."""
+    return await service.undo_invitation(user, membership_id)
+
+
+@router.get(
+    "/membership-log",
+    response_model=MembershipLogResponse,
+    responses=error_responses({**SIGNED_IN, 403: ["FORBIDDEN"]}),
+)
+async def membership_log(
+    apartment_id: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> MembershipLogResponse:
+    """Every change of people, newest first, for the board."""
+    return await service.log(user, apartment_id, limit, offset)
+
+
+CORRECTION_ERRORS = {
+    **SIGNED_IN,
+    403: ["FORBIDDEN", "ACTOR_IS_PARTY"],
+    404: ["LOG_ENTRY_NOT_FOUND"],
+    409: ["NOT_CORRECTABLE", "END_REQUEST_STALE"],
+}
+
+
+@router.post(
+    "/membership-log/{log_id}/corrections",
+    response_model=CorrectionView,
+    responses={202: {"model": CorrectionView}, **error_responses(CORRECTION_ERRORS)},
+)
+async def correct_log_entry(
+    log_id: uuid.UUID,
+    body: CorrectionCreate,
+    response: Response,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> CorrectionView:
+    """A new reason for an end: at once while the account exists (200), else pending for a
+    second board member (202)."""
+    view, pending = await service.correct(user, log_id, body.reason_code)
+    if pending:
+        response.status_code = 202
+    return view
+
+
+@router.get(
+    "/membership-log/corrections",
+    response_model=CorrectionsResponse,
+    responses=error_responses({**SIGNED_IN, 403: ["FORBIDDEN"]}),
+)
+async def log_corrections(
+    status: CorrectionStatus | None = None,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> CorrectionsResponse:
+    """Corrections of the log, for the board (pending ones wait for a second board member)."""
+    return await service.corrections(user, status)
+
+
+@router.post(
+    "/membership-log/corrections/{correction_id}/confirm",
+    response_model=CorrectionView,
+    responses=error_responses(CORRECTION_ERRORS),
+)
+async def confirm_correction(
+    correction_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> CorrectionView:
+    return await service.decide_correction(user, correction_id, confirm=True)
+
+
+@router.post(
+    "/membership-log/corrections/{correction_id}/reject",
+    response_model=CorrectionView,
+    responses=error_responses(CORRECTION_ERRORS),
+)
+async def reject_correction(
+    correction_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> CorrectionView:
+    return await service.decide_correction(user, correction_id, confirm=False)
 
 
 # --- Password (A5) -------------------------------------------------------------------------------

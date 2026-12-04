@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     SmallInteger,
     String,
     UniqueConstraint,
@@ -23,6 +24,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from src.core.database import Base, uuid_pk, varchar_enum
 from src.modules.auth.schemas import (
+    AccessMailKind,
+    AccessMailOutcome,
     AttemptKind,
     AuthMethod,
     DeviceKind,
@@ -331,3 +334,42 @@ class AuthJoinDecision(Base):
         UUID(as_uuid=True), ForeignKey("core_users.id"), nullable=True
     )
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AccessMail(Base):
+    """An e-mail of ending owner access, sent and retried by the invitation queue (epic E16).
+    The address is read from the account when sending, never stored here."""
+
+    __tablename__ = "auth_access_mails"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    building_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_buildings.id"), nullable=False
+    )
+    kind: Mapped[AccessMailKind] = mapped_column(
+        varchar_enum(AccessMailKind, "ck_auth_access_mails_kind", length=16), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id"), nullable=False, index=True
+    )
+    apartment_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_apartments.id"), nullable=False
+    )
+    end_request_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("property_membership_end_requests.id"),
+        nullable=True,
+        index=True,
+    )
+    close_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outcome: Mapped[AccessMailOutcome] = mapped_column(
+        varchar_enum(AccessMailOutcome, "ck_auth_access_mails_outcome", length=16),
+        nullable=False,
+        default=AccessMailOutcome.DUE,
+        server_default=AccessMailOutcome.DUE.value,
+    )
+    # When the change happened: the dates in the text (14 days on) count from it.
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

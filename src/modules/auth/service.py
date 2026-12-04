@@ -32,6 +32,7 @@ from src.modules.auth.policies import (
     session_expiry,
 )
 from src.modules.auth.schemas import AuthMethod, IssuedSession, SessionResponse, SessionView
+from src.modules.property.service import MembershipService
 
 logger = structlog.get_logger(__name__)
 _meter = metrics.get_meter(__name__)
@@ -144,6 +145,7 @@ class AuthService:
         )
         self.session.add(row)
         await self.session.flush()
+        await MembershipService(self.session).touch_last_active(user_id, now)  # epic E16
         token, _ = await self._new_refresh_token(row.id, now)
         return IssuedSession(
             response=self._access(row), refresh_token=token, expires_at=row.expires_at
@@ -191,6 +193,8 @@ class AuthService:
         row.expires_at = session_expiry(
             now, row.max_expires_at, timedelta(days=self.settings.AUTH_SESSION_IDLE_DAYS)
         )
+        # Epic E16: a refresh in a background tab can only make a chairman look present.
+        await MembershipService(self.session).touch_last_active(row.user_id, now)
         if decision == RefreshDecision.GRACE:
             await self.session.flush()
             return IssuedSession(

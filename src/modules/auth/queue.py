@@ -21,10 +21,11 @@ from sqlalchemy import func, select
 
 from src.core.config import Settings
 from src.core.domain_events import SessionFactory
-from src.modules.auth.invitations import InvitationQueueService, QueuedMail
-from src.modules.auth.mail import EMAIL_CHANNEL, mail_allowed, send_auth_email
-from src.modules.auth.models import AuthAttempt
-from src.modules.auth.policies import INVITATION_SEND_BATCH, INVITATION_SEND_TIMEOUT
+from src.modules.auth.access_mails import access_mail_tick
+from src.modules.auth.invitations import InvitationQueueService
+from src.modules.auth.mail import send_queued_mail
+from src.modules.auth.models import AccessMail, AuthAttempt
+from src.modules.auth.policies import INVITATION_SEND_BATCH
 from src.modules.auth.schemas import AttemptKind
 from src.plugins.registry import PluginRegistry
 
@@ -47,33 +48,20 @@ def _now() -> datetime:
 
 
 async def _room(session_factory: SessionFactory, settings: Settings, now: datetime) -> int:
-    """How many e-mails the pacing still allows: the per-hour cap minus the invitation e-mails the
-    queue sent within the last hour (one INVITATION_MAIL attempt row per e-mail)."""
+    """How many e-mails the pacing still allows: the per-hour cap minus the e-mails the queue sent
+    within the last hour (one INVITATION_MAIL attempt row per invitation e-mail, and the sent
+    access e-mails of epic E16)."""
     async with session_factory() as session:
-        sent = await session.scalar(
+        invitations = await session.scalar(
             select(func.count(AuthAttempt.id)).where(
                 AuthAttempt.kind == AttemptKind.INVITATION_MAIL,
                 AuthAttempt.attempted_at > now - HOUR,
             )
         )
-    return settings.AUTH_INVITATION_MAILS_PER_HOUR - int(sent or 0)
-
-
-async def _send(plugins: PluginRegistry, settings: Settings, queued: QueuedMail) -> str:
-    """'sent'; 'failed' (refused or unreachable: counts toward giving up); or, without any
-    working e-mail, 'not_allowed' (demo mode without AUTH_MAIL_IN_DEMO) and 'no_channel' (no
-    e-mail plugin), which wait and never count as a broken mail server."""
-    mail = queued.mail
-    if not mail_allowed(settings, mail.email):
-        return "not_allowed"
-    if plugins.channel(EMAIL_CHANNEL) is None:
-        return "no_channel"
-    try:
-        async with asyncio.timeout(INVITATION_SEND_TIMEOUT.total_seconds()):
-            ok = await send_auth_email(plugins, settings, mail)
-    except TimeoutError:
-        ok = False
-    return "sent" if ok else "failed"
+        access = await session.scalar(
+            select(func.count(AccessMail.id)).where(AccessMail.sent_at > now - HOUR)
+        )
+    return settings.AUTH_INVITATION_MAILS_PER_HOUR - int(invitations or 0) - int(access or 0)
 
 
 async def queue_tick(
@@ -91,7 +79,7 @@ async def queue_tick(
         )
         await session.commit()
     for queued in claimed:
-        outcome = await _send(plugins, settings, queued)
+        outcome = await send_queued_mail(plugins, settings, queued.mail)
         async with session_factory() as session:
             recorded = await InvitationQueueService(session, settings).record_send(
                 queued, outcome=_RECORDED.get(outcome, outcome), now=_now()
@@ -112,7 +100,14 @@ async def queue_tick(
 async def drain_queue(
     session_factory: SessionFactory, plugins: PluginRegistry, settings: Settings
 ) -> None:
-    """Ticks until a batch comes back short (nothing more due, or the pacing is used up)."""
+    """Ticks until a batch comes back short (nothing more due, or the pacing is used up): first
+    the few e-mails of ending owner access (epic E16), then the invitations, under one pacing."""
+    while True:
+        room = await _room(session_factory, settings, _now())
+        if room <= 0 or await access_mail_tick(
+            session_factory, plugins, settings, limit=min(room, INVITATION_SEND_BATCH)
+        ) < min(room, INVITATION_SEND_BATCH):
+            break
     while await queue_tick(session_factory, plugins, settings) >= INVITATION_SEND_BATCH:
         pass
 

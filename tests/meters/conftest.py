@@ -19,6 +19,7 @@ from src.modules.meters.schemas import PeriodStatus
 from src.modules.property.models import ApartmentMembership, Building, User
 from src.modules.property.schemas import BuildingRole, RelationType
 from tests.factories import (
+    LONG_AGO,
     create_apartment,
     create_building,
     create_membership,
@@ -65,11 +66,11 @@ async def build_meters_world(db_session: AsyncSession) -> MetersWorld:
     chairman = await create_user(db_session, building, "Oleg Sidorov", role=BuildingRole.CHAIRMAN)
     accountant = await create_user(db_session, building, "Anna Kask", role=BuildingRole.ACCOUNTANT)
     board = await create_user(db_session, building, "Peeter Saar", role=BuildingRole.BOARD)
-    await create_membership(db_session, owner_14, apt_14)
+    await create_membership(db_session, owner_14, apt_14, started_at=LONG_AGO)
     tenant_2_membership = await create_membership(
-        db_session, tenant_2, apt_2, relation=RelationType.TENANT
+        db_session, tenant_2, apt_2, relation=RelationType.TENANT, started_at=LONG_AGO
     )
-    await create_membership(db_session, owner_5, apt_5)
+    await create_membership(db_session, owner_5, apt_5, started_at=LONG_AGO)
 
     meter_14 = await create_meter(db_session, building, apt_14, initial_value=D("100.000"))
     meter_2 = await create_meter(db_session, building, apt_2, initial_value=D("50.000"))

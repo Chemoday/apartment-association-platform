@@ -53,6 +53,48 @@ class RelationType(StrEnum):
     RESIDENT = "RESIDENT"
 
 
+class MembershipAction(StrEnum):
+    """What a row of the membership log records (epic E16, docs/SCHEMA.md section 2)."""
+
+    OPENED = "OPENED"
+    REOPENED = "REOPENED"
+    RAISED = "RAISED"
+    ENDED = "ENDED"
+    END_PROPOSED = "END_PROPOSED"
+    END_CONFIRMED = "END_CONFIRMED"
+    END_REJECTED = "END_REJECTED"
+    END_CANCELLED = "END_CANCELLED"
+    ACCOUNT_CLOSED = "ACCOUNT_CLOSED"
+    RESTORED = "RESTORED"
+    CORRECTED = "CORRECTED"
+    ROLE_CHANGED = "ROLE_CHANGED"
+
+
+class EndReason(StrEnum):
+    """Why someone's access to an object ended (epic E16); codes only, never free text."""
+
+    SALE = "SALE"
+    DEATH = "DEATH"
+    REPRESENTATIVE_CHANGE = "REPRESENTATIVE_CHANGE"  # a company changes its representative
+    WRONG_PERSON = "WRONG_PERSON"
+    OTHER = "OTHER"
+
+
+class EndRequestStatus(StrEnum):
+    PENDING = "PENDING"
+    CONFIRMED = "CONFIRMED"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
+    SUPERSEDED = "SUPERSEDED"
+    RESTORED = "RESTORED"
+
+
+class CorrectionStatus(StrEnum):
+    PENDING = "PENDING"
+    CONFIRMED = "CONFIRMED"
+    REJECTED = "REJECTED"
+
+
 class DisplayMode(StrEnum):
     APARTMENT_ONLY = "APARTMENT_ONLY"
     INITIALS = "INITIALS"
@@ -402,6 +444,8 @@ class MeResponse(BaseModel):
     # Whether the memberships open the documents and the issue tracker (epic E14).
     shared_access: bool
     memberships: list[MembershipView]
+    # Epic E16: someone else's end left the account empty; it is erased at this time.
+    account_close_due_at: datetime | None = None
 
 
 class LocaleUpdate(BaseModel):
@@ -714,3 +758,99 @@ class RegistryState(BaseModel):
     accepted_at: datetime | None
     proposal: RegistryFacts | None
     proposal_fetched_at: datetime | None
+
+
+# --- Ending owner access (epic E16): what module auth reads about people and requests ------------
+
+
+class BoardMemberDTO(BaseModel):
+    """An active CHAIRMAN or BOARD account, with its last activity (the absence rule)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    user_id: uuid.UUID
+    building_role: BuildingRole
+    last_active_at: datetime | None
+
+
+class ObjectMemberDTO(BaseModel):
+    """An active membership of an object, without people's names."""
+
+    model_config = ConfigDict(frozen=True)
+
+    membership_id: uuid.UUID
+    user_id: uuid.UUID
+    relation_type: RelationType
+    since: datetime
+
+
+class EndRequestDTO(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    request_id: uuid.UUID
+    building_id: uuid.UUID
+    membership_id: uuid.UUID
+    apartment_id: uuid.UUID
+    subject_user_id: uuid.UUID
+    relation_type_at_proposal: RelationType
+    membership_started_at: datetime
+    reason_code: EndReason
+    status: EndRequestStatus
+    proposed_by: uuid.UUID
+    proposed_by_is_party: bool
+    proposed_at: datetime
+    decided_by: uuid.UUID | None
+    decided_at: datetime | None
+
+
+class ProposeOutcome(StrEnum):
+    CREATED = "CREATED"
+    NOT_FOUND = "NOT_FOUND"  # not an active membership of the building
+    NOT_OWNER = "NOT_OWNER"  # a tenant or a resident is ended directly
+    PENDING_EXISTS = "PENDING_EXISTS"
+
+
+class ConfirmOutcome(StrEnum):
+    CONFIRMED = "CONFIRMED"
+    STALE = "STALE"  # not pending, or the membership changed since the proposal
+
+
+class ConfirmResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    outcome: ConfirmOutcome
+    account_left_empty: bool = False  # no membership and no staff role remain
+
+
+class LogEntryDTO(BaseModel):
+    """One row of the membership log, ids and codes only (epic E16)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    log_id: uuid.UUID
+    building_id: uuid.UUID
+    apartment_id: uuid.UUID | None
+    membership_id: uuid.UUID | None
+    subject_user_id: uuid.UUID
+    subject_active: bool
+    relation_type: RelationType | None
+    building_role: BuildingRole | None
+    action: MembershipAction
+    actor_user_id: uuid.UUID | None
+    actor_is_party: bool
+    reason_code: EndReason | None
+    end_request_id: uuid.UUID | None
+    corrects_log_id: uuid.UUID | None
+    created_at: datetime
+
+
+class CorrectionDTO(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    correction_id: uuid.UUID | None  # None: written at once (the account still exists)
+    log_id: uuid.UUID
+    building_id: uuid.UUID
+    apartment_id: uuid.UUID | None
+    reason_code: EndReason
+    status: CorrectionStatus
+    proposed_by: uuid.UUID

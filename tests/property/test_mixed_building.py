@@ -289,13 +289,17 @@ async def test_a_family_member_lives_in_an_apartment_only(
 
     with pytest.raises(ValueError, match="RESIDENT"):
         await memberships.open_membership(
-            relative.id, mixed.g_12.id, RelationType.RESIDENT, DisplayMode.APARTMENT_ONLY
+            relative.id,
+            mixed.g_12.id,
+            RelationType.RESIDENT,
+            DisplayMode.APARTMENT_ONLY,
+            actor=None,
         )
     assert await memberships.open_membership(
-        relative.id, mixed.apt_14.id, RelationType.RESIDENT, DisplayMode.APARTMENT_ONLY
+        relative.id, mixed.apt_14.id, RelationType.RESIDENT, DisplayMode.APARTMENT_ONLY, actor=None
     )
     assert await memberships.open_membership(
-        relative.id, mixed.g_7.id, RelationType.TENANT, DisplayMode.APARTMENT_ONLY
+        relative.id, mixed.g_7.id, RelationType.TENANT, DisplayMode.APARTMENT_ONLY, actor=None
     )
 
 

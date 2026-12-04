@@ -6,6 +6,7 @@ from src.core.database import DbSession
 from src.modules.property.service.audience import AudienceService
 from src.modules.property.service.badges import UNKNOWN_AUTHOR_BADGE, AuthorBadgeService, AuthorKey
 from src.modules.property.service.buildings import BuildingService
+from src.modules.property.service.end_requests import EndRequestService
 from src.modules.property.service.memberships import LastChairmanError, MembershipService
 from src.modules.property.service.people import PeopleService
 from src.modules.property.service.profile import ProfileService
@@ -15,6 +16,7 @@ __all__ = [
     "AuthorBadgeService",
     "AuthorKey",
     "BuildingService",
+    "EndRequestService",
     "LastChairmanError",
     "MembershipService",
     "PeopleService",

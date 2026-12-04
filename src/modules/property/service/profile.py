@@ -83,13 +83,18 @@ class ProfileService:
 
     async def get_me(self, current_user: CurrentUserDTO) -> MeResponse:
         full_name = await self._full_name_of(current_user.id)
-        locale = await self.session.scalar(select(User.locale).where(User.id == current_user.id))
+        locale, close_due_at = (
+            await self.session.execute(
+                select(User.locale, User.close_due_at).where(User.id == current_user.id)
+            )
+        ).one()
         return MeResponse(
             user_id=current_user.id,
             building_id=current_user.building_id,
             building_role=current_user.building_role,
             privacy_display_mode=current_user.privacy_display_mode,
             locale=locale,
+            account_close_due_at=close_due_at,
             shared_access=current_user.shared_access,
             memberships=[
                 MembershipView(

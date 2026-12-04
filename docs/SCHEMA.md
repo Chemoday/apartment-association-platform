@@ -18,6 +18,8 @@ All tables use `UUID` primary keys (`uuid4`), UTC timestamps (`TIMESTAMPTZ`), an
 | `building_role` | `VARCHAR(32)` | `NOT NULL, DEFAULT 'USER'` | Enum: `CHAIRMAN`, `BOARD`, `ACCOUNTANT`, `USER` |
 | `is_active` | `BOOLEAN` | `NOT NULL, DEFAULT TRUE` | Account status. `false` only for a closed account (there is no reversible deactivation) |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL` | Creation timestamp |
+| `last_active_at` | `TIMESTAMPTZ` | `NULLABLE` | Epic E16: the last sign-in or token refresh of a staff account (`CHAIRMAN`, `BOARD`, `ACCOUNTANT`), written by `auth` through `PropertyService` at most once a day; `NULL` for residents. Decides whether a chairman is absent (older than 30 days; `NULL` is not absent). Set to `NULL` when the account closes. Personal data (when a person used the app): never logged |
+| `close_due_at` | `TIMESTAMPTZ` | `NULLABLE` | Epic E16: set when someone else's end left the account with no membership and no staff role; the auth clean-up erases the account after it ("Closing", docs/API.md section 7) unless a restore or a new membership cleared it first |
 
 ### Table: `core_user_identities`
 *(Decouples authentication from user profile; ready for Estonian Smart-ID / Web eID / Magic Links without storing raw `isikukood` in plain text.)* Owned by module `auth` since A5 (model in `src/modules/auth/models.py`; migration 011 adds `created_at` and `requires_link_sign_in`, section 7). For `provider = 'password'`, `subject_hash` is the keyed HMAC (`AUTH_HASH_SECRET`) of the user id and `secret_data` the encoded Argon2id hash; future eID providers store the keyed HMAC of the personal code. All rows of a user are deleted when the account is closed.
@@ -78,6 +80,67 @@ Migration 037 (epic E14 K1) added `kind` (existing rows became `APARTMENT`), mad
 | `started_at` | `TIMESTAMPTZ` | `NOT NULL, DEFAULT now()` | When the membership started; reopening an ended membership sets it to now. API `since`. The migration fills existing rows with the time of the migration |
 | `ended_at` | `TIMESTAMPTZ` | `NULLABLE` | Set when the membership ends (a tenant replaced or removed, a flat sold, an account closed). Every membership query filters `ended_at IS NULL` (docs/ARCHITECTURE.md 4.3); an ended membership is reopened, not duplicated, when the person is invited to the same apartment again |
 | `UNIQUE` | `(apartment_id, user_id)` | | One membership record per user per apartment |
+
+### Table: `property_membership_log` (epic E16)
+*(Every change of people, append-only: a trigger refuses `UPDATE` and `DELETE`, as for `meters_reading_logs`. Ids and codes only, so closing an account still erases the person's data.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PK` | |
+| `building_id` | `UUID` | `FK(property_buildings.id), NOT NULL, INDEX` | |
+| `apartment_id` | `UUID` | `FK(property_apartments.id), NULLABLE, INDEX` | `NULL` only for `ROLE_CHANGED` |
+| `membership_id` | `UUID` | `FK(property_memberships.id), NULLABLE, INDEX` | `NULL` only for `ROLE_CHANGED` |
+| `subject_user_id` | `UUID` | `FK(core_users.id), NOT NULL, INDEX` | Whose membership or role changed |
+| `relation_type` | `VARCHAR(32)` | `NULLABLE` | The relation after the change (`OWNER`, `TENANT`, `RESIDENT`) |
+| `building_role` | `VARCHAR(32)` | `NULLABLE` | The new role, for `ROLE_CHANGED` only |
+| `action` | `VARCHAR(24)` | `NOT NULL, CHECK` | `OPENED`, `REOPENED`, `RAISED`, `ENDED`, `END_PROPOSED`, `END_CONFIRMED`, `END_REJECTED`, `END_CANCELLED`, `ACCOUNT_CLOSED`, `RESTORED`, `CORRECTED`, `ROLE_CHANGED` |
+| `actor_user_id` | `UUID` | `FK(core_users.id), NULLABLE` | Who acted; `NULL` for the system (the clean-up) |
+| `actor_is_party` | `BOOLEAN` | `NOT NULL, DEFAULT FALSE` | The actor had an active membership in that object (the sole chairman's proposal) |
+| `reason_code` | `VARCHAR(24)` | `NULLABLE, CHECK` | `SALE`, `DEATH`, `REPRESENTATIVE_CHANGE`, `WRONG_PERSON`, `OTHER`; for ends, proposals and corrections |
+| `end_request_id` | `UUID` | `FK(property_membership_end_requests.id), NULLABLE` | The request a row belongs to |
+| `corrects_log_id` | `UUID` | `FK(property_membership_log.id), NULLABLE` | For `RESTORED` (the end row) and `CORRECTED` (the corrected row) |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL, INDEX` | When it was recorded (access always follows this, never a back-dated date) |
+
+One row per membership and transition, written in the transaction of the change. Replaying a
+membership's rows gives its current relation, `started_at`, `ended_at` and the current reason of
+each end (a test). Who had owner access to an object on a date is read from here;
+`property_memberships` keeps only the current state.
+
+### Table: `property_membership_end_requests` (epic E16)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PK` | |
+| `building_id` | `UUID` | `FK(property_buildings.id), NOT NULL, INDEX` | |
+| `membership_id` | `UUID` | `FK(property_memberships.id), NOT NULL, INDEX` | |
+| `membership_started_at` | `TIMESTAMPTZ` | `NOT NULL` | The membership's `started_at` at the proposal; a confirmation requires it unchanged, so a request never ends a later period |
+| `relation_type_at_proposal` | `VARCHAR(32)` | `NOT NULL` | `OWNER` |
+| `reason_code` | `VARCHAR(24)` | `NOT NULL, CHECK` | As in the log |
+| `proposed_by` | `UUID` | `FK(core_users.id), NOT NULL` | |
+| `proposed_by_is_party` | `BOOLEAN` | `NOT NULL, DEFAULT FALSE` | |
+| `proposed_at` | `TIMESTAMPTZ` | `NOT NULL` | |
+| `status` | `VARCHAR(16)` | `NOT NULL, CHECK` | `PENDING`, `CONFIRMED`, `REJECTED`, `CANCELLED`, `SUPERSEDED`, `RESTORED` |
+| `decided_by` | `UUID` | `FK(core_users.id), NULLABLE` | |
+| `decided_at` | `TIMESTAMPTZ` | `NULLABLE` | |
+| `UNIQUE` | `(membership_id) WHERE status = 'PENDING'` | | One pending request per membership |
+
+Every other end of the membership (one's own end, an account close, an undo) marks its pending
+request `SUPERSEDED`.
+
+### Table: `property_log_corrections` (epic E16)
+*(A correction of an end's reason after the subject's account was erased waits for a second board member.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PK` | |
+| `building_id` | `UUID` | `FK(property_buildings.id), NOT NULL` | |
+| `log_id` | `UUID` | `FK(property_membership_log.id), NOT NULL` | The corrected row |
+| `reason_code` | `VARCHAR(24)` | `NOT NULL, CHECK` | The new reason |
+| `proposed_by` | `UUID` | `FK(core_users.id), NOT NULL` | |
+| `proposed_at` | `TIMESTAMPTZ` | `NOT NULL` | |
+| `status` | `VARCHAR(16)` | `NOT NULL, CHECK` | `PENDING`, `CONFIRMED`, `REJECTED` |
+| `decided_by` | `UUID` | `FK(core_users.id), NULLABLE` | |
+| `decided_at` | `TIMESTAMPTZ` | `NULLABLE` | |
+
+A confirmed correction writes the `CORRECTED` row; a correction while the account exists writes
+it at once without a row here.
 
 ---
 
@@ -535,6 +598,26 @@ Columns as in section 1, plus:
 | `outcome` | `VARCHAR(16)` | `NOT NULL, CHECK IN ('CONFIRMED', 'REJECTED', 'EXPIRED')` | |
 | `decided_by_user_id` | `UUID` | `FK(core_users.id), NULLABLE` | `NULL` for `EXPIRED` |
 | `decided_at` | `TIMESTAMPTZ` | `NOT NULL` | |
+
+### Table: `auth_access_mails` (epic E16)
+*(The e-mails of ending owner access, sent and retried by the invitation queue; the address is read from the account at the moment of sending, never stored here.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PK` | |
+| `building_id` | `UUID` | `FK(property_buildings.id), NOT NULL` | |
+| `kind` | `VARCHAR(16)` | `NOT NULL, CHECK` | `PROPOSED`, `ENDED`, `OWNER_ADDED` |
+| `user_id` | `UUID` | `FK(core_users.id), NOT NULL, INDEX` | The recipient |
+| `apartment_id` | `UUID` | `FK(property_apartments.id), NOT NULL` | The object named in the e-mail |
+| `end_request_id` | `UUID` | `FK(property_membership_end_requests.id), NULLABLE, INDEX` | For `PROPOSED` and `ENDED` after a confirmation |
+| `close_due_at` | `TIMESTAMPTZ` | `NULLABLE` | The erasure date named in an `ENDED` e-mail |
+| `due_at` | `TIMESTAMPTZ` | `NOT NULL, INDEX` | When the next attempt is due |
+| `attempts` | `INTEGER` | `NOT NULL, DEFAULT 0` | |
+| `sent_at` | `TIMESTAMPTZ` | `NULLABLE` | `NULL` while not sent |
+| `outcome` | `VARCHAR(16)` | `NOT NULL, DEFAULT 'DUE', CHECK` | `DUE`, `SENT`, `NO_ADDRESS` (the account has no e-mail any more) |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL` | When the change happened; the dates in the text (14 days on) count from it |
+
+Kept 90 days after it was sent or found no address (the clean-up), and while its request is still
+pending, so the board sees whether e-mail 1 went out while a request is open.
 
 ### Table: `auth_attempts`
 *(Limits counted across processes, like `notif_link_attempts`.)*

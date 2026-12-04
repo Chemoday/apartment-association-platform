@@ -93,8 +93,9 @@ the invitation by e-mail.
   in the app: invite a new chairman, the person the general meeting chose, from the server:
   `docker exec aap-site-backend-1 python -m src.modules.auth create-chairman --email <their
   e-mail> --force --print-link`. The new chairman signs in and lowers or closes the old chairman's
-  account in the app. Without `--force` the command refuses while the building has an active
-  chairman.
+  account in the app; if the old chairman also had owner access to an object, that access is ended
+  first with a second board member's confirmation (or after 14 days in a board of one). Without
+  `--force` the command refuses while the building has an active chairman.
 - **Run the installer again** at any time: it shows your previous answers as defaults (press Enter
   to keep them) and keeps every secret and all data. This is how you set or change the e-mail
   settings later. It never invites a chairman again unless you ask for it.

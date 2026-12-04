@@ -21,7 +21,12 @@ from src.modules.meters.schemas import (
     NextSubmission,
     PeriodStatus,
 )
-from src.modules.meters.service.common import MeterHistories, period_dto, summary
+from src.modules.meters.service.common import (
+    MeterHistories,
+    first_period_for,
+    period_dto,
+    summary,
+)
 from src.modules.meters.service.store import ReadingStore
 from src.modules.property.schemas import CurrentUserDTO
 
@@ -95,10 +100,20 @@ class ReadingDashboardService:
 
         apartments = []
         for membership in user.memberships:
+            # Epic E16, decision 9: a member sees nothing of the periods before their first one,
+            # and the hints count only the periods they see.
+            first = first_period_for(user, membership.apartment_id, self.store.timezone)
+            hidden = period is not None and first is not None and period.period_code < first
             dashboard_meters = []
             for meter in (m for m in meters if m.apartment_id == membership.apartment_id):
-                reading = readings.get(meter.id)
+                reading = None if hidden else readings.get(meter.id)
                 known = histories.previous_value(meter, period)
+                if hidden:
+                    previous_value = None
+                elif reading is not None:
+                    previous_value = reading.previous_value
+                else:
+                    previous_value = known
                 dashboard_meters.append(
                     DashboardMeter(
                         meter_id=meter.id,
@@ -106,12 +121,20 @@ class ReadingDashboardService:
                         serial_number=meter.serial_number,
                         location_label=meter.location_label,
                         unit=meter.unit,
-                        previous_value=reading.previous_value if reading is not None else known,
+                        previous_value=previous_value,
+                        # A fact about the meter (whether it has a start), not a reading.
                         needs_start=known is None,
-                        **self._consumption_hints(meter, period, histories),
+                        **self._consumption_hints(
+                            meter, None if hidden else period, histories, first
+                        ),
                         reading=summary(reading) if reading is not None else None,
                         next_submission=self._next_submission(
-                            meter, targets.get(meter.id), target_periods, target_readings, histories
+                            meter,
+                            targets.get(meter.id),
+                            target_periods,
+                            target_readings,
+                            histories,
+                            first,
                         ),
                     )
                 )
@@ -135,6 +158,7 @@ class ReadingDashboardService:
         periods: dict[str, ReadingPeriod],
         readings: dict[str, dict[uuid.UUID, MeterReading]],
         histories: MeterHistories,
+        first: str | None,
     ) -> NextSubmission | None:
         """What the meter's form needs, computed against its target period; None when nothing
         can be submitted (no right, the period does not exist yet or is not open)."""
@@ -149,19 +173,24 @@ class ReadingDashboardService:
             final=target.final,
             previous_value=reading.previous_value if reading is not None else known,
             needs_start=known is None,
-            average_delta=rolling_average_delta(histories.history_deltas(meter.id, period)),
+            average_delta=rolling_average_delta(histories.history_deltas(meter.id, period, first)),
             reading=summary(reading) if reading is not None else None,
         )
 
     @staticmethod
     def _consumption_hints(
-        meter: MeterDevice, period: ReadingPeriod | None, histories: MeterHistories
+        meter: MeterDevice,
+        period: ReadingPeriod | None,
+        histories: MeterHistories,
+        first: str | None,
     ) -> dict[str, Decimal | None]:
         if period is None:
             return {"average_delta": None, "previous_delta": None}
         return {
-            "average_delta": rolling_average_delta(histories.history_deltas(meter.id, period)),
-            "previous_delta": histories.previous_delta(meter.id, period),
+            "average_delta": rolling_average_delta(
+                histories.history_deltas(meter.id, period, first)
+            ),
+            "previous_delta": histories.previous_delta(meter.id, period, first),
         }
 
     async def _recent_periods(
