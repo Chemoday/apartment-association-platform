@@ -12,6 +12,8 @@ import sys
 import structlog
 
 from src.core.config import settings
+from src.core.database import DatabaseUnreachable
+from src.core.exit_codes import EXIT_DATABASE_UNREACHABLE, EXIT_MARKER_REFUSED
 from src.core.instance import InstanceRefused, describe, run_check
 from src.core.telemetry import configure_logging
 
@@ -30,7 +32,10 @@ def main(argv: list[str]) -> int:
         marker = asyncio.run(run_check(settings))
     except InstanceRefused as refused:
         logger.error("instance_check_refused", reason=refused.reason.value, found=refused.found)
-        return 1
+        return EXIT_MARKER_REFUSED
+    except DatabaseUnreachable as unreachable:  # no connection; any other error keeps exit 1
+        logger.error("database_unreachable", error_type=type(unreachable.__cause__).__name__)
+        return EXIT_DATABASE_UNREACHABLE
     logger.info(
         "instance_claimed" if marker.claimed_now else "instance_checked",
         instance_id=marker.instance_id,

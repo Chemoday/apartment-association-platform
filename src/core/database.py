@@ -1,5 +1,6 @@
 """Async SQLAlchemy engine, session factory, declarative Base and the request-scoped session."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from fastapi import Depends
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
@@ -27,6 +29,33 @@ def build_engine(database_url: str) -> AsyncEngine:
     return create_async_engine(
         database_url, echo=False, future=True, pool_pre_ping=True, hide_parameters=True
     )
+
+
+# How long a start-up step waits for the database to accept a connection (epic E17 H6).
+CONNECT_WAIT_SECONDS = 30.0
+
+
+class DatabaseUnreachable(Exception):
+    """The database did not accept a connection within the wait (the start-up steps)."""
+
+
+async def connect_waiting(
+    engine: AsyncEngine, wait_seconds: float | None = None, *, interval_seconds: float = 1.0
+) -> AsyncConnection:
+    """A connection, tried every second until CONNECT_WAIT_SECONDS have passed: on a first
+    install the database may report healthy (its socket check) before it accepts network
+    connections. Each attempt is cut off at the deadline too (a host dropping packets)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + (CONNECT_WAIT_SECONDS if wait_seconds is None else wait_seconds)
+    while True:
+        try:
+            return await asyncio.wait_for(
+                engine.connect(), timeout=max(deadline - loop.time(), interval_seconds)
+            )
+        except Exception as exc:  # refused, unknown host, wrong password, starting up, timeout
+            if loop.time() >= deadline:
+                raise DatabaseUnreachable from exc
+            await asyncio.sleep(interval_seconds)
 
 
 engine = build_engine(settings.DATABASE_URL)
