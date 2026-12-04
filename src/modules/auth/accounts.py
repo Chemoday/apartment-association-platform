@@ -8,19 +8,29 @@ An account closes by itself when its last membership ends and it has no staff ro
 """
 
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
 from src.core.event_bus import EventOutbox
-from src.modules.auth.errors import forbidden, membership_not_found, user_not_found
+from src.core.security import TokenClaims
+from src.modules.auth.errors import (
+    forbidden,
+    membership_not_found,
+    reauthentication_required,
+    user_not_found,
+)
 from src.modules.auth.events import UserAccountClosed
 from src.modules.auth.invitations import InvitationService
 from src.modules.auth.models import AuthToken
 from src.modules.auth.passwords import delete_identities
+from src.modules.auth.policies import is_recent_sign_in
 from src.modules.auth.schemas import (
     InvitationView,
+    OwnEndReason,
+    OwnEndResponse,
     PeopleResponse,
     PersonMembershipView,
     PersonView,
@@ -33,6 +43,7 @@ from src.modules.property.schemas import (
     ApartmentRefDTO,
     BuildingRole,
     CurrentUserDTO,
+    EndReason,
     RelationType,
     UserRefDTO,
 )
@@ -42,6 +53,10 @@ from src.modules.property.service import (
     PeopleService,
     ProfileService,
 )
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 class AccountService:
@@ -143,6 +158,33 @@ class AccountService:
             raise membership_not_found()
         if not await self.memberships.end_membership(membership_id, actor=caller.id):
             await self._close(person.user_id, person.building_id, actor=caller.id)
+
+    async def end_own(
+        self,
+        caller: CurrentUserDTO,
+        claims: TokenClaims | None,
+        membership_id: uuid.UUID,
+        reason: OwnEndReason,
+    ) -> OwnEndResponse:
+        """Epic E16: a person ends their own membership ("I no longer have this object"), the
+        normal path after a sale. A fresh sign-in, so a stolen session cannot drop someone's
+        access; an account left empty closes at once (the person chose it)."""
+        if not is_recent_sign_in(claims.auth_time if claims else None, _now()):
+            raise reauthentication_required()
+        membership = await self.people_reads.membership_ref(membership_id)
+        if membership is None or membership.user_id != caller.id:
+            raise membership_not_found()
+        await self.memberships.lock_people(caller.building_id)
+        await self.invitations.drop_owner_invitations(
+            caller.id, membership.apartment_id, caller.building_id
+        )
+        still_active = await self.memberships.end_membership(
+            membership_id, actor=caller.id, reason=EndReason(reason.value)
+        )
+        if still_active:
+            return OwnEndResponse(account_closed=False)
+        await self._close(caller.id, caller.building_id, actor=caller.id)
+        return OwnEndResponse(account_closed=True)
 
     async def set_role(
         self, caller: CurrentUserDTO, user_id: uuid.UUID, role: BuildingRole

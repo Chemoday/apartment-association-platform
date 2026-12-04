@@ -49,6 +49,8 @@ from src.modules.auth.schemas import (
     JoinTarget,
     MagicLinkAccepted,
     MagicLinkRequest,
+    OwnEndRequest,
+    OwnEndResponse,
     PaperUpdate,
     PasswordLoginRequest,
     PasswordRemove,
@@ -618,6 +620,27 @@ async def close_account(
     """Close an account: signed out everywhere, personal data removed."""
     await accounts.close(user, user_id)
     return Response(status_code=204)
+
+
+# --- Ending owner access (epic E16) --------------------------------------------------------------
+
+
+@router.post(
+    "/me/memberships/{membership_id}/end",
+    response_model=OwnEndResponse,
+    responses=error_responses(
+        {**SIGNED_IN, 403: ["REAUTHENTICATION_REQUIRED"], 404: ["MEMBERSHIP_NOT_FOUND"]}
+    ),
+)
+async def end_own_membership(
+    membership_id: uuid.UUID,
+    body: OwnEndRequest,
+    request: Request,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    accounts: AccountService = Depends(get_account_service),
+) -> OwnEndResponse:
+    """End one's own membership ("I no longer have this object"); needs a fresh sign-in."""
+    return await accounts.end_own(user, _claims(request), membership_id, body.reason_code)
 
 
 # --- Password (A5) -------------------------------------------------------------------------------

@@ -2249,6 +2249,105 @@
         }
       }
     },
+    "/api/v1/auth/me/memberships/{membership_id}/end": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "End Own Membership",
+        "description": "End one's own membership (\"I no longer have this object\"); needs a fresh sign-in.",
+        "operationId": "end_own_membership_api_v1_auth_me_memberships__membership_id__end_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "membership_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Membership Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnEndRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnEndResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error. error_code: `INTERNAL_SERVER_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated. error_code: `NOT_AUTHENTICATED`, `INVALID_TOKEN`, `UNKNOWN_USER`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. error_code: `REAUTHENTICATION_REQUIRED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (or not visible to the caller). error_code: `MEMBERSHIP_NOT_FOUND`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input. error_code: `VALIDATION_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/password/login": {
       "post": {
         "tags": [
@@ -18965,6 +19064,42 @@
           "value"
         ],
         "title": "OptionView"
+      },
+      "OwnEndReason": {
+        "type": "string",
+        "enum": [
+          "SALE",
+          "REPRESENTATIVE_CHANGE",
+          "OTHER"
+        ],
+        "title": "OwnEndReason",
+        "description": "The reasons a person may give for ending their own membership."
+      },
+      "OwnEndRequest": {
+        "properties": {
+          "reason_code": {
+            "$ref": "#/components/schemas/OwnEndReason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason_code"
+        ],
+        "title": "OwnEndRequest"
+      },
+      "OwnEndResponse": {
+        "properties": {
+          "account_closed": {
+            "type": "boolean",
+            "title": "Account Closed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account_closed"
+        ],
+        "title": "OwnEndResponse"
       },
       "OwnerInvitationCreate": {
         "properties": {

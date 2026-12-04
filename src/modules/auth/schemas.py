@@ -607,3 +607,24 @@ class JoinDecisionView(BaseModel):
     outcome: JoinOutcome
     decided_by_user_id: uuid.UUID | None
     decided_at: datetime
+
+
+# --- Ending owner access (epic E16, docs/API.md section 7) --------------------------------------
+
+
+class OwnEndReason(StrEnum):
+    """The reasons a person may give for ending their own membership."""
+
+    SALE = "SALE"
+    REPRESENTATIVE_CHANGE = "REPRESENTATIVE_CHANGE"
+    OTHER = "OTHER"
+
+
+class OwnEndRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_code: OwnEndReason
+
+
+class OwnEndResponse(BaseModel):
+    account_closed: bool
