@@ -109,9 +109,12 @@ cannot be deleted.
 
 ## B-3. Database backups and durable storage
 
-- **Status:** open, not part of the MVP. Target: before the first real association uses the
-  platform. Designed further on 2026-11-12 (below); nothing is set up yet. Scheduled as task R6
-  of epic E13 ([docs/epics/E13_ROLLOUT.md](epics/E13_ROLLOUT.md)).
+- **Status:** implemented as task R6 of epic E13 in PR 4 of epic E17 (2026-12-05): the commands,
+  the timers and the restore are in docs/DEPLOYMENT.md "Backups". The marker before the
+  migrations came with E17 H5. Still open: the storage provider for real associations (after the
+  protection test below; the project tests with a Google Cloud Storage bucket), the trusted
+  machine that prunes, step 1 (host directories instead of named volumes) and an export for an
+  association that leaves.
 - **Raised:** 2026-10-25.
 
 ### Problem

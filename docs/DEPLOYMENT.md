@@ -289,8 +289,7 @@ mounted at `/data/files` in the backend (`FILES_DIR`). Settings, all in the envi
 | `REGISTRY_WATCH_ENABLED` | `true` | The loop that reminds the board of an expiring energy certificate, every 6 hours |
 | `CHAT_PURGE_ENABLED` | `true` | The building chat's loop that deletes messages older than 2 hours, every minute |
 
-The files are not in any backup yet (docs/BACKLOG.md B-3): that must change before a real
-association stores files.
+The files are in the backups (section "Backups"): every 6 hours, only new blobs.
 
 ## AI providers (epic E15)
 
@@ -345,6 +344,66 @@ or whoever hosts it) brings the provider account and pays for it.
   sent, with e-mail addresses, phone numbers, IBANs and links masked; never names, apartments or
   user ids. Neither texts nor answers are logged.
 
+## Backups (epic E13 R6)
+
+Design and reasons: docs/BACKLOG.md B-3. Per environment, separately: the database, the files
+and the secrets, into one encrypted `restic` repository **per environment** (never shared: a
+restore picks the newest run of its own host name) outside the VPS, at a provider other than the
+VPS's. Nothing of it runs inside the web application, and its keys never enter the application's
+environment. The script is `deploy/host/aap-backup.sh`.
+
+**Turned on per environment** by a root-only file `/opt/aap/<env>/backup.env` (mode 600,
+`KEY=VALUE` without quotes; never in the repository; a copy in the operator's password manager):
+
+| Variable | What |
+| :--- | :--- |
+| `RESTIC_REPOSITORY` | the repository, for example `s3:https://<endpoint>/<bucket>/<installation>` |
+| `RESTIC_PASSWORD` | its password: without it the backup cannot be read |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the storage key of this host (an S3 API key; for Google Cloud Storage an HMAC key of a service account with *Storage Object Admin* and *Storage Legacy Bucket Reader* on the bucket only) |
+| `BACKUP_PING_URL` | optional: a dead-man's switch (for example Healthchecks), pinged after each scheduled run and with `/fail` after a failed one; given to `curl` on standard input, never on a command line |
+
+Without the file nothing is backed up. `bootstrap.sh` and `install.sh` install the script and the
+timers, and enable the timers of an environment that has the file when they run; after writing
+`backup.env` for the first time, run them again (or `systemctl enable --now
+aap-backup@<env>.timer aap-backup-verify@<env>.timer`).
+
+**The commands** (`/opt/aap/bin/aap-backup <env> <command>`, as root):
+
+| Command | What it does | Exit codes |
+| :--- | :--- | :--- |
+| `backup` | one run, tagged `run-<UTC time>`: (1) the database: `pg_dump -Fc -Z0` of the database image with the options the release gives (`python -m src.app.backup dump-options`: the chat messages are left out; no options, no dump), straight into `restic`; (2) the files: `files/blobs` and `files/INSTANCE`; (3) last, the secrets and settings: `.env` and `settings.env`. A run with all three is **complete**; a run cut off half-way is never used by `verify` or `restore`. Once a night also a compressed dump in `/opt/aap/<env>/backups`, kept 7 days | 0 done, 1 failed |
+| `verify` | restores the database of the newest complete run into a throwaway PostgreSQL on an internal network, runs `python -m src.app.backup check` of the release on it (counts of the main tables, and every file row not deleted against the files of the same run), then `restic check --read-data-subset=5%` | 0 done, 1 failed, 3 the backup is incomplete (a file without its blob, or no building) |
+| `restore [--replace-data] [<run>]` | the newest complete run that is not a safety run, or the run named (`status` lists them, safety runs too). Into a target **without data**: no user account and no stored file, which is what `install.sh` leaves on a new server (it creates the building and invites the chairman; nobody has signed up). A target with data is refused with exit 4, unless `--replace-data` is given: then a safety run of the target (tags `pre-restore-db`, `-files`, `-config`) comes first, so the replaced data come back with `restore --replace-data <that run>`. It stops the backend, empties the database (`DROP SCHEMA public`), restores the database and the files into place, merges the backup's `.env` into the target's (the backup's keys win, keys only the target has stay, the database password stays the target's, since its database was created with it), takes the `INSTANCE_ID` from the restored `files/INSTANCE` into `settings.env` (the host name and IP stay this server's), then deploys the current release. Sessions, sign-in links and invitations of the backup keep working | 0 done, 1 failed, 2 usage, 4 the target holds data |
+| `status` | as JSON: the number of runs, the newest complete one, and the last 30 complete runs marked as safety runs or not | 0, 1 when the repository cannot be reached |
+| `prune` | first forgets the runs that never completed and are older than a day, then `restic forget --prune` by the retention below, grouped by host and paths (each kind keeps its own history of whole runs) | 0 done, 1 failed |
+
+Each step logs one line to the journal (tag `aap-backup`): the step and the run, never data.
+Every tool container is bounded (1 CPU, 1 GB of memory, 200 processes), and one run at a time
+holds a lock for the whole host, so dev and prod never dump together; a scheduled run waits its
+turn up to 3 hours (`verify` up to 1 hour). The host needs Docker, `python3`, `curl`, `flock` and `runuser`; `pg_dump`,
+`pg_restore` and `psql` come from the database image of the release (its version matches the
+server), `restic` from `restic/restic` pinned by digest in the script.
+
+**When:** `aap-backup@<env>.timer` runs `backup` every 6 hours (at most 6 hours lost) and
+`aap-backup-verify@<env>.timer` runs `verify` once a day (B-3 asked for monthly; daily costs
+little and catches a broken backup within a day). A run that hangs is stopped after 6 hours
+(verify: 3).
+
+**Kept and pruned:** every snapshot of 7 days, then 4 weekly and 12 monthly (B-3). The host never
+prunes on its own: `prune` belongs on the trusted machine that holds a key able to delete (B-3,
+owner decision of 2026-11-20). Until that machine exists, the operator runs `aap-backup <env>
+prune` on the host with such a key in `backup.env` for that one run. A late prune only costs
+storage.
+
+**A break-in on the VPS** must not destroy the backups (B-3). With Google Cloud Storage the key
+of the host can delete objects, so the protection is the bucket's *soft delete*: deleted objects
+stay recoverable for its retention (7 days by default; set it longer than the time it takes to
+notice). The final provider and its protection follow the test of B-3.
+
+**Restoring after a lost server:** a new VPS, then `bootstrap.sh` (the project's) or `install.sh`
+(an association's, same host name), then `backup.env` with the old repository and password, then
+`aap-backup <env> restore`. Point the DNS name at the new server.
+
 ## Rollback
 
 - **The migration first** (epic E17 H6). `deploy.sh` starts the database (a release that changes
@@ -382,8 +441,9 @@ or whoever hosts it) brings the provider account and pays for it.
   owner and the board's people list). This includes the **automatic** rollback of `deploy.sh`
   after a failed health check: once such objects exist (on dev and the public demo after the demo
   gets them, epic E14 PR 5), an automatic rollback to a release before E14 breaks those screens,
-  so a failed deploy after that point is fixed forward. No backup is taken before an update, and
-  deploys never run a downgrade; the downgrade of 037 refuses while objects of another kind exist,
+  so a failed deploy after that point is fixed forward. A deploy takes no extra backup (the
+  newest scheduled one is at most 6 hours old, section "Backups"), and deploys never run a
+  downgrade; the downgrade of 037 refuses while objects of another kind exist,
   which protects a manual `alembic downgrade` only. Until then an automatic rollback stays safe:
   no object of another kind exists.
 
@@ -454,8 +514,8 @@ seconds. Then add a line to `deploy/HOST_CHANGELOG.md`.
    state and certificates are kept, missing secrets are added, and the CI key is kept unless a
    new one is passed.
 5. GitHub repository settings (below), with `DEPLOY_HOST` and `DEPLOY_KNOWN_HOSTS` of the new host.
-6. Deploy a commit to dev, then promote it to prod (Pipeline). Restoring the data of an old host
-   needs the backups of docs/BACKLOG.md B-3, which do not exist yet.
+6. Deploy a commit to dev, then promote it to prod (Pipeline). The data of an old host come back
+   with `aap-backup <env> restore` (section "Backups").
 7. A line in `deploy/HOST_CHANGELOG.md`.
 
 ### GitHub repository settings
