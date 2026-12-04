@@ -1,7 +1,7 @@
 # E17. Operations readiness
 
-- **Phase:** 2. **Status:** designed (2026-12-04); PR 1 (H1, H2) done (#254); PR 2 (H3, H4) in
-  progress. **Epic issue:**
+- **Phase:** 2. **Status:** designed (2026-12-04); PR 1 (H1, H2) done (#254); PR 2 (H3, H4)
+  done (#256); PR 3 (H5, H6) in progress. **Epic issue:**
   [#253](https://github.com/Chemoday/apartment-association-platform/issues/253); tasks H1-H9 are
   issues #244-#252. Comes from a review of how installations are run, by the association's own
   admin and by an operator who runs many of them.
@@ -63,8 +63,8 @@ association's own admin, a stable and safe interface.
 | H2 ([#245](https://github.com/Chemoday/apartment-association-platform/issues/245)) | Fewer rights for containers; third-party images pinned by digest | PR 1 |
 | H3 ([#246](https://github.com/Chemoday/apartment-association-platform/issues/246)) | Every background loop records its last successful pass | PR 2 |
 | H4 ([#247](https://github.com/Chemoday/apartment-association-platform/issues/247)) | `GET /health/detail` behind `HEALTH_TOKEN`: database, migrations, marker, each loop, probes that really run, the outbox; Docker checks every 2 minutes | PR 2 |
-| H5 | The installation marker is checked before the migrations (design: docs/BACKLOG.md B-3) | PR 3 |
-| H6 | A lock timeout for migrations, distinct exit codes of the start-up, the migration as its own deploy step | PR 3 |
+| H5 ([#248](https://github.com/Chemoday/apartment-association-platform/issues/248)) | The installation marker is checked before the migrations (owner, 2026-11-20) | PR 3 |
+| H6 ([#249](https://github.com/Chemoday/apartment-association-platform/issues/249)) | A lock timeout for migrations, distinct exit codes of the start-up, the migration as its own deploy step | PR 3 |
 | R6 | Backups (epic E13, R6; design B-3) | PR 4 |
 | H7 | Secrets from files instead of environment variables | PR 5 |
 | H8 | The release contract: `release.json`, `SHA256SUMS`, a signed image; `docs/CONTRACT.md` | PR 5 |
@@ -176,16 +176,62 @@ start is still checked every 2 seconds and is seen healthy well within `deploy.s
 another 2 minutes, past the wait, so its deploy fails and rolls back; until H6 moves the
 migration out of the start-up, a migration longer than about 100 seconds would hit this.
 
-### H5-H9
+### H5. The installation marker before the migrations
+
+Today `entrypoint.sh` migrates first and checks the marker afterwards, so a backend started on the
+database of another installation (a wrong `DATABASE_URL`, a backup restored into the wrong place)
+first migrates that database, then refuses. The owner decided on 2026-11-20, while planning the
+backups (R6, docs/BACKLOG.md B-3), that the marker is checked before the migrations.
+
+- A new start-up step `python -m src.core.startup migrate` first **checks the marker without
+  writing anything**: every rule of docs/DEPLOYMENT.md "The installation marker" (a valid
+  `INSTANCE_ID`, the files marker of another installation, the database of another installation,
+  demo against real data, a missing files marker next to files), in the same order as the full
+  check. It reads with plain SQL, not the model: a database not migrated yet may lack the newest
+  columns. A table or a row that does not exist yet (a new database, or one from before migration
+  030) passes: it is migrated and claimed afterwards.
+- Then it migrates; then `python -m src.core.instance` runs the full check (with the files
+  directory) and claims a new database, as before.
+- The rules are the same functions as the full check, so the two cannot disagree.
+
+### H6. Safe migrations and clear refusals
+
+- **Lock timeout:** every migration runs with `lock_timeout` = `MIGRATION_LOCK_TIMEOUT_SECONDS`
+  (default 10, passed by the start-up step). A migration that would wait for a lock held by the
+  running app fails instead of queueing every request behind it; it can be retried at a quieter
+  time. All migrations of one run are one transaction, so a failure changes nothing. The timeout
+  limits only the wait: a long change on a busy table still blocks the app until it commits, so
+  such a migration is split (expand, fill in batches, contract).
+- **Exit codes** of `python -m src.core.startup migrate` and `python -m src.core.instance`, and so
+  of `entrypoint.sh` (`set -e` passes them on):
+
+  | Code | Meaning |
+  | --- | --- |
+  | 0 | done |
+  | 10 | the installation marker refused this start (log `instance_check_refused` with its reason) |
+  | 11 | the migrations, or the reading of the marker before them, failed (log `migrations_failed` with `step`; reason `LOCK_TIMEOUT` or `ERROR`) |
+  | 12 | the database accepted no connection within 30 seconds, tried every second (log `database_unreachable`) |
+  | 1 | anything unexpected, with its traceback (for example a files directory that cannot be written) |
+
+- **The migration as its own deploy step:** `deploy.sh` starts the database, then runs
+  `python -m src.core.startup migrate` in a one-off container of the new image (`docker compose
+  run --rm --name aap-<env>-migrate`) with its own time limit (`MIGRATION_TIMEOUT_SECONDS` in
+  `aap.conf`, default 900; `timeout -k 30`), and only then `up --wait`. While it runs, the release
+  that ran before keeps serving. When it fails (any code, or the time limit), the deploy stops at
+  once and says why: no new backend started, so no rollback is needed and none runs. After the
+  time limit the deploy also ends the migration on the server (`pg_terminate_backend` by its
+  `application_name`), so it stops holding locks. Starting the database may recreate it when a
+  release changes its definition. A
+  long migration no longer competes with the 180-second `--wait`; the backend's own start-up
+  then finds nothing to migrate.
+- Migrations therefore run while the previous release still serves, which the expand/contract
+  rule (docs/DEPLOYMENT.md "Rollback") already requires: a release must keep working on the
+  schema of the next one.
+
+### H7-H9
 
 Designed in detail in the contract commit of their pull requests. The outline:
 
-- **H5, H6.** When `core_instance` exists, the marker is checked before any migration; an empty
-  database is migrated first and claimed afterwards. Migrations set a lock timeout
-  (`MIGRATION_LOCK_TIMEOUT`, default 10 s). `entrypoint.sh` exits 10 when the marker is refused,
-  11 when a migration fails, 12 when the database cannot be reached. `deploy.sh` runs the
-  migration as a one-off container before `up --wait`, with its own time limit, and stops without
-  a rollback loop on exit code 10.
 - **H7.** Secrets are read from files (`secrets_dir`, Compose `secrets:`); the database password
   apart from the URL; `install.sh` and `update.sh` move an existing `.env`.
 - **H8.** A release adds `release.json` (version, commit, image digest, required Docker and
