@@ -191,6 +191,10 @@ def host(tmp_path: Path) -> dict:
     conf = tmp_path / "aap.conf"
     conf.write_text(f"AAP_ROOT={root}\nIMAGE={IMAGE}\nDISK_BUDGET_GB=1\n")
     calls = tmp_path / "docker.calls"
+    # Networks that exist, one per line, as "<name> <attached container>...": every network a test
+    # may ask about exists unless the test empties this file; the edge proxy is attached to none.
+    networks = tmp_path / "docker.networks"
+    networks.write_text("aap-edge-dev\naap-edge-prod\n")
     tags = "\n".join([SHA_DEV, SHA_DEV_PREVIOUS, SHA_PROD, SHA_OLD, SHA_OLDER, "main", "<none>"])
     _stub(
         bin_dir,
@@ -199,6 +203,20 @@ def host(tmp_path: Path) -> dict:
         'if [[ "$1 $2" == "image ls" && "$*" == *"{{.Tag}}"* ]]; then\n'
         f"  printf '%s\\n' {' '.join(repr(t) for t in tags.split())}\n"
         "fi\n"
+        'if [[ "$1 $2" == "network inspect" ]]; then\n'
+        f'  line=$(grep -m1 "^$3\\( \\|$\\)" {networks}) || exit 1\n'
+        '  [[ "$*" == *--format* ]] && echo "${line#* }"\n'
+        "  exit 0\n"
+        "fi\n"
+        f'[[ "$1 $2" == "network create" ]] && echo "$3" >> {networks}\n'
+        'if [[ "$1 $2" == "container inspect" ]]; then\n'
+        '  [[ -z "${NO_EDGE_PROXY:-}" ]] || exit 1\n'
+        f'  grep " $3\\( \\|$\\)" {networks} | cut -d" " -f1 | tr "\\n" " "\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [[ "$1 $2" == "network connect" ]]; then\n'
+        f'  sed -i "s/^$3\\( .*\\)\\?$/& $4/" {networks}\n'
+        "fi\n"
         'if [[ "$1" == compose && "$*" == *" up "* ]]; then\n'
         f'  echo "settings $INSTANCE_ID $DEMO_MODE_ENABLED $SEED_DEMO_DATA $FILES_IN_DEMO'
         f' $ENABLED_PLUGINS" >> {calls}\n'
@@ -206,7 +224,14 @@ def host(tmp_path: Path) -> dict:
         "fi\n",
     )
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "AAP_CONF": str(conf)}
-    return {"root": root, "releases": releases, "calls": calls, "env": env, "bin": bin_dir}
+    return {
+        "root": root,
+        "releases": releases,
+        "calls": calls,
+        "networks": networks,
+        "env": env,
+        "bin": bin_dir,
+    }
 
 
 def _removed_images(host: dict) -> set[str]:
@@ -380,6 +405,53 @@ def test_a_deploy_without_settings_for_its_environment_starts_nothing(host: dict
     assert not host["calls"].exists()
 
 
+def _network_lines(host: dict) -> dict[str, list[str]]:
+    return {
+        line.split()[0]: line.split()[1:]
+        for line in host["networks"].read_text().splitlines()
+        if line.strip()
+    }
+
+
+def test_a_deploy_creates_its_edge_network_and_attaches_the_running_edge_proxy(host: dict) -> None:
+    """The first deploy after epic E17 H1 runs before bootstrap.sh: the site must stay reachable."""
+    host["networks"].write_text("")
+    (host["root"] / "dev" / ".env").write_text("")
+
+    result = _deploy(host, "f" * 40)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _network_lines(host) == {"aap-edge-dev": ["aap-edge-caddy-1"]}
+    calls = host["calls"].read_text().splitlines()
+    assert calls.index("network connect aap-edge-dev aap-edge-caddy-1") < next(
+        i for i, call in enumerate(calls) if " up " in f" {call} "
+    )
+
+
+def test_a_deploy_leaves_an_attached_edge_proxy_and_an_existing_network_alone(host: dict) -> None:
+    host["networks"].write_text("aap-edge-dev aap-edge-caddy-1\n")
+    (host["root"] / "dev" / ".env").write_text("")
+
+    result = _deploy(host, "f" * 40)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = host["calls"].read_text()
+    assert "network create" not in calls
+    assert "network connect" not in calls
+
+
+def test_a_deploy_without_an_edge_proxy_only_creates_the_network(host: dict) -> None:
+    """An installation whose edge proxy is not running yet (install.sh starts it later)."""
+    host["networks"].write_text("")
+    (host["root"] / "dev" / ".env").write_text("")
+
+    result = _deploy(host, "f" * 40, NO_EDGE_PROXY="1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _network_lines(host) == {"aap-edge-dev": []}
+    assert "network connect" not in host["calls"].read_text()
+
+
 def test_a_failed_deploy_never_cleans_up(host: dict) -> None:
     result = _deploy(host, "f" * 40, FAIL_UP="1")
 
@@ -518,10 +590,52 @@ def test_only_an_association_site_sends_hsts_without_subdomains() -> None:
 def test_uvicorn_trusts_forwarded_headers_only_where_the_edge_alone_reaches_it() -> None:
     entrypoint = (DEPLOY.parent / "entrypoint.sh").read_text()
     assert '--forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-127.0.0.1}"' in entrypoint
-    backend = _compose("docker-compose.deploy.yml")["services"]["backend"]
+    compose = _compose("docker-compose.deploy.yml")
+    backend = compose["services"]["backend"]
     assert backend["environment"]["FORWARDED_ALLOW_IPS"] == "*"
-    assert "ports" not in backend  # the reason "*" is safe here
+    # The reasons "*" is safe here: no published port, and the only network the edge shares with
+    # the backend is the environment's own edge network (epic E17 H1).
+    assert "ports" not in backend
+    assert set(backend["networks"]) == {"private", "edge"}
+    assert compose["networks"]["edge"] == {"external": True, "name": "aap-edge-${APP_ENV}"}
     local = yaml.safe_load((DEPLOY.parent / "docker-compose.yml").read_text())["services"][
         "backend"
     ]
     assert "FORWARDED_ALLOW_IPS" not in (local.get("environment") or {})
+
+
+def test_the_database_network_has_no_route_out_and_the_database_no_edge() -> None:
+    compose = _compose("docker-compose.deploy.yml")
+    assert compose["networks"]["private"] == {"internal": True}
+    assert compose["services"]["db"]["networks"] == ["private"]
+
+
+def test_the_edge_proxy_joins_one_edge_network_per_environment_of_its_host() -> None:
+    """Each edge network holds the edge proxy and one backend; the old shared one stays for a
+    rollback to a release from before epic E17 H1."""
+    edge = _compose("edge/docker-compose.yml")
+    assert "networks" not in edge and "networks" not in edge["services"]["caddy"]
+    layouts = {
+        "networks.project.yml": {"prod": "aap-edge-prod", "dev": "aap-edge-dev"},
+        "networks.site.yml": {"site": "aap-edge-site"},
+    }
+    for name, own in layouts.items():
+        layout = _compose(f"edge/{name}")
+        expected = {**own, "legacy": "aap-edge"}
+        assert set(layout["services"]["caddy"]["networks"]) == set(expected), name
+        assert layout["networks"] == {
+            key: {"external": True, "name": value} for key, value in expected.items()
+        }, name
+
+
+def test_every_script_that_starts_the_edge_creates_and_uses_its_networks() -> None:
+    bootstrap = (DEPLOY / "bootstrap.sh").read_text()
+    assert "for network in aap-edge-prod aap-edge-dev aap-edge; do" in bootstrap
+    assert '-f "$AAP_ROOT/edge/networks.project.yml"' in bootstrap
+    install = (DEPLOY.parent / "install" / "install.sh").read_text()
+    assert 'for network in "aap-edge-$ENV_NAME" aap-edge; do' in install
+    assert '-f "$AAP_ROOT/edge/networks.site.yml"' in install
+    check = (DEPLOY / "host" / "check.sh").read_text()
+    assert '"$AAP_ROOT/edge/networks.project.yml"' in check
+    uninstall = (DEPLOY.parent / "install" / "uninstall.sh").read_text()
+    assert "docker network rm aap-edge-site aap-edge" in uninstall

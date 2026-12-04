@@ -3,7 +3,8 @@
 #   FILES_IN_DEMO, ENABLED_PLUGINS, INSTANCE_ID) from deploy/environments/<env>.env through
 #   deploy.sh, POSTGRES_PASSWORD and the other secrets from /opt/aap/<env>/.env. Without its
 #   settings an environment is a real installation: no demo mode, no seed.
-# No host ports are published: Caddy (deploy/edge) reaches the backend over the "aap-edge" network.
+# No host ports are published: Caddy (deploy/edge) reaches the backend over the environment's own
+# edge network "aap-edge-<env>", which holds the edge proxy and this backend only (epic E17, H1).
 #
 # Limits (docs/DEPLOYMENT.md "Resource limits"): several instances and unrelated services share
 # the host, so no container may grow without a bound. Logs are rotated per service.
@@ -29,7 +30,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
-      - internal
+      - private
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "app", "-d", "app"]
       interval: 30s
@@ -60,8 +61,9 @@ services:
     logging: *logging
     environment:
       DATABASE_URL: postgresql+asyncpg://app:${POSTGRES_PASSWORD}@db:5432/app
-      # uvicorn trusts X-Forwarded-For from any peer here: no host port is published, so only the
-      # edge reaches the backend, and the edge overwrites the header (docs/ARCHITECTURE.md 4.8).
+      # uvicorn trusts X-Forwarded-For from any peer here: no host port is published and the edge
+      # network of this environment holds only the edge proxy and this backend, so only the edge
+      # reaches it, and the edge overwrites the header (docs/ARCHITECTURE.md 4.8).
       FORWARDED_ALLOW_IPS: "*"
       # The environment's name (dev, prod); an association's own VPS sets prod (install/).
       ENVIRONMENT: ${ENVIRONMENT:-${APP_ENV:?set by deploy.sh}}
@@ -104,7 +106,7 @@ services:
       db:
         condition: service_healthy
     networks:
-      internal: {}
+      private: {}
       edge:
         aliases:
           - aap-${APP_ENV}-backend
@@ -122,7 +124,12 @@ volumes:
   pgdata:
 
 networks:
-  internal: {}
+  # No route out: the database never talks to the internet; the backend reaches mail servers and
+  # AI providers through its edge network. A new name for the former network "internal": Compose
+  # does not change the settings of a network that already exists, so only a new one is internal.
+  private:
+    internal: true
+  # One per environment (dev, prod, site), created by bootstrap.sh, install.sh or deploy.sh.
   edge:
     external: true
-    name: aap-edge
+    name: aap-edge-${APP_ENV}

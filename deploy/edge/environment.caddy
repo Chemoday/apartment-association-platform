@@ -1,7 +1,8 @@
 # Shared by deploy/edge/Caddyfile (the project's VPS) and install/Caddyfile (an association's own
 # VPS); both are mounted at /etc/caddy and import this file.
 #
-# One environment behind the edge: {args[0]} is the backend's alias on the aap-edge network.
+# One environment behind the edge: {args[0]} is the backend's alias on the environment's own edge
+# network aap-edge-<env> (docs/DEPLOYMENT.md "Topology").
 # Request bodies are limited here: 1 MB (decimal) for everything, raised only on the upload routes
 # (E11), the setup wizard (E13 R7) and the bulk invitations (E13 R4a). The backend never receives
 # more than the limit; the client gets a bare 413 (docs/API.md, section 0). The backend repeats

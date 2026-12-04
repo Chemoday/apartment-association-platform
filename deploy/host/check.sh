@@ -32,6 +32,7 @@ same_file() {  # <repo file> <installed file> <label>
 
 same_file "$HERE/edge/Caddyfile" "$AAP_ROOT/edge/caddy/Caddyfile" "edge Caddyfile"
 same_file "$HERE/edge/docker-compose.yml" "$AAP_ROOT/edge/docker-compose.yml" "edge compose file"
+same_file "$HERE/edge/networks.project.yml" "$AAP_ROOT/edge/networks.project.yml" "edge networks file"
 same_file "$HERE/ssh-gate.sh" "$AAP_ROOT/bin/ssh-gate" "ssh-gate"
 same_file "$HERE/host/aap-disk-check.sh" "$AAP_ROOT/bin/aap-disk-check" "disk check script"
 same_file "$HERE/host/aap-disk-check.service" /etc/systemd/system/aap-disk-check.service "disk check service"

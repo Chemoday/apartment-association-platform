@@ -1,0 +1,21 @@
+# The edge networks of the project's VPS (bootstrap.sh): one per environment, each holding the
+# edge proxy and that environment's backend only (docs/DEPLOYMENT.md "Topology", epic E17 H1).
+services:
+  caddy:
+    networks:
+      - prod
+      - dev
+      - legacy
+
+networks:
+  prod:
+    external: true
+    name: aap-edge-prod
+  dev:
+    external: true
+    name: aap-edge-dev
+  # The shared network of releases before epic E17: kept while a rollback to such a release is
+  # possible, so its backend stays reachable. No new backend joins it.
+  legacy:
+    external: true
+    name: aap-edge

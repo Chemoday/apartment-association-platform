@@ -57,12 +57,12 @@ JWT_SECRET_KEY=$(openssl rand -hex 32)
 AUTH_HASH_SECRET=$(openssl rand -hex 32)
 NOTIFICATIONS_HASH_SECRET=$(openssl rand -hex 32)
 EOF
-    docker network inspect aap-edge > /dev/null 2>&1 || docker network create aap-edge > /dev/null
+    docker network inspect "aap-edge-$ENV_NAME" > /dev/null 2>&1 || docker network create "aap-edge-$ENV_NAME" > /dev/null
     compose up -d --wait --wait-timeout 180
     # The database URL goes through a file, so the password never shows in `ps`.
     printf 'DATABASE_URL=postgresql+asyncpg://app:%s@db:5432/app\n' \
         "$(sed -n 's/^POSTGRES_PASSWORD=//p' "$DIR/.env")" > "$DIR/seed.env"
-    docker run --rm --network "aap-${ENV_NAME}_internal" --env-file "$DIR/.env" \
+    docker run --rm --network "aap-${ENV_NAME}_private" --env-file "$DIR/.env" \
         --env-file "$DIR/seed.env" \
         -v "$REPO/tests:/app/tests:ro" -v "$DIR/out:/out" \
         --entrypoint python "$image" -m tests.load.seed_load --apartments "$apartments" \
@@ -74,6 +74,7 @@ EOF
 down() {
     [[ -f "$DIR/.env" ]] || { echo "target: no $DIR" >&2; exit 1; }
     compose down -v -t 10
+    docker network rm "aap-edge-$ENV_NAME" > /dev/null 2>&1 || true
     rm -rf -- "$DIR"
 }
 
