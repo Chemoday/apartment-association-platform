@@ -711,6 +711,42 @@ async def end_requests(
     return await service.list_requests(user, status, limit, offset)
 
 
+DECIDE_ERRORS = {
+    **SIGNED_IN,
+    403: ["FORBIDDEN", "ACTOR_IS_PARTY"],
+    404: ["END_REQUEST_NOT_FOUND"],
+    409: ["END_REQUEST_STALE", "NOT_CONFIRMABLE_YET"],
+}
+
+
+@router.post(
+    "/end-requests/{request_id}/confirm",
+    response_model=EndRequestView,
+    responses=error_responses(DECIDE_ERRORS),
+)
+async def confirm_end_request(
+    request_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestView:
+    """A second board member ends the owner access (a board of one: the proposer after 14 days)."""
+    return await service.confirm(user, request_id)
+
+
+@router.post(
+    "/end-requests/{request_id}/reject",
+    response_model=EndRequestView,
+    responses=error_responses(DECIDE_ERRORS),
+)
+async def reject_end_request(
+    request_id: uuid.UUID,
+    user: CurrentUserDTO = Depends(get_bearer_user),
+    service: OwnerAccessService = Depends(get_owner_access_service),
+) -> EndRequestView:
+    """Another board member turns the proposal down; the person is not told."""
+    return await service.reject(user, request_id)
+
+
 @router.post(
     "/end-requests/{request_id}/cancel",
     response_model=EndRequestView,

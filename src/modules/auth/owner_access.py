@@ -13,9 +13,11 @@ from src.core.config import Settings
 from src.core.exceptions import DomainError
 from src.modules.auth.access_mails import queue_access_mail
 from src.modules.auth.errors import forbidden, membership_not_found
+from src.modules.auth.invitations import InvitationService
 from src.modules.auth.models import AccessMail
 from src.modules.auth.policies import (
     BOARD_OF_ONE_WAIT,
+    ERASURE_PAUSE,
     ActorRule,
     confirm_rule,
     other_confirmer_exists,
@@ -35,6 +37,7 @@ from src.modules.auth.schemas import (
 from src.modules.property.schemas import (
     BOARD_ROLES,
     BoardMemberDTO,
+    ConfirmOutcome,
     CurrentUserDTO,
     EndReason,
     EndRequestDTO,
@@ -42,7 +45,12 @@ from src.modules.property.schemas import (
     ProposeOutcome,
     object_label,
 )
-from src.modules.property.service import AuthorBadgeService, BuildingService, EndRequestService
+from src.modules.property.service import (
+    AuthorBadgeService,
+    BuildingService,
+    EndRequestService,
+    MembershipService,
+)
 
 
 def _now() -> datetime:
@@ -179,6 +187,62 @@ class OwnerAccessService:
         )
         board = await self.requests.board_members(caller.building_id)
         return EndRequestsResponse(requests=await self._views(caller, requests, board), total=total)
+
+    async def confirm(self, caller: CurrentUserDTO, request_id: uuid.UUID) -> EndRequestView:
+        """A second board member (or, in a board of one, the proposer after the wait) ends the
+        owner access: pending owner invitations of the person for that object go, an account
+        left empty is erased after the pause, and the person gets the second e-mail."""
+        now = _now()
+        request = await self._request(caller, request_id)
+        if request.status != EndRequestStatus.PENDING:
+            raise end_request_stale()
+        board = await self.requests.board_members(caller.building_id)
+        parties = {m.user_id for m in await self.requests.object_members(request.apartment_id)}
+        rule = confirm_rule(
+            caller.id,
+            proposer=request.proposed_by,
+            proposer_is_party=request.proposed_by_is_party,
+            proposed_at=request.proposed_at,
+            proposal_mail_done=await self.proposal_mail_done(request_id),
+            board=board,
+            parties=parties,
+            now=now,
+        )
+        if rule != ActorRule.OK:
+            raise _refused(rule)
+        result = await self.requests.confirm(request_id, actor=caller.id, now=now)
+        if result.outcome == ConfirmOutcome.STALE:
+            raise end_request_stale()
+        await InvitationService(self.session, self.settings).drop_owner_invitations(
+            request.subject_user_id, request.apartment_id, caller.building_id
+        )
+        close_due = None
+        if result.account_left_empty:
+            close_due = await MembershipService(self.session).schedule_close(
+                request.subject_user_id, now + ERASURE_PAUSE
+            )
+        await queue_access_mail(
+            self.session,
+            kind=AccessMailKind.ENDED,
+            building_id=caller.building_id,
+            user_id=request.subject_user_id,
+            apartment_id=request.apartment_id,
+            end_request_id=request_id,
+            close_due_at=close_due,
+            now=now,
+        )
+        return await self._view(caller, request_id)
+
+    async def reject(self, caller: CurrentUserDTO, request_id: uuid.UUID) -> EndRequestView:
+        request = await self._request(caller, request_id)
+        board = await self.requests.board_members(caller.building_id)
+        parties = {m.user_id for m in await self.requests.object_members(request.apartment_id)}
+        rule = reject_rule(caller.id, proposer=request.proposed_by, board=board, parties=parties)
+        if rule != ActorRule.OK:
+            raise _refused(rule)
+        if not await self.requests.reject(request_id, actor=caller.id, now=_now()):
+            raise end_request_stale()
+        return await self._view(caller, request_id)
 
     async def cancel(self, caller: CurrentUserDTO, request_id: uuid.UUID) -> EndRequestView:
         self._board_member(caller)

@@ -806,3 +806,15 @@ class ProposeOutcome(StrEnum):
     NOT_FOUND = "NOT_FOUND"  # not an active membership of the building
     NOT_OWNER = "NOT_OWNER"  # a tenant or a resident is ended directly
     PENDING_EXISTS = "PENDING_EXISTS"
+
+
+class ConfirmOutcome(StrEnum):
+    CONFIRMED = "CONFIRMED"
+    STALE = "STALE"  # not pending, or the membership changed since the proposal
+
+
+class ConfirmResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    outcome: ConfirmOutcome
+    account_left_empty: bool = False  # no membership and no staff role remain

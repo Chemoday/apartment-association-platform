@@ -18,6 +18,8 @@ from src.modules.property.models import (
 from src.modules.property.schemas import (
     BOARD_ROLES,
     BoardMemberDTO,
+    ConfirmOutcome,
+    ConfirmResult,
     EndReason,
     EndRequestDTO,
     EndRequestStatus,
@@ -205,6 +207,61 @@ class EndRequestService:
             .offset(offset)
         )
         return [_dto(r, a, u) for r, a, u in rows], int(total or 0)
+
+    async def confirm(
+        self, request_id: uuid.UUID, *, actor: uuid.UUID, now: datetime
+    ) -> ConfirmResult:
+        """End the membership of a pending request (END_CONFIRMED), only if it is still the
+        period the request was made for: the same start and relation (a request never ends a
+        later membership). The caller decided who may confirm."""
+        request = await self.session.get(MembershipEndRequest, request_id)
+        if request is None:
+            return ConfirmResult(outcome=ConfirmOutcome.STALE)
+        await self.memberships.lock_people(request.building_id)
+        request = await self.session.get(
+            MembershipEndRequest, request_id, with_for_update=True, populate_existing=True
+        )
+        membership = (
+            await self.session.get(
+                ApartmentMembership,
+                request.membership_id,
+                with_for_update=True,
+                populate_existing=True,
+            )
+            if request is not None
+            else None
+        )
+        if (
+            request is None
+            or membership is None
+            or request.status != EndRequestStatus.PENDING
+            or membership.ended_at is not None
+            or membership.started_at != request.membership_started_at
+            or membership.relation_type != request.relation_type_at_proposal
+        ):
+            return ConfirmResult(outcome=ConfirmOutcome.STALE)
+        request.status = EndRequestStatus.CONFIRMED
+        request.decided_by = actor
+        request.decided_at = now
+        await self.session.flush()
+        still_active = await self.memberships.end_membership(
+            membership.id,
+            actor=actor,
+            reason=request.reason_code,
+            action=MembershipAction.END_CONFIRMED,
+            end_request_id=request.id,
+        )
+        return ConfirmResult(outcome=ConfirmOutcome.CONFIRMED, account_left_empty=not still_active)
+
+    async def reject(self, request_id: uuid.UUID, *, actor: uuid.UUID, now: datetime) -> bool:
+        """Turn a pending request down; writes END_REJECTED. False when no longer pending."""
+        return await self._close(
+            request_id,
+            status=EndRequestStatus.REJECTED,
+            action=MembershipAction.END_REJECTED,
+            actor=actor,
+            now=now,
+        )
 
     async def cancel(self, request_id: uuid.UUID, *, actor: uuid.UUID, now: datetime) -> bool:
         """The proposer withdraws a pending request; writes END_CANCELLED. False when it is not

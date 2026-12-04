@@ -265,6 +265,8 @@ class MembershipService:
         user.building_role = role
         if role == BuildingRole.USER:
             user.last_active_at = None  # only staff activity is kept (epic E16)
+        else:
+            user.close_due_at = None  # a staff account is never erased for being empty
         await self.session.flush()
         await self._log_role(user, actor)
 
@@ -317,11 +319,32 @@ class MembershipService:
         await self.session.flush()
         return True
 
+    async def schedule_close(self, user_id: uuid.UUID, due: datetime) -> datetime | None:
+        """Epic E16: someone else's end left the account without a membership; it is erased at
+        `due` (the auth clean-up) unless a restore or a new membership clears it first. Returns
+        the due time, or None when the account is not empty (a staff role, a membership)."""
+        user = await self._lock_person(user_id)
+        if user is None or not user.is_active or user.building_role != BuildingRole.USER:
+            return None
+        others = await self.session.scalar(
+            select(func.count(ApartmentMembership.id)).where(
+                ApartmentMembership.user_id == user_id, ACTIVE_MEMBERSHIP
+            )
+        )
+        if others:
+            return None
+        user.close_due_at = due
+        await self.session.flush()
+        return due
+
     async def touch_last_active(self, user_id: uuid.UUID, now: datetime) -> None:
         """Record a staff account's activity (a sign-in or a token refresh), at most once a day;
-        residents are never recorded (epic E16: only a chairman's absence is decided by it)."""
-        await self.session.execute(
-            update(User)
+        residents are never recorded (epic E16: only a chairman's absence is decided by it).
+        Never waits for the user row: the callers already hold a session row, and a change of the
+        person (closing the account) locks the user, then its sessions; a skipped day is caught
+        up at the next sign-in or refresh."""
+        due = await self.session.scalar(
+            select(User.id)
             .where(
                 User.id == user_id,
                 User.is_active.is_(True),
@@ -329,6 +352,13 @@ class MembershipService:
                 (User.last_active_at.is_(None))
                 | (User.last_active_at < now - LAST_ACTIVE_RESOLUTION),
             )
+            .with_for_update(skip_locked=True)
+        )
+        if due is None:
+            return
+        await self.session.execute(
+            update(User)
+            .where(User.id == due)
             .values(last_active_at=now)
             .execution_options(synchronize_session=False)
         )
@@ -350,6 +380,18 @@ class MembershipService:
         corrects_log_id: uuid.UUID | None = None,
         now: datetime | None = None,
     ) -> uuid.UUID:
+        """One row of the append-only log. `actor_is_party` is also set here for any actor who
+        is the person concerned or holds an active membership in the object (docs/SCHEMA.md)."""
+        if not actor_is_party and actor is not None and apartment_id is not None:
+            actor_is_party = actor == subject_user_id or bool(
+                await self.session.scalar(
+                    select(func.count(ApartmentMembership.id)).where(
+                        ApartmentMembership.user_id == actor,
+                        ApartmentMembership.apartment_id == apartment_id,
+                        ACTIVE_MEMBERSHIP,
+                    )
+                )
+            )
         entry = MembershipLogEntry(
             building_id=building_id,
             apartment_id=apartment_id,

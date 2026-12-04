@@ -174,3 +174,103 @@ async def test_the_proposer_sees_the_object_members_masked(
         f"{API}/apartments/{world.apt_14.id}/memberships", headers=as_(world, world.owner_14)
     )
     assert residents_only.status_code == 403
+
+
+# --- Confirming and rejecting (task O4b) ---------------------------------------------------------
+
+
+async def test_a_second_board_member_confirms_and_the_empty_account_waits(
+    client: AsyncClient, world, board, db_session: AsyncSession, smtp_server: SmtpServer
+) -> None:
+    membership = await owner_membership(db_session, world)
+    request_id = (await propose(client, as_(world, world.chairman), membership.id)).json()[
+        "request_id"
+    ]
+    own = await client.post(
+        f"{API}/end-requests/{request_id}/confirm", headers=as_(world, world.chairman)
+    )
+    assert (own.status_code, own.json()["error_code"]) == (409, "NOT_CONFIRMABLE_YET")
+
+    confirmed = await client.post(
+        f"{API}/end-requests/{request_id}/confirm", headers=as_(world, board)
+    )
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert (confirmed.json()["status"], confirmed.json()["decided_by"]) == (
+        "CONFIRMED",
+        "Liis Juhatus",
+    )
+    owner = await db_session.scalar(
+        select(User).where(User.id == world.owner_14.id).execution_options(populate_existing=True)
+    )
+    assert owner is not None and owner.is_active and owner.close_due_at is not None
+    entry = await db_session.scalar(
+        select(MembershipLogEntry).where(
+            MembershipLogEntry.action == MembershipAction.END_CONFIRMED
+        )
+    )
+    assert entry is not None and entry.actor_user_id == board.id
+    await drain(client)
+    sent = [m for m in smtp_server.messages if m["To"] == owner.email]
+    assert len(sent) == 2  # proposed, then ended
+    assert "suletakse" in sent[1].get_content()  # "will be closed", in the default et
+
+
+async def test_a_request_never_ends_a_later_period(
+    client: AsyncClient, world, board, db_session: AsyncSession
+) -> None:
+    membership = await owner_membership(db_session, world)
+    request_id = (await propose(client, as_(world, world.chairman), membership.id)).json()[
+        "request_id"
+    ]
+    await db_session.execute(
+        update(ApartmentMembership)
+        .where(ApartmentMembership.id == membership.id)
+        .values(started_at=datetime.now(UTC))  # as a reopened membership would have
+    )
+    await db_session.commit()
+    stale = await client.post(f"{API}/end-requests/{request_id}/confirm", headers=as_(world, board))
+    assert (stale.status_code, stale.json()["error_code"]) == (409, "END_REQUEST_STALE")
+    assert (await owner_membership(db_session, world)).ended_at is None
+
+
+async def test_a_board_member_rejects_and_the_proposer_cannot(
+    client: AsyncClient, world, board, db_session: AsyncSession
+) -> None:
+    membership = await owner_membership(db_session, world)
+    request_id = (await propose(client, as_(world, world.chairman), membership.id)).json()[
+        "request_id"
+    ]
+    own = await client.post(
+        f"{API}/end-requests/{request_id}/reject", headers=as_(world, world.chairman)
+    )
+    assert own.status_code == 403
+    rejected = await client.post(
+        f"{API}/end-requests/{request_id}/reject", headers=as_(world, board)
+    )
+    assert rejected.json()["status"] == "REJECTED"
+    assert (await owner_membership(db_session, world)).ended_at is None
+
+
+async def test_a_board_of_one_confirms_itself_after_the_wait_and_the_mail(
+    client: AsyncClient, world, db_session: AsyncSession, monkeypatch
+) -> None:
+    from src.modules.auth import owner_access
+
+    membership = await owner_membership(db_session, world)
+    request_id = (await propose(client, as_(world, world.chairman), membership.id)).json()[
+        "request_id"
+    ]
+    early = await client.post(
+        f"{API}/end-requests/{request_id}/confirm", headers=as_(world, world.chairman)
+    )
+    assert (early.status_code, early.json()["error_code"]) == (409, "NOT_CONFIRMABLE_YET")
+
+    await drain(client)  # e-mail 1 goes out
+    later = datetime.now(UTC) + timedelta(days=14, minutes=1)
+    monkeypatch.setattr(owner_access, "_now", lambda: later)
+    confirmed = await client.post(
+        f"{API}/end-requests/{request_id}/confirm", headers=as_(world, world.chairman)
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert (await owner_membership(db_session, world)).ended_at is not None
