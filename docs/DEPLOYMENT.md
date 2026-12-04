@@ -131,8 +131,12 @@ the backend. Secrets stay in `/opt/aap/<env>/.env`.
 Every installation has an `INSTANCE_ID` (3 to 64 characters: lowercase letters, digits and
 `-`, starting with a letter or a digit; not a secret). Its database and its files directory carry
 it (docs/BACKLOG.md B-4): the table `core_instance` (docs/SCHEMA.md section 6) and the file
-`FILES_DIR/INSTANCE`. After the migrations `entrypoint.sh` runs `python -m src.core.instance`,
-which under an advisory lock:
+`FILES_DIR/INSTANCE`. The start-up checks it twice (epic E17 H5). **Before the migrations**,
+`python -m src.core.startup migrate` applies every rule below, reading only (plain SQL, since
+the schema may be older than the image): the database or files of another installation are
+never migrated. **After the migrations**, `python -m src.core.instance` runs the rules again
+under an advisory lock and claims a new database (a database without a marker passes the first
+check and is claimed here):
 
 1. refuses to start without a valid `INSTANCE_ID`;
 2. on a database without a marker (a new installation, or one from before task R1) writes the
@@ -156,11 +160,25 @@ Nothing is written unless every rule passes. When several fail, the reason repor
 first in this order: rule 1, a files marker of another installation (rule 5), rule 3, a missing
 files marker (rule 5), then rule 4.
 
-A refusal ends the container with one log line `instance_check_refused` and a reason code
+A refusal ends the start-up with exit code 10 and one log line `instance_check_refused` and a
+reason code
 (`INSTANCE_ID_MISSING`, `INSTANCE_ID_INVALID`, `DATABASE_OF_ANOTHER_INSTANCE`,
 `DEMO_ON_REAL_DATA`, `REAL_ON_DEMO_DATA`, `FILES_OF_ANOTHER_INSTANCE`, `FILES_MARKER_MISSING`)
 and, for a mismatch, the installation id found (only when it is a valid id), never with other
-data. The deploy's health check then fails and `deploy.sh` rolls back.
+data. `deploy.sh` meets it in its migration step, before the new release starts: it stops and
+leaves the running release as it is.
+
+Exit codes of the start-up steps (`src/core/exit_codes.py`; `entrypoint.sh` passes them on;
+epic E17 H6): `0` done, `10` the marker refused the start, `11` the migrations, or the reading of
+the marker before them, failed (log `migrations_failed` with `step` and the reason
+`LOCK_TIMEOUT` or `ERROR`), `12` the database accepted no connection within 30 seconds (log
+`database_unreachable`; tried every second, because on a first install the database may report
+healthy before it takes network connections). Any other error ends the step with code 1 and its
+traceback. A migration waits at most `MIGRATION_LOCK_TIMEOUT_SECONDS` (default 10) for a lock
+held by the running app, then fails; all migrations of one run are one transaction, so a failure
+changes nothing. The timeout limits only the wait: locks a migration has taken are held until it
+commits, so a long change on a busy table still blocks the app meanwhile; split such a migration
+(expand, fill in batches, contract).
 `python -m src.core.instance show` prints the marker as JSON (`instance_id`, `demo`,
 `created_at`, `files_instance_id`), for the installer and for a look by hand, on a migrated
 database (in the running container: `docker compose exec backend python -m src.core.instance
@@ -329,18 +347,28 @@ or whoever hosts it) brings the provider account and pays for it.
 
 ## Rollback
 
-- **Automatic.** `deploy.sh` starts the new release with `docker compose up --wait`. The backend
-  healthcheck calls `/health/ready`, which also checks the database. If the release is not healthy
-  within 180 s, the script prints the backend logs, redeploys the previous SHA of that environment
-  and fails the workflow run. A release that gets ready within the 60 s start period turns
-  healthy within about 2 s (the fast checks of the start period); one that gets ready later, for
-  example after long migrations, waits for the next check, up to 30 s. A release that never
-  becomes ready is unhealthy after at most 60 s + 3 × (30 s + 5 s timeout) = 165 s, within the
-  180 s.
+- **The migration first** (epic E17 H6). `deploy.sh` starts the database (a release that changes
+  its definition recreates it here), then runs `python -m src.core.startup migrate` of the new
+  image in a one-off container `aap-<env>-migrate`, within `MIGRATION_TIMEOUT_SECONDS` (`aap.conf`,
+  default 900; killed 30 s after the limit if it does not stop). The release that ran before keeps
+  serving meanwhile. If the step fails (exit code 10, 11, 12, or the time limit), the deploy stops
+  with the reason: no new backend started, so nothing to roll back. After the time limit it also
+  ends the migration's server process (`application_name` `aap-migrate`), so it stops holding
+  its locks. One deploy of an environment runs at a time (the CI's concurrency group per
+  environment); do not run `install/update.sh` by hand while a deploy of the same environment
+  runs, since both use the container name `aap-<env>-migrate`.
+- **Automatic rollback.** Then `deploy.sh` starts the new release with `docker compose up
+  --wait`. The backend healthcheck calls `/health/ready`, which also checks the database. If the
+  release is not healthy within 180 s, the script prints the backend logs, redeploys the previous
+  SHA of that environment and fails the workflow run. A release that gets ready within the 120 s
+  start period turns healthy within about 2 s (the fast checks of the start period); its
+  migrations already ran in the step before, so its start is short. One that is not ready by then
+  is next checked 2 minutes later, past the 180 s, so the wait ends and the deploy rolls back.
 - **Manual.** Run *Deploy* with an older SHA. The SHAs that ran are listed on the repository's
   *Deployments* page, or with `ssh deploy@164.68.121.228 status`.
-- **Schema.** Migrations must stay backward compatible (expand/contract). At startup,
-  `python -m src.core.migrations` upgrades the database. When the database is already *newer* than
+- **Schema.** Migrations must stay backward compatible (expand/contract): they now run while the
+  previous release still serves. At startup, `python -m src.core.startup migrate` upgrades the
+  database (a no-op when the deploy's migration step ran it). When the database is already *newer* than
   the image (a rollback), it logs `migrations_skipped_schema_ahead` and skips the upgrade instead
   of crashing.
 - **Rolling back past epic E13 R3** (migration 031, a meter without a start) is safe until a
@@ -570,7 +598,8 @@ migrations and `Z` for fixes only.
   an answer that differs from the previous `SITE_MODE` while the database volume exists, and points to
   `install/uninstall.sh --delete-data`, which starts over. Should the settings and the data still
   disagree, the backend's own marker check refuses to start (`DEMO_ON_REAL_DATA`,
-  `REAL_ON_DEMO_DATA`) and `deploy.sh` rolls back.
+  `REAL_ON_DEMO_DATA`) in the deploy's migration step, and `deploy.sh` stops before the new
+  release starts.
 - **`update.sh [vX.Y.Z | <sha>] [--allow-downgrade]`** updates to the latest version, to the
   given version or to a commit of `main`. It downloads that release like phase 1, says so and
   stops when the installation runs it already, and otherwise runs that release's own

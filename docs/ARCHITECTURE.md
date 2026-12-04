@@ -689,9 +689,12 @@ security backlog S-7.*
   mounted for another environment), demo mode switched on over a real association's data,
   where anyone could act as its chairman, and a real installation started on the fictitious
   people of a demo.
-- **A startup step, not a request check:** `python -m src.core.instance` runs in `entrypoint.sh`
-  between the migrations and the seed, like them before the server starts. A refusal ends the
-  container, so a deploy fails its health check and rolls back. The app itself (`create_app`,
+- **A startup step, not a request check:** every rule runs first, reading only, before the
+  migrations (`python -m src.core.startup migrate`, epic E17 H5), so the data of another
+  installation are never migrated; the full check, `python -m src.core.instance`, runs in
+  `entrypoint.sh` between the migrations and the seed, like them before the server starts. A
+  refusal ends the start-up with exit code 10; a deploy meets it in its migration step and stops
+  before the new release starts. The app itself (`create_app`,
   the tests) never reads the marker.
 - **Infrastructure of `src/core`:** it imports no module (section 1), so it asks whether
   `core_files` has a row with a plain SQL query, not through the model of `files`. The seed reads the marker and never

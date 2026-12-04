@@ -336,7 +336,7 @@ async def test_the_startup_step_commits_the_marker_and_show_prints_it(
     }
 
 
-def test_the_startup_step_exits_non_zero_on_a_refusal(
+def test_the_startup_step_exits_10_on_a_refusal(
     monkeypatch: pytest.MonkeyPatch, log_capture
 ) -> None:
     async def refuse(_settings: Settings) -> None:
@@ -345,7 +345,7 @@ def test_the_startup_step_exits_non_zero_on_a_refusal(
     monkeypatch.setattr(command_line, "run_check", refuse)
     monkeypatch.setattr(command_line, "configure_logging", lambda **_kwargs: None)
 
-    assert command_line.main([]) == 1
+    assert command_line.main([]) == 10  # docs/DEPLOYMENT.md: the marker refused
     logged = log_capture.raw
     assert "instance_check_refused" in logged
     assert "DEMO_ON_REAL_DATA" in logged
@@ -400,5 +400,5 @@ async def test_the_command_of_entrypoint_sh_runs_on_every_start(
     assert third.returncode == 0, third.stdout + third.stderr
     assert files_marker(tmp_path) == ID
     assert json.loads(shown.stdout.splitlines()[-1])["instance_id"] == ID
-    assert refused_start.returncode == 1
+    assert refused_start.returncode == 10
     assert '"instance_check_refused"' in refused_start.stdout

@@ -1,4 +1,4 @@
-"""Startup migration step: ``python -m src.core.migrations`` (run by entrypoint.sh).
+"""The migrations of the start-up step ``python -m src.core.startup migrate`` (src/core/startup.py).
 
 Upgrades the database to the newest revision this image knows. During a rollback the database
 can already be at a revision from a newer release that this image does not contain; plain
@@ -20,7 +20,6 @@ from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.core.config import settings
-from src.core.telemetry import configure_logging
 
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 
@@ -53,10 +52,12 @@ async def _current_revisions(database_url: str) -> set[str]:
     return set(heads)
 
 
-def alembic_config(database_url: str) -> Config:
+def alembic_config(database_url: str, lock_timeout_seconds: int | None = None) -> Config:
     config = Config(str(ALEMBIC_INI))
     # ConfigParser interpolation: a literal "%" (e.g. in a password) must be doubled.
     config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    if lock_timeout_seconds is not None:  # read by alembic/env.py (epic E17 H6)
+        config.set_main_option("lock_timeout", f"{lock_timeout_seconds}s")
     return config
 
 
@@ -77,9 +78,11 @@ def image_revisions() -> frozenset[str]:
     return frozenset(revision.revision for revision in _script().walk_revisions())
 
 
-def run_startup_migrations(database_url: str | None = None) -> MigrationAction:
+def run_startup_migrations(
+    database_url: str | None = None, lock_timeout_seconds: int | None = None
+) -> MigrationAction:
     database_url = database_url or settings.DATABASE_URL
-    config = alembic_config(database_url)
+    config = alembic_config(database_url, lock_timeout_seconds)
     known = set(image_revisions())
     current = asyncio.run(_current_revisions(database_url))
 
@@ -95,8 +98,3 @@ def run_startup_migrations(database_url: str | None = None) -> MigrationAction:
     logger.info("migrations_upgrading", database_revisions=sorted(current))
     command.upgrade(config, "head")
     return action
-
-
-if __name__ == "__main__":
-    configure_logging(level=settings.LOG_LEVEL, json_logs=settings.LOG_JSON)
-    run_startup_migrations()
