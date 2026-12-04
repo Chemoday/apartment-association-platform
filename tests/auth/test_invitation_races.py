@@ -104,7 +104,9 @@ async def test_two_chairmen_stepping_down_at_once(engine: AsyncEngine) -> None:
             second = await create_user(session, building, "B", role=BuildingRole.CHAIRMAN)
 
         async def step_down(user_id: uuid.UUID):
-            return lambda s: MembershipService(s).set_building_role(user_id, BuildingRole.BOARD)
+            return lambda s: MembershipService(s).set_building_role(
+                user_id, BuildingRole.BOARD, actor=None
+            )
 
         results = await asyncio.gather(
             outcome(engine, await step_down(first.id)),

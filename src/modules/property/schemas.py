@@ -53,6 +53,48 @@ class RelationType(StrEnum):
     RESIDENT = "RESIDENT"
 
 
+class MembershipAction(StrEnum):
+    """What a row of the membership log records (epic E16, docs/SCHEMA.md section 2)."""
+
+    OPENED = "OPENED"
+    REOPENED = "REOPENED"
+    RAISED = "RAISED"
+    ENDED = "ENDED"
+    END_PROPOSED = "END_PROPOSED"
+    END_CONFIRMED = "END_CONFIRMED"
+    END_REJECTED = "END_REJECTED"
+    END_CANCELLED = "END_CANCELLED"
+    ACCOUNT_CLOSED = "ACCOUNT_CLOSED"
+    RESTORED = "RESTORED"
+    CORRECTED = "CORRECTED"
+    ROLE_CHANGED = "ROLE_CHANGED"
+
+
+class EndReason(StrEnum):
+    """Why someone's access to an object ended (epic E16); codes only, never free text."""
+
+    SALE = "SALE"
+    DEATH = "DEATH"
+    REPRESENTATIVE_CHANGE = "REPRESENTATIVE_CHANGE"  # a company changes its representative
+    WRONG_PERSON = "WRONG_PERSON"
+    OTHER = "OTHER"
+
+
+class EndRequestStatus(StrEnum):
+    PENDING = "PENDING"
+    CONFIRMED = "CONFIRMED"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
+    SUPERSEDED = "SUPERSEDED"
+    RESTORED = "RESTORED"
+
+
+class CorrectionStatus(StrEnum):
+    PENDING = "PENDING"
+    CONFIRMED = "CONFIRMED"
+    REJECTED = "REJECTED"
+
+
 class DisplayMode(StrEnum):
     APARTMENT_ONLY = "APARTMENT_ONLY"
     INITIALS = "INITIALS"

@@ -504,6 +504,20 @@ class JoinOutcome(StrEnum):
     EXPIRED = "EXPIRED"
 
 
+class AccessMailKind(StrEnum):
+    """The e-mails of ending owner access (epic E16, docs/API.md section 7)."""
+
+    PROPOSED = "PROPOSED"
+    ENDED = "ENDED"
+    OWNER_ADDED = "OWNER_ADDED"
+
+
+class AccessMailOutcome(StrEnum):
+    DUE = "DUE"
+    SENT = "SENT"
+    NO_ADDRESS = "NO_ADDRESS"
+
+
 class JoinCodesIssue(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

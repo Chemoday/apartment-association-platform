@@ -150,14 +150,18 @@ async def test_a_membership_is_reopened_not_duplicated(
     memberships = MembershipService(db_session)
     assert (
         await memberships.open_membership(
-            demo.owner_14.id, demo.apt_14.id, RelationType.OWNER, DisplayMode.APARTMENT_ONLY
+            demo.owner_14.id,
+            demo.apt_14.id,
+            RelationType.OWNER,
+            DisplayMode.APARTMENT_ONLY,
+            actor=None,
         )
         is None
     )  # already active: nothing changes
     await end(db_session, demo.owner_14_membership)
     before = demo.owner_14_membership.started_at
     reopened = await memberships.open_membership(
-        demo.owner_14.id, demo.apt_14.id, RelationType.TENANT, DisplayMode.INITIALS
+        demo.owner_14.id, demo.apt_14.id, RelationType.TENANT, DisplayMode.INITIALS, actor=None
     )
     assert reopened == demo.owner_14_membership.id
     await db_session.refresh(demo.owner_14_membership)
@@ -170,12 +174,12 @@ async def test_the_last_chairman_cannot_go(db_session: AsyncSession, demo: DemoB
     memberships = MembershipService(db_session)
     people = PeopleService(db_session)
     with pytest.raises(DomainError) as stepped_down:
-        await memberships.set_building_role(demo.chairman.id, BuildingRole.BOARD)
+        await memberships.set_building_role(demo.chairman.id, BuildingRole.BOARD, actor=None)
     assert stepped_down.value.error_code == "LAST_CHAIRMAN"
     with pytest.raises(DomainError):
-        await memberships.close_account(demo.chairman.id)
+        await memberships.close_account(demo.chairman.id, actor=None)
     second = await create_user(db_session, demo.building, "Second", role=BuildingRole.CHAIRMAN)
-    await memberships.set_building_role(demo.chairman.id, BuildingRole.BOARD)
+    await memberships.set_building_role(demo.chairman.id, BuildingRole.BOARD, actor=None)
     assert await people.active_chairman_count(demo.building.id) == 1
     assert second.id != demo.chairman.id
 
@@ -189,7 +193,7 @@ async def test_closing_removes_the_personal_data(
     people = PeopleService(db_session)
     extra = await create_membership(db_session, demo.owner_14, demo.apt_2)
     await db_session.flush()
-    assert await memberships.close_account(demo.owner_14.id) is True
+    assert await memberships.close_account(demo.owner_14.id, actor=None) is True
     await db_session.refresh(demo.owner_14)
     user = demo.owner_14
     assert (user.is_active, user.email, user.phone, user.full_name) == (
@@ -202,7 +206,7 @@ async def test_closing_removes_the_personal_data(
     assert extra.ended_at is not None
     assert await audience.inactive_user_ids([user.id, demo.tenant_2.id]) == {user.id}
     assert (await people.building_roles([user.id]))[user.id] is None
-    assert await memberships.close_account(user.id) is False  # already closed
+    assert await memberships.close_account(user.id, actor=None) is False  # already closed
     # Readings keep the apartment, posts a masked badge: the history stays readable.
     badge = await badges.get_masked_author_badge(user.id, demo.apt_14.id)
     assert badge.display_label == "Apt. 14"

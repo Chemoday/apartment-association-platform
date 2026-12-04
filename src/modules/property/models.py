@@ -14,6 +14,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -27,8 +28,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.core.database import Base, uuid_pk, varchar_enum
 from src.modules.property.schemas import (
     BuildingRole,
+    CorrectionStatus,
     DisplayMode,
+    EndReason,
+    EndRequestStatus,
     Locale,
+    MembershipAction,
     ObjectKind,
     RelationType,
 )
@@ -85,6 +90,11 @@ class User(Base):
     locale: Mapped[Locale | None] = mapped_column(
         varchar_enum(Locale, "ck_core_users_locale", length=5), nullable=True
     )
+    # Epic E16: the last sign-in or refresh of a staff account (at most once a day); decides
+    # whether a chairman is absent. NULL for residents and after the account closes.
+    last_active_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Epic E16: someone else's end left the account empty; the clean-up erases it after this.
+    close_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Apartment(Base):
@@ -163,6 +173,141 @@ class ApartmentMembership(Base):
     # Set when the membership ends; every membership query filters `ended_at IS NULL`
     # (docs/ARCHITECTURE.md 4.3). An ended membership is reopened, never duplicated.
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MembershipLogEntry(Base):
+    """One change of people (epic E16; docs/SCHEMA.md section 2). Append-only: a trigger refuses
+    UPDATE and DELETE. Ids and codes only, never a name."""
+
+    __tablename__ = "property_membership_log"
+    __table_args__ = (
+        # Only a role change has no object.
+        CheckConstraint(
+            "(action = 'ROLE_CHANGED') = (membership_id IS NULL)",
+            name="ck_property_membership_log_object",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    building_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_buildings.id"), nullable=False, index=True
+    )
+    apartment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_apartments.id"), nullable=True, index=True
+    )
+    membership_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_memberships.id"), nullable=True, index=True
+    )
+    subject_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id"), nullable=False, index=True
+    )
+    relation_type: Mapped[RelationType | None] = mapped_column(
+        varchar_enum(RelationType, "ck_property_membership_log_relation_type"), nullable=True
+    )
+    building_role: Mapped[BuildingRole | None] = mapped_column(
+        varchar_enum(BuildingRole, "ck_property_membership_log_building_role"), nullable=True
+    )
+    action: Mapped[MembershipAction] = mapped_column(
+        varchar_enum(MembershipAction, "ck_property_membership_log_action", length=24),
+        nullable=False,
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id"), nullable=True
+    )
+    actor_is_party: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    reason_code: Mapped[EndReason | None] = mapped_column(
+        varchar_enum(EndReason, "ck_property_membership_log_reason", length=24), nullable=True
+    )
+    end_request_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_membership_end_requests.id"), nullable=True
+    )
+    corrects_log_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_membership_log.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True, default=lambda: datetime.now(UTC)
+    )
+
+
+class MembershipEndRequest(Base):
+    """A proposal to end someone's owner access, waiting for a second board member (epic E16)."""
+
+    __tablename__ = "property_membership_end_requests"
+    __table_args__ = (
+        # One pending request per membership, also when two board members propose at once.
+        Index(
+            "uq_property_membership_end_requests_pending",
+            "membership_id",
+            unique=True,
+            postgresql_where=text("status = 'PENDING'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    building_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_buildings.id"), nullable=False, index=True
+    )
+    membership_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_memberships.id"), nullable=False, index=True
+    )
+    # The period the request was made for: a confirmation requires it unchanged.
+    membership_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    relation_type_at_proposal: Mapped[RelationType] = mapped_column(
+        varchar_enum(RelationType, "ck_property_membership_end_requests_relation"), nullable=False
+    )
+    reason_code: Mapped[EndReason] = mapped_column(
+        varchar_enum(EndReason, "ck_property_membership_end_requests_reason", length=24),
+        nullable=False,
+    )
+    proposed_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id"), nullable=False
+    )
+    proposed_by_is_party: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    proposed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[EndRequestStatus] = mapped_column(
+        varchar_enum(EndRequestStatus, "ck_property_membership_end_requests_status", length=16),
+        nullable=False,
+        default=EndRequestStatus.PENDING,
+    )
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id"), nullable=True
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LogCorrection(Base):
+    """A correction of an end's reason after the subject's account was erased; it waits for a
+    second board member (epic E16)."""
+
+    __tablename__ = "property_log_corrections"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    building_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_buildings.id"), nullable=False
+    )
+    log_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_membership_log.id"), nullable=False
+    )
+    reason_code: Mapped[EndReason] = mapped_column(
+        varchar_enum(EndReason, "ck_property_log_corrections_reason", length=24), nullable=False
+    )
+    proposed_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id"), nullable=False
+    )
+    proposed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[CorrectionStatus] = mapped_column(
+        varchar_enum(CorrectionStatus, "ck_property_log_corrections_status", length=16),
+        nullable=False,
+        default=CorrectionStatus.PENDING,
+    )
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id"), nullable=True
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class BuildingRegistryRecord(Base):

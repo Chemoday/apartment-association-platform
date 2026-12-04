@@ -140,6 +140,7 @@ class InvitationAcceptanceService:
             phone=body.phone,
             locale=body.locale,
             building_role=role,
+            actor=invitation.invited_by_user_id,
         )
         membership_id = None
         if invitation.kind in _RELATION:
@@ -149,6 +150,7 @@ class InvitationAcceptanceService:
                 invitation.apartment_id,
                 _RELATION[invitation.kind],
                 body.privacy_display_mode,
+                actor=invitation.invited_by_user_id,
             )
         self._mark_accepted(invitation, user_id, membership_id, applied=True, now=now)
         await self.store.drop_links(invitation.id)
@@ -187,13 +189,14 @@ class InvitationAcceptanceService:
                 invitation.apartment_id,
                 _RELATION[invitation.kind],
                 DisplayMode.APARTMENT_ONLY,
+                actor=invitation.invited_by_user_id,
             )
             applied = membership_id is not None
             if not applied and invitation.kind == InvitationKind.OWNER:
                 # Raising is not lowering: a tenant (or family member) who bought the flat.
                 current = await self.people.active_membership(caller.id, invitation.apartment_id)
                 if current is not None and await self.memberships.raise_to_owner(
-                    current.membership_id
+                    current.membership_id, actor=invitation.invited_by_user_id
                 ):
                     applied, membership_id = True, current.membership_id
         else:
@@ -201,7 +204,9 @@ class InvitationAcceptanceService:
             applied = staff_invitation_applies(account.building_role, invitation.building_role)
             if applied:
                 await self.memberships.set_building_role(
-                    caller.id, BuildingRole(invitation.building_role)
+                    caller.id,
+                    BuildingRole(invitation.building_role),
+                    actor=invitation.invited_by_user_id,
                 )
         self._mark_accepted(invitation, caller.id, membership_id, applied=applied, now=now)
         await self.store.drop_links(invitation.id)
