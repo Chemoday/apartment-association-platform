@@ -60,6 +60,9 @@ services:
     logging: *logging
     environment:
       DATABASE_URL: postgresql+asyncpg://app:${POSTGRES_PASSWORD}@db:5432/app
+      # uvicorn trusts X-Forwarded-For from any peer here: no host port is published, so only the
+      # edge reaches the backend, and the edge overwrites the header (docs/ARCHITECTURE.md 4.8).
+      FORWARDED_ALLOW_IPS: "*"
       # The environment's name (dev, prod); an association's own VPS sets prod (install/).
       ENVIRONMENT: ${ENVIRONMENT:-${APP_ENV:?set by deploy.sh}}
       # Demo mode and the seed per environment (docs/DEPLOYMENT.md "Demo mode and the installation

@@ -28,5 +28,10 @@ import /etc/caddy/environment.caddy
 
 {$SITE_HOST} {
 	import tls_{$TLS_MODE:acme}
+	# HTTPS only, for a year (docs/ARCHITECTURE.md 4.8). Only here, where HTTPS is on 443: the
+	# project's own edge serves HTTPS on another port, and a browser that knows HSTS would send
+	# http://<host> straight to 443. No includeSubDomains: the host may be a subdomain of a shared
+	# name (sslip.io).
+	header Strict-Transport-Security "max-age=31536000"
 	import environment aap-site-backend
 }

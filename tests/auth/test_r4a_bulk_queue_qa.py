@@ -238,12 +238,12 @@ async def test_the_size_limit_is_one_megabyte_of_utf8_not_of_characters(
     assert (wide.status_code, wide.json()["error_code"]) == (422, "BULK_LIST_TOO_LONG")
 
 
-async def test_a_huge_text_or_a_control_character_is_a_validation_error(
+async def test_a_huge_body_is_too_large_and_a_control_character_a_validation_error(
     client: AsyncClient, world: World
 ) -> None:
     chairman = as_(world, world.chairman)
-    huge = await preview(client, chairman, "#" * (4 * MB + 1))
-    assert (huge.status_code, huge.json()["error_code"]) == (422, "VALIDATION_ERROR")
+    huge = await preview(client, chairman, "#" * (4 * MB + 1))  # above the route's 2 MB
+    assert (huge.status_code, huge.json()["error_code"]) == (413, "REQUEST_TOO_LARGE")
     for control in ("\x00", "\x07", "\x1b"):
         refused = await send(client, chairman, f"14;a{control}@example.com\n")
         assert (refused.status_code, refused.json()["error_code"]) == (422, "VALIDATION_ERROR")

@@ -2,9 +2,18 @@
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-# A sign-in link page never leaks its URL to another site (the token is in the fragment, which
-# browsers do not send anyway; this closes the rest).
-_HEADERS = ((b"referrer-policy", b"no-referrer"),)
+_HEADERS = (
+    # A sign-in link page never leaks its URL to another site (the token is in the fragment, which
+    # browsers do not send anyway; this closes the rest).
+    (b"referrer-policy", b"no-referrer"),
+    # A stored file (a photo, a document) is never run as another type than it is sent as.
+    (b"x-content-type-options", b"nosniff"),
+    # Another site cannot frame the app and trick a signed-in chairman into a click
+    # (clickjacking); the app may still frame its own pages and documents. Both headers: the
+    # older one for older browsers.
+    (b"x-frame-options", b"SAMEORIGIN"),
+    (b"content-security-policy", b"frame-ancestors 'self'"),
+)
 
 
 class SecurityHeadersMiddleware:

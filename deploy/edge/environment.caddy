@@ -3,8 +3,10 @@
 #
 # One environment behind the edge: {args[0]} is the backend's alias on the aap-edge network.
 # Request bodies are limited here: 1 MB (decimal) for everything, raised only on the upload routes
-# (E11) and the setup wizard (E13 R7). The backend never receives more than the limit; the client gets a bare 413 (docs/API.md,
-# section 0). Refusing a large Content-Length before reading is the upload route's own job.
+# (E11), the setup wizard (E13 R7) and the bulk invitations (E13 R4a). The backend never receives
+# more than the limit; the client gets a bare 413 (docs/API.md, section 0). The backend repeats
+# this table (src/core/body_limit.py) for where it is reached directly; the uploads check their
+# own Content-Length before reading.
 (environment) {
 	encode zstd gzip
 
@@ -40,6 +42,18 @@
 	handle @building_setup {
 		request_body {
 			max_size 8MB
+		}
+		reverse_proxy {args[0]}:8000
+	}
+
+	# Bulk invitations (E13 R4a): a list of up to 1 MiB of text inside JSON.
+	@bulk_invitations {
+		method POST
+		path_regexp ^/api/v1/auth/invitations/bulk(/preview)?$
+	}
+	handle @bulk_invitations {
+		request_body {
+			max_size 2MB
 		}
 		reverse_proxy {args[0]}:8000
 	}

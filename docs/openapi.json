@@ -14416,7 +14416,7 @@
         "properties": {
           "text": {
             "type": "string",
-            "maxLength": 4194304,
+            "maxLength": 2000000,
             "title": "Text"
           }
         },

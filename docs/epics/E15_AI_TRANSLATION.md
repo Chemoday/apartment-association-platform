@@ -1,7 +1,7 @@
 # E15. AI layer and translation of user content
 
 - **Phase:** 2. **Status:** designed with the owner (2026-11-30); tasks T0-T2 in one pull request,
-  the gateway provider (T3) and the chat (T4) after it. **Epic issue:**
+  the gateway provider (T3) after it; the chat (T4) dropped by the owner (2026-12-04). **Epic issue:**
   [#216](https://github.com/Chemoday/apartment-association-platform/issues/216). Planning
   record: docs/cli_planning/2026-11-30-ai-translation.md.
 - **Goal:** a resident who does not read the language of a notice, a forum topic, an issue report
@@ -42,8 +42,9 @@ commit; where they differ, the contract wins.
   installations get tokens that only allow the capabilities of the gateway's protocol. The
   gateway itself is not part of this project.
 - **First translatable content:** posts of every type (emergencies and official notices first)
-  and their comments, issue reports, polls (title, description, questions, options). Later: the
-  chat (T4), maintenance notes and document titles.
+  and their comments, issue reports, polls (title, description, questions, options). Later:
+  maintenance notes and document titles. **The building chat is not translated** (owner,
+  2026-12-04: task T4 dropped; its messages live two hours and are short).
 
 ## 2. Threats and the rules against them
 
@@ -176,8 +177,8 @@ capability shares, a plugin knows the provider.
   - T2 the translation: module `translation` (cache, sources in `communication`, `issues` and
     `governance`, checks, the loop, the building setting, the API)
 - PR 2: T3 the gateway provider `common.ai_gateway` and the protocol page
-- PR 3: T4 the chat (cache rows expire with the message; docs/ARCHITECTURE.md section 12 then
-  allows the translation cache next to `chat_messages`)
+- ~~PR 3: T4 the chat~~ dropped by the owner (2026-12-04): the chat stays untranslated, so
+  docs/ARCHITECTURE.md section 12 keeps no translation cache next to `chat_messages`.
 
 ## 8. Frontend work (notes for the handoff)
 
