@@ -26,13 +26,26 @@ on dev before merging with the label `deploy-dev`.
           ┌─────────▼──────────┐
           │ aap-edge: Caddy    │  the only project container that binds host ports
           └───┬────────────┬───┘
-   docker net │ aap-edge   │
+ aap-edge-prod│            │aap-edge-dev   one edge network per environment (epic E17, H1)
    ┌──────────▼───┐   ┌────▼─────────┐
    │ aap-prod     │   │ aap-dev      │   one Compose project per environment
-   │  backend ────┤   │  backend ────┤   (alias aap-<env>-backend on aap-edge)
-   │  postgres    │   │  postgres    │   own internal network + volume, never published
+   │  backend ────┤   │  backend ────┤   (alias aap-<env>-backend on aap-edge-<env>)
+   │  postgres    │   │  postgres    │   own private network (no route out) + volume, never published
    └──────────────┘   └──────────────┘
 ```
+
+Each edge network holds the edge proxy and one backend, so a backend cannot reach another
+environment's backend, and the database network `private` is internal (the database has no route
+to the internet; the backend reaches mail servers and AI providers through its edge network). It
+replaces the former network `internal` under a new name, because Compose does not change the
+settings of a network that already exists; the old one stays behind empty and harmless. The edge
+proxy joins the networks of its host from a layout file: `deploy/edge/networks.project.yml`
+(`aap-edge-prod`, `aap-edge-dev`) here, `deploy/edge/networks.site.yml` (`aap-edge-site`) on an
+association's own VPS. `deploy.sh` creates the network of its environment when it is missing and
+attaches a running edge proxy to it. The old shared network `aap-edge` is kept, unused, so that a
+rollback to a release from before this change still starts. Applying this change to the
+project's VPS, and why a `bootstrap.sh` from before it must not run there again:
+docs/epics/E17_OPERATIONS_READINESS.md, H1.
 
 Server layout (`/opt/aap`):
 
@@ -165,7 +178,9 @@ Several instances and unrelated services share the host, so nothing may grow wit
 | Request bodies | `deploy/edge/Caddyfile`, and the same table in the backend (`src/core/body_limit.py`, JSON `413 REQUEST_TOO_LARGE` where the backend is reached directly) | 1 MB (decimal) for every route; 4 MB for `POST /api/v1/issues/{id}/photos`; 20 MB for `POST /api/v1/documents`; 8 MB for every `POST /api/v1/setup/...` (the setup wizard, E13 R7); 2 MB for the bulk invitations (`POST /api/v1/auth/invitations/bulk` and `.../bulk/preview`); the backend never receives more than the limit, and the client gets a bare 413 (docs/API.md, section 0). The backend refuses a larger body itself (`REQUEST_TOO_LARGE`) on every route but the uploads, which check their own `Content-Length` before reading (E11) |
 | Slow clients | `deploy/edge/Caddyfile` | 10 s for the headers, 3 min for a body, 2 min idle |
 | HTTPS only | `install/Caddyfile` (an association's own VPS only: the project's edge serves HTTPS on 8443, where HSTS would send browsers to 443) | `Strict-Transport-Security: max-age=31536000` (one year, no subdomains); the backend adds `X-Frame-Options: SAMEORIGIN`, `Content-Security-Policy: frame-ancestors 'self'` and `X-Content-Type-Options: nosniff` (docs/ARCHITECTURE.md 4.8) |
-| Client address | `entrypoint.sh`, `deploy/docker-compose.deploy.yml` | uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS` (default `127.0.0.1`); the deployed compose sets `*` because only the edge reaches the backend's port |
+| Client address | `entrypoint.sh`, `deploy/docker-compose.deploy.yml` | uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS` (default `127.0.0.1`); the deployed compose sets `*` because the backend's edge network holds only the edge proxy and that one backend (topology above) |
+| Container rights | both compose files | the backend drops every capability; the backend, the database and the edge proxy set `no-new-privileges`; the edge proxy keeps only `NET_BIND_SERVICE` (to bind ports 80 and 443) |
+| Third-party images | `deploy/docker-compose.deploy.yml` (`postgres`), `deploy/edge/docker-compose.yml` (`caddy`) | pinned by digest; `bootstrap.sh` and `install.sh` read the Caddy image from the edge compose file. To move a pin: `docker buildx imagetools inspect postgres:16-alpine` (or `caddy:<version>-alpine`), put the new `sha256:` after the tag, and deploy to dev first: a new database image restarts the database of every environment once |
 | Backend | `deploy/docker-compose.deploy.yml` | 512 MB of memory, 2 CPUs, 200 processes; read-only root filesystem with a 64 MB `/tmp` |
 | Database | `deploy/docker-compose.deploy.yml` | 384 MB of memory, 200 processes; `max_wal_size=256MB`, `temp_file_limit=512MB` |
 | Edge proxy | `deploy/edge/docker-compose.yml` | 256 MB of memory, 200 processes |
@@ -382,8 +397,9 @@ seconds. Then add a line to `deploy/HOST_CHANGELOG.md`.
    `DEPLOY_PUBKEY_FILE=/root/ci_deploy.pub` in front of `bash bootstrap.sh`. This creates the
    `deploy` user and the `/opt/aap` layout, generates the database password and the login
    secrets (`JWT_SECRET_KEY`, `AUTH_HASH_SECRET`) per environment, creates the files directories
-   and the `aap-edge` network, starts Caddy, installs the disk check and applies the host-wide
-   settings the host file asks for. Re-running it is safe: existing secrets, deploy state and
+   and the edge networks (`aap-edge-prod`, `aap-edge-dev` and the old shared `aap-edge`,
+   "Topology"), starts Caddy, installs the disk check and applies the host-wide settings the host
+   file asks for. Re-running it is safe: existing secrets, deploy state and
    certificates are kept, missing secrets are added, and the CI key is kept unless a new one is
    passed.
 5. GitHub repository settings (below), with `DEPLOY_HOST` and `DEPLOY_KNOWN_HOSTS` of the new host.
@@ -412,6 +428,10 @@ An association's installation follows a **version**, never `main`. A version is 
 `vX.Y.Z` on a commit of `main`; while the platform is below 1.0, `Y` grows for new features or
 migrations and `Z` for fixes only.
 
+- **Before a release,** the pinned third-party images (the database and the edge proxy,
+  "Resource limits and disk hygiene") are compared with their tags' current digests; a newer one
+  is moved in a pull request and runs on dev first, so security fixes of those images reach the
+  installations with the next version.
 - **Releasing** is the owner's decision (the agent tags only on request), for a commit of `main`
   that already ran on dev: `git tag -a v0.2.0 <sha> -m "v0.2.0"` and `git push origin v0.2.0`. The
   workflow `.github/workflows/release.yml` then:
