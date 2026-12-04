@@ -191,10 +191,10 @@ adding owners (with E3 part B); a list of changes for the accountant.
 - Four eyes is a trace, not a barrier: two colluding board members, or one appointed for the
   purpose, can end an owner's access. The e-mails, the pause and the log remain.
 - A chairman who signs in but does nothing blocks proposals; that is for the general meeting.
-- **A taken-over owner account cannot be locked at once:** its owner access ends only through four
-  eyes, so in a board of one its sessions stay until the 14-day self-confirm. Open for the owner:
-  let the chairman end its sessions and block sign-in at once while the end waits (no erasure, no
-  end of access to the object's data beyond the sign-in).
+- **A taken-over owner account is not locked by the board** (accepted by the owner, 2026-12-04):
+  its owner access ends only through four eyes. The owner takes the account back through their own
+  e-mail (a sign-in link, a new password, which ends the other sessions); a taken-over mailbox is
+  not covered.
 - Without an e-mail address the subject gets no notice; a broken mail server delays the
   self-confirm in a board of one (it waits for e-mail 1).
 - A returning member sees readings only from their new start (the rule of decision 9).
