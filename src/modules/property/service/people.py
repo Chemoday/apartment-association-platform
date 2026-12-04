@@ -40,6 +40,37 @@ class PeopleService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
+    async def close_is_due(self, user_id: uuid.UUID, now: datetime) -> bool:
+        """Epic E16: the account waits for its erasure and the pause is over; still empty."""
+        due = await self.session.scalar(
+            select(User.close_due_at).where(
+                User.id == user_id,
+                User.is_active.is_(True),
+                User.building_role == BuildingRole.USER,
+                User.close_due_at.is_not(None),
+                User.close_due_at <= now,
+            )
+        )
+        if due is None:
+            return False
+        active = await self.session.scalar(
+            select(ApartmentMembership.id)
+            .where(ApartmentMembership.user_id == user_id, ApartmentMembership.ended_at.is_(None))
+            .limit(1)
+        )
+        return active is None
+
+    async def accounts_due_for_erasure(self, now: datetime) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """(user_id, building_id) of accounts whose pause is over (epic E16)."""
+        rows = await self.session.execute(
+            select(User.id, User.building_id).where(
+                User.is_active.is_(True),
+                User.close_due_at.is_not(None),
+                User.close_due_at <= now,
+            )
+        )
+        return [(uid, bid) for uid, bid in rows]
+
     async def membership_ref(self, membership_id: uuid.UUID) -> MembershipRefDTO | None:
         """An active membership of an active user, or None."""
         return await self._membership_ref(ApartmentMembership.id == membership_id)

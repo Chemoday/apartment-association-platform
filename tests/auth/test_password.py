@@ -36,8 +36,9 @@ from src.modules.auth.policies import (
 )
 from src.modules.auth.schemas import AuthMethod
 from src.modules.auth.service import AuthService
-from src.modules.property.models import Building, User
+from src.modules.property.models import ApartmentMembership, Building, User
 from src.modules.property.schemas import BuildingRole
+from src.modules.property.service import MembershipService
 from tests.factories import create_apartment, create_building, create_membership, create_user
 from tests.smtp_server import SmtpServer
 
@@ -680,6 +681,13 @@ async def test_closing_the_account_deletes_the_password(
     await with_password(client, people, people.ivan, GOOD)
     email = people.ivan.email
     chairman = await people.sign_in(people.chairman)
+    # Owner access ends through four eyes first (epic E16); here as a confirmed request would.
+    service = MembershipService(db_session)
+    for membership_id in await db_session.scalars(
+        select(ApartmentMembership.id).where(ApartmentMembership.user_id == people.ivan.id)
+    ):
+        await service.end_membership(membership_id, actor=None)
+    await db_session.commit()
 
     closed = await client.delete(f"{API}/users/{people.ivan.id}", headers=chairman)
 

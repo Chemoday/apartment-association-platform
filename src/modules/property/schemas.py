@@ -444,6 +444,8 @@ class MeResponse(BaseModel):
     # Whether the memberships open the documents and the issue tracker (epic E14).
     shared_access: bool
     memberships: list[MembershipView]
+    # Epic E16: someone else's end left the account empty; it is erased at this time.
+    account_close_due_at: datetime | None = None
 
 
 class LocaleUpdate(BaseModel):
@@ -818,3 +820,37 @@ class ConfirmResult(BaseModel):
 
     outcome: ConfirmOutcome
     account_left_empty: bool = False  # no membership and no staff role remain
+
+
+class LogEntryDTO(BaseModel):
+    """One row of the membership log, ids and codes only (epic E16)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    log_id: uuid.UUID
+    building_id: uuid.UUID
+    apartment_id: uuid.UUID | None
+    membership_id: uuid.UUID | None
+    subject_user_id: uuid.UUID
+    subject_active: bool
+    relation_type: RelationType | None
+    building_role: BuildingRole | None
+    action: MembershipAction
+    actor_user_id: uuid.UUID | None
+    actor_is_party: bool
+    reason_code: EndReason | None
+    end_request_id: uuid.UUID | None
+    corrects_log_id: uuid.UUID | None
+    created_at: datetime
+
+
+class CorrectionDTO(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    correction_id: uuid.UUID | None  # None: written at once (the account still exists)
+    log_id: uuid.UUID
+    building_id: uuid.UUID
+    apartment_id: uuid.UUID | None
+    reason_code: EndReason
+    status: CorrectionStatus
+    proposed_by: uuid.UUID

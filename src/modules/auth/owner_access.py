@@ -18,6 +18,7 @@ from src.modules.auth.models import AccessMail
 from src.modules.auth.policies import (
     BOARD_OF_ONE_WAIT,
     ERASURE_PAUSE,
+    RESTORE_WINDOW,
     ActorRule,
     confirm_rule,
     other_confirmer_exists,
@@ -27,22 +28,29 @@ from src.modules.auth.policies import (
 from src.modules.auth.schemas import (
     AccessMailKind,
     AccessMailOutcome,
+    CorrectionsResponse,
+    CorrectionView,
     EndRequestMails,
     EndRequestsResponse,
     EndRequestView,
     MailState,
     ObjectMembersResponse,
     ObjectMemberView,
+    RestoreResponse,
 )
 from src.modules.property.schemas import (
     BOARD_ROLES,
     BoardMemberDTO,
     ConfirmOutcome,
+    CorrectionDTO,
+    CorrectionStatus,
     CurrentUserDTO,
     EndReason,
     EndRequestDTO,
     EndRequestStatus,
+    MembershipAction,
     ProposeOutcome,
+    RelationType,
     object_label,
 )
 from src.modules.property.service import (
@@ -71,6 +79,21 @@ def _refused(rule: ActorRule) -> DomainError:
             "Another board member confirms this, or you once the wait is over.",
         )
     return forbidden()
+
+
+def _not_restorable() -> DomainError:
+    return DomainError(
+        409, "NOT_RESTORABLE", "The membership is active, or the account was already erased."
+    )
+
+
+def _correction_view(correction: CorrectionDTO) -> CorrectionView:
+    return CorrectionView(
+        correction_id=correction.correction_id,
+        log_id=correction.log_id,
+        reason_code=correction.reason_code,
+        status=correction.status,
+    )
 
 
 def end_request_not_found() -> DomainError:
@@ -252,6 +275,93 @@ class OwnerAccessService:
         if not await self.requests.cancel(request_id, actor=caller.id, now=_now()):
             raise end_request_stale()
         return await self._view(caller, request_id)
+
+    # --- Restore and corrections (task O4c) -----------------------------------------------------
+
+    async def restore(self, caller: CurrentUserDTO, membership_id: uuid.UUID) -> RestoreResponse:
+        """Within 14 days of an end, give the membership back with its start and privacy mode.
+        A proposer under the rules restores it alone, except that an owner's end of their own
+        tenant is restored only by that owner."""
+        now = _now()
+        place = await self.requests.object_of(membership_id)
+        if place is None or place[1] != caller.building_id:
+            raise membership_not_found()
+        end = await self.requests.last_end(membership_id)
+        if end is None or end.action == MembershipAction.ACCOUNT_CLOSED or not end.subject_active:
+            raise _not_restorable()
+        if now > end.created_at + RESTORE_WINDOW:
+            raise DomainError(409, "RESTORE_WINDOW_PASSED", "More than 14 days have passed.")
+        board = await self.requests.board_members(caller.building_id)
+        is_party = False
+        ended_by_owner = (
+            end.relation_type == RelationType.TENANT
+            and end.actor_user_id is not None
+            and end.actor_user_id != end.subject_user_id
+            and all(m.user_id != end.actor_user_id for m in board)
+        )
+        if ended_by_owner:
+            if caller.id != end.actor_user_id:
+                raise forbidden()
+        else:
+            parties = {m.user_id for m in await self.requests.object_members(place[0])}
+            rule = proposer_rule(caller.id, board, parties, now)
+            if rule not in (ActorRule.OK, ActorRule.OK_AS_PARTY):
+                raise _refused(rule)
+            is_party = rule == ActorRule.OK_AS_PARTY
+        restored = await self.requests.restore(
+            membership_id, end=end, actor=caller.id, actor_is_party=is_party, now=now
+        )
+        if not restored:
+            raise _not_restorable()
+        return RestoreResponse(membership_id=membership_id)
+
+    async def correct(
+        self, caller: CurrentUserDTO, log_id: uuid.UUID, reason: EndReason
+    ) -> tuple[CorrectionView, bool]:
+        """A new reason for an end row; returns the view and whether it is still pending (the
+        person's account was erased: a second board member confirms)."""
+        self._board_member(caller)
+        entry = await self.requests.log_entry(log_id)
+        if entry is None or entry.building_id != caller.building_id:
+            raise DomainError(404, "LOG_ENTRY_NOT_FOUND", "No such log entry.")
+        if entry.action not in (MembershipAction.ENDED, MembershipAction.END_CONFIRMED):
+            raise DomainError(409, "NOT_CORRECTABLE", "Only the reason of an end is corrected.")
+        await self._not_a_party(caller, entry.apartment_id)
+        correction = await self.requests.correct(entry, reason=reason, actor=caller.id, now=_now())
+        return _correction_view(correction), correction.status == CorrectionStatus.PENDING
+
+    async def corrections(
+        self, caller: CurrentUserDTO, status: CorrectionStatus | None
+    ) -> CorrectionsResponse:
+        self._board_member(caller)
+        found = await self.requests.corrections(caller.building_id, status)
+        return CorrectionsResponse(corrections=[_correction_view(c) for c in found])
+
+    async def decide_correction(
+        self, caller: CurrentUserDTO, correction_id: uuid.UUID, *, confirm: bool
+    ) -> CorrectionView:
+        """A second board member, neither the proposer nor a party, confirms or rejects."""
+        self._board_member(caller)
+        correction = await self.requests.correction(correction_id)
+        if correction is None or correction.building_id != caller.building_id:
+            raise DomainError(404, "LOG_ENTRY_NOT_FOUND", "No such correction.")
+        if correction.proposed_by == caller.id:
+            raise forbidden()
+        await self._not_a_party(caller, correction.apartment_id)
+        if not await self.requests.decide_correction(
+            correction_id, confirm=confirm, actor=caller.id, now=_now()
+        ):
+            raise end_request_stale()
+        decided = await self.requests.correction(correction_id)
+        assert decided is not None
+        return _correction_view(decided)
+
+    async def _not_a_party(self, caller: CurrentUserDTO, apartment_id: uuid.UUID | None) -> None:
+        if apartment_id is None:
+            return
+        members = await self.requests.object_members(apartment_id)
+        if any(m.user_id == caller.id for m in members):
+            raise _refused(ActorRule.ACTOR_IS_PARTY)
 
     # --- Views -----------------------------------------------------------------------------------
 

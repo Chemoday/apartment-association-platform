@@ -34,8 +34,8 @@ from src.modules.auth.schemas import (
     StaffRole,
     TenantInvitationCreate,
 )
-from src.modules.property.models import User
-from src.modules.property.schemas import BuildingRole, Locale, RelationType
+from src.modules.property.models import MembershipLogEntry, User
+from src.modules.property.schemas import BuildingRole, Locale, MembershipAction, RelationType
 from src.modules.property.service import MembershipService, ProfileService
 from tests.db_utils import MigratedDatabase
 from tests.factories import create_apartment, create_building, create_membership, create_user
@@ -157,18 +157,25 @@ async def test_a_double_click_invites_once(engine: AsyncEngine) -> None:
     assert sorted(results) == ["INVITATION_ALREADY_PENDING", "ok"]
 
 
-async def test_ending_the_last_two_memberships_at_once_closes_the_account(
+async def test_ending_the_last_two_memberships_at_once_schedules_the_erasure(
     engine: AsyncEngine,
 ) -> None:
+    """Tenancies, which the chairman ends directly (owner access needs four eyes, epic E16)."""
     async with unit(engine) as session:
         building = await create_building(session)
         chairman = await create_user(session, building, "Chair", role=BuildingRole.CHAIRMAN)
         person = await create_user(session, building, "Two Flats")
         first = await create_membership(
-            session, person, await create_apartment(session, building, "1")
+            session,
+            person,
+            await create_apartment(session, building, "1"),
+            relation=RelationType.TENANT,
         )
         second = await create_membership(
-            session, person, await create_apartment(session, building, "2")
+            session,
+            person,
+            await create_apartment(session, building, "2"),
+            relation=RelationType.TENANT,
         )
 
     def end(membership_id: uuid.UUID):
@@ -182,8 +189,13 @@ async def test_ending_the_last_two_memberships_at_once_closes_the_account(
     results = await asyncio.gather(outcome(engine, end(first.id)), outcome(engine, end(second.id)))
     assert results == ["ok", "ok"]
     async with unit(engine) as session:
-        active = await session.scalar(select(User.is_active).where(User.id == person.id))
-    assert active is False  # one of the two saw no membership left and closed it
+        active, due = (
+            await session.execute(
+                select(User.is_active, User.close_due_at).where(User.id == person.id)
+            )
+        ).one()
+    # One of the two saw no membership left: the account waits out the pause (epic E16).
+    assert active is True and due is not None
 
 
 async def _accept_against_closing(engine: AsyncEngine, round_: int) -> None:
@@ -193,7 +205,10 @@ async def _accept_against_closing(engine: AsyncEngine, round_: int) -> None:
         email = f"x.{round_}.{uuid.uuid4().hex[:6]}@example.com"
         person = await create_user(session, building, "X", email=email)
         last = await create_membership(
-            session, person, await create_apartment(session, building, "14")
+            session,
+            person,
+            await create_apartment(session, building, "14"),
+            relation=RelationType.TENANT,
         )
         await create_apartment(session, building, "2")
     _, mail = await invite_with_link(
@@ -217,8 +232,9 @@ async def _accept_against_closing(engine: AsyncEngine, round_: int) -> None:
     assert set(results) <= {"ok", "INVALID_LINK"}
     async with unit(engine) as session:
         current = await ProfileService(session).get_current_user(person.id)
-    # Accepted first: the person keeps flat 2. Closed first: the invitation went with it.
-    assert current is None or [m.apartment_number for m in current.memberships] == ["2"]
+    # Either order: the tenancy ended (the account only waits out the pause, epic E16) and the
+    # accepted invitation gives flat 2, which also cancels the pending erasure.
+    assert current is not None and [m.apartment_number for m in current.memberships] == ["2"]
 
 
 async def test_accepting_while_the_last_membership_ends(engine: AsyncEngine) -> None:
@@ -283,7 +299,12 @@ async def test_closing_while_the_person_accepts(engine: AsyncEngine, slow_people
         building = await create_building(session)
         chairman = await create_user(session, building, "Chair", role=BuildingRole.CHAIRMAN)
         person = await create_user(session, building, "X", email="x.close@example.com")
-        await create_membership(session, person, await create_apartment(session, building, "14"))
+        await create_membership(
+            session,
+            person,
+            await create_apartment(session, building, "14"),
+            relation=RelationType.TENANT,  # owner access is never closed directly (epic E16)
+        )
         await create_apartment(session, building, "2")
     _, mail = await invite_with_link(
         engine,
@@ -305,9 +326,26 @@ async def test_closing_while_the_person_accepts(engine: AsyncEngine, slow_people
             await InvitationAcceptanceService(session, get_settings()).accept(current, token)
 
     results = await asyncio.gather(outcome(engine, close), outcome(engine, accept))
-    assert set(results) <= {"ok", "INVALID_LINK"}
+    # Closed first: nobody is left to accept. Accepted first: the person holds owner access to
+    # flat 2, which the chairman cannot close directly (epic E16).
+    assert set(results) <= {"ok", "INVALID_LINK", "FOUR_EYES_REQUIRED"}
     async with unit(engine) as session:
-        assert await ProfileService(session).get_current_user(person.id) is None
+        current = await ProfileService(session).get_current_user(person.id)
+    if "FOUR_EYES_REQUIRED" in results:
+        assert current is not None and "2" in [m.apartment_number for m in current.memberships]
+    else:
+        assert current is None
+    # The closing decides under the people lock: owner access accepted meanwhile is never
+    # ended by it.
+    async with unit(engine) as session:
+        closed_owner = await session.scalar(
+            select(func.count(MembershipLogEntry.id)).where(
+                MembershipLogEntry.subject_user_id == person.id,
+                MembershipLogEntry.action == MembershipAction.ACCOUNT_CLOSED,
+                MembershipLogEntry.relation_type == RelationType.OWNER,
+            )
+        )
+    assert closed_owner == 0
 
 
 async def test_registering_while_the_inviter_resends(engine: AsyncEngine, slow_people_lock) -> None:

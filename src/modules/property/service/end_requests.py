@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.modules.property.models import (
     Apartment,
     ApartmentMembership,
+    LogCorrection,
     MembershipEndRequest,
+    MembershipLogEntry,
     User,
 )
 from src.modules.property.schemas import (
@@ -20,9 +22,12 @@ from src.modules.property.schemas import (
     BoardMemberDTO,
     ConfirmOutcome,
     ConfirmResult,
+    CorrectionDTO,
+    CorrectionStatus,
     EndReason,
     EndRequestDTO,
     EndRequestStatus,
+    LogEntryDTO,
     MembershipAction,
     ObjectMemberDTO,
     ProposeOutcome,
@@ -307,3 +312,210 @@ class EndRequestService:
             now=now,
         )
         return True
+
+    # --- The log: restore and corrections (task O4c) ---------------------------------------------
+
+    async def log_entry(self, log_id: uuid.UUID) -> LogEntryDTO | None:
+        row = (
+            await self.session.execute(
+                select(MembershipLogEntry, User.is_active)
+                .join(User, User.id == MembershipLogEntry.subject_user_id)
+                .where(MembershipLogEntry.id == log_id)
+            )
+        ).first()
+        return _entry(row[0], row[1]) if row else None
+
+    async def last_end(self, membership_id: uuid.UUID) -> LogEntryDTO | None:
+        """The newest end of a membership (ENDED, END_CONFIRMED or ACCOUNT_CLOSED), if no
+        restore or reopening came after it."""
+        row = (
+            await self.session.execute(
+                select(MembershipLogEntry, User.is_active)
+                .join(User, User.id == MembershipLogEntry.subject_user_id)
+                .where(
+                    MembershipLogEntry.membership_id == membership_id,
+                    MembershipLogEntry.action.in_(_MEMBERSHIP_STATE_ACTIONS),
+                )
+                .order_by(MembershipLogEntry.created_at.desc(), MembershipLogEntry.id.desc())
+                .limit(1)
+            )
+        ).first()
+        if row is None or row[0].action not in _END_ACTIONS:
+            return None
+        return _entry(row[0], row[1])
+
+    async def restore(
+        self,
+        membership_id: uuid.UUID,
+        *,
+        end: LogEntryDTO,
+        actor: uuid.UUID,
+        actor_is_party: bool,
+        now: datetime,
+    ) -> bool:
+        """Give an ended membership back with its original start and privacy mode (RESTORED,
+        pointing at the end row); cancels a pending erasure. Under the people lock, so it never
+        races the clean-up's erasure. False when the account is gone or it is active again."""
+        await self.memberships.lock_people(end.building_id)
+        membership = await self.session.get(
+            ApartmentMembership, membership_id, with_for_update=True, populate_existing=True
+        )
+        user = await self.session.get(
+            User, end.subject_user_id, with_for_update=True, populate_existing=True
+        )
+        if membership is None or user is None or not user.is_active:
+            return False
+        if membership.ended_at is None:
+            return False
+        membership.ended_at = None
+        user.close_due_at = None
+        if end.end_request_id is not None:
+            request = await self.session.get(
+                MembershipEndRequest, end.end_request_id, with_for_update=True
+            )
+            if request is not None and request.status == EndRequestStatus.CONFIRMED:
+                request.status = EndRequestStatus.RESTORED
+        await self.session.flush()
+        await self.memberships.log_change(
+            end.building_id,
+            end.subject_user_id,
+            MembershipAction.RESTORED,
+            apartment_id=membership.apartment_id,
+            membership_id=membership_id,
+            relation_type=membership.relation_type,
+            actor=actor,
+            actor_is_party=actor_is_party,
+            end_request_id=end.end_request_id,
+            corrects_log_id=end.log_id,
+            now=now,
+        )
+        return True
+
+    async def correct(
+        self, entry: LogEntryDTO, *, reason: EndReason, actor: uuid.UUID, now: datetime
+    ) -> CorrectionDTO:
+        """A new reason for an end row: written at once while the person's account exists,
+        else a pending correction that a second board member confirms."""
+        if entry.subject_active:
+            await self._write_correction(entry, reason=reason, actor=actor, now=now)
+            return CorrectionDTO(
+                correction_id=None,
+                log_id=entry.log_id,
+                building_id=entry.building_id,
+                apartment_id=entry.apartment_id,
+                reason_code=reason,
+                status=CorrectionStatus.CONFIRMED,
+                proposed_by=actor,
+            )
+        correction = LogCorrection(
+            building_id=entry.building_id,
+            log_id=entry.log_id,
+            reason_code=reason,
+            proposed_by=actor,
+            proposed_at=now,
+            status=CorrectionStatus.PENDING,
+        )
+        self.session.add(correction)
+        await self.session.flush()
+        return _correction(correction, entry.apartment_id)
+
+    async def correction(self, correction_id: uuid.UUID) -> CorrectionDTO | None:
+        row = (
+            await self.session.execute(
+                select(LogCorrection, MembershipLogEntry.apartment_id)
+                .join(MembershipLogEntry, MembershipLogEntry.id == LogCorrection.log_id)
+                .where(LogCorrection.id == correction_id)
+                .execution_options(populate_existing=True)
+            )
+        ).first()
+        return _correction(row[0], row[1]) if row else None
+
+    async def corrections(
+        self, building_id: uuid.UUID, status: CorrectionStatus | None
+    ) -> list[CorrectionDTO]:
+        conditions = [LogCorrection.building_id == building_id]
+        if status is not None:
+            conditions.append(LogCorrection.status == status)
+        rows = await self.session.execute(
+            select(LogCorrection, MembershipLogEntry.apartment_id)
+            .join(MembershipLogEntry, MembershipLogEntry.id == LogCorrection.log_id)
+            .where(*conditions)
+            .order_by(LogCorrection.proposed_at.desc(), LogCorrection.id)
+        )
+        return [_correction(c, a) for c, a in rows]
+
+    async def decide_correction(
+        self, correction_id: uuid.UUID, *, confirm: bool, actor: uuid.UUID, now: datetime
+    ) -> bool:
+        correction = await self.session.get(
+            LogCorrection, correction_id, with_for_update=True, populate_existing=True
+        )
+        if correction is None or correction.status != CorrectionStatus.PENDING:
+            return False
+        correction.status = CorrectionStatus.CONFIRMED if confirm else CorrectionStatus.REJECTED
+        correction.decided_by = actor
+        correction.decided_at = now
+        await self.session.flush()
+        if confirm:
+            entry = await self.log_entry(correction.log_id)
+            assert entry is not None
+            await self._write_correction(entry, reason=correction.reason_code, actor=actor, now=now)
+        return True
+
+    async def _write_correction(
+        self, entry: LogEntryDTO, *, reason: EndReason, actor: uuid.UUID, now: datetime
+    ) -> None:
+        await self.memberships.log_change(
+            entry.building_id,
+            entry.subject_user_id,
+            MembershipAction.CORRECTED,
+            apartment_id=entry.apartment_id,
+            membership_id=entry.membership_id,
+            relation_type=entry.relation_type,
+            actor=actor,
+            reason=reason,
+            end_request_id=entry.end_request_id,
+            corrects_log_id=entry.log_id,
+            now=now,
+        )
+
+
+_END_ACTIONS = frozenset(
+    {MembershipAction.ENDED, MembershipAction.END_CONFIRMED, MembershipAction.ACCOUNT_CLOSED}
+)
+# The actions that change whether a membership is active (the newest one decides).
+_MEMBERSHIP_STATE_ACTIONS = tuple(
+    _END_ACTIONS | {MembershipAction.OPENED, MembershipAction.REOPENED, MembershipAction.RESTORED}
+)
+
+
+def _entry(entry: MembershipLogEntry, subject_active: bool) -> LogEntryDTO:
+    return LogEntryDTO(
+        log_id=entry.id,
+        building_id=entry.building_id,
+        apartment_id=entry.apartment_id,
+        membership_id=entry.membership_id,
+        subject_user_id=entry.subject_user_id,
+        subject_active=subject_active,
+        relation_type=entry.relation_type,
+        building_role=entry.building_role,
+        action=entry.action,
+        actor_user_id=entry.actor_user_id,
+        actor_is_party=entry.actor_is_party,
+        reason_code=entry.reason_code,
+        end_request_id=entry.end_request_id,
+        corrects_log_id=entry.corrects_log_id,
+        created_at=entry.created_at,
+    )
+
+
+def _correction(correction: LogCorrection, apartment_id: uuid.UUID | None) -> CorrectionDTO:
+    return CorrectionDTO(
+        correction_id=correction.id,
+        log_id=correction.log_id,
+        building_id=correction.building_id,
+        apartment_id=apartment_id,
+        reason_code=correction.reason_code,
+        status=correction.status,
+        proposed_by=correction.proposed_by,
+    )

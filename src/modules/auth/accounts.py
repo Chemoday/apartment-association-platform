@@ -18,6 +18,7 @@ from src.core.event_bus import EventOutbox
 from src.core.security import TokenClaims
 from src.modules.auth.errors import (
     forbidden,
+    four_eyes_required,
     membership_not_found,
     reauthentication_required,
     user_not_found,
@@ -26,7 +27,7 @@ from src.modules.auth.events import UserAccountClosed
 from src.modules.auth.invitations import InvitationService
 from src.modules.auth.models import AuthToken
 from src.modules.auth.passwords import delete_identities
-from src.modules.auth.policies import is_recent_sign_in
+from src.modules.auth.policies import ERASURE_PAUSE, is_recent_sign_in
 from src.modules.auth.schemas import (
     InvitationView,
     OwnEndReason,
@@ -153,11 +154,14 @@ class AccountService:
     ) -> None:
         self._chairman(caller)
         person = await self._person(caller, user_id)
+        await self.memberships.lock_people(caller.building_id)  # decide on what stays put
         membership = await self.people_reads.membership_ref(membership_id)
         if membership is None or membership.user_id != person.user_id:
             raise membership_not_found()
+        if membership.relation_type == RelationType.OWNER:
+            raise four_eyes_required()  # epic E16: an end request, or the owner themselves
         if not await self.memberships.end_membership(membership_id, actor=caller.id):
-            await self._close(person.user_id, person.building_id, actor=caller.id)
+            await self.memberships.schedule_close(person.user_id, _now() + ERASURE_PAUSE)
 
     async def end_own(
         self,
@@ -171,10 +175,10 @@ class AccountService:
         access; an account left empty closes at once (the person chose it)."""
         if not is_recent_sign_in(claims.auth_time if claims else None, _now()):
             raise reauthentication_required()
+        await self.memberships.lock_people(caller.building_id)
         membership = await self.people_reads.membership_ref(membership_id)
         if membership is None or membership.user_id != caller.id:
             raise membership_not_found()
-        await self.memberships.lock_people(caller.building_id)
         await self.invitations.drop_owner_invitations(
             caller.id, membership.apartment_id, caller.building_id
         )
@@ -204,9 +208,28 @@ class AccountService:
         return RoleUpdateResponse(user_id=person.user_id, building_role=role, account_closed=closed)
 
     async def close(self, caller: CurrentUserDTO, user_id: uuid.UUID) -> None:
+        """Closes at once (a taken-over account, an erasure request); an account that holds
+        owner access ends that access through an end request first (epic E16)."""
         self._chairman(caller)
         person = await self._person(caller, user_id)
+        # Under the lock, so an owner invitation accepted meanwhile is seen (epic E16).
+        await self.memberships.lock_people(person.building_id)
+        current = await self.profile.get_current_user(person.user_id)
+        if current is not None and any(
+            m.relation_type == RelationType.OWNER for m in current.memberships
+        ):
+            raise four_eyes_required()
         await self._close(person.user_id, person.building_id, actor=caller.id)
+
+    async def erase_if_due(self, user_id: uuid.UUID, building_id: uuid.UUID, now: datetime) -> bool:
+        """The clean-up's erasure of an account left empty by someone else's end (epic E16),
+        once its pause is over; checked again under the people lock (a restore or a new
+        membership in between wins)."""
+        await self.memberships.lock_people(building_id)
+        if not await self.people_reads.close_is_due(user_id, now):
+            return False
+        await self._close(user_id, building_id, actor=None)
+        return True
 
     # --- Internals ------------------------------------------------------------------------------
 
@@ -252,11 +275,12 @@ class AccountService:
         *,
         actor: uuid.UUID,
     ) -> None:
+        await self.memberships.lock_people(building_id)
         membership = await self.people_reads.active_membership(user_id, apartment_id)
         if membership is None or membership.relation_type != RelationType.TENANT:
             raise membership_not_found()
         if not await self.memberships.end_membership(membership.membership_id, actor=actor):
-            await self._close(user_id, building_id, actor=actor)
+            await self.memberships.schedule_close(user_id, _now() + ERASURE_PAUSE)
 
     async def _close(
         self, user_id: uuid.UUID, building_id: uuid.UUID, *, actor: uuid.UUID | None

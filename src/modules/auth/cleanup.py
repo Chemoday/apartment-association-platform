@@ -13,12 +13,18 @@ from datetime import UTC, datetime, timedelta
 import structlog
 from sqlalchemy import delete, or_, text
 
+from src.core.config import Settings
+from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
+from src.core.event_bus import EventBus
+from src.modules.auth.access_mails import delete_old_access_mails
+from src.modules.auth.accounts import AccountService
 from src.modules.auth.invitations import delete_old_invitations
 from src.modules.auth.join import delete_old_join_rows
 from src.modules.auth.links import delete_old_rows
 from src.modules.auth.models import AuthSession
 from src.modules.auth.policies import SESSION_RETENTION
+from src.modules.property.service import PeopleService
 
 logger = structlog.get_logger(__name__)
 CLEANUP_INTERVAL = timedelta(hours=1)
@@ -48,6 +54,7 @@ async def cleanup_tick(session_factory: SessionFactory, now: datetime | None = N
         others = await delete_old_rows(session, now)
         others["invitations"] = invitations
         others.update(await delete_old_join_rows(session, now))  # E13 R4c
+        others["access_mails"] = await delete_old_access_mails(session, now)  # epic E16
         await session.commit()
     deleted = result.rowcount or 0
     if deleted or any(others.values()):
@@ -59,11 +66,43 @@ async def cleanup_tick(session_factory: SessionFactory, now: datetime | None = N
     return deleted
 
 
-async def run_cleanup_loop(session_factory_provider: Callable[[], SessionFactory]) -> None:
-    """Run until cancelled: one tick, then wait an hour."""
+async def erase_due_accounts(
+    session_factory: SessionFactory,
+    bus: EventBus,
+    settings: Settings,
+    now: datetime | None = None,
+) -> int:
+    """Epic E16: erase the accounts whose pause after someone else's end is over, one account
+    per transaction, each checked again under the people lock (a restore in between wins).
+    Closing stores UserAccountClosed, so notifications drops what it kept."""
+    now = now or datetime.now(UTC)
+    async with session_factory() as session:
+        due = await PeopleService(session).accounts_due_for_erasure(now)
+    erased = 0
+    for user_id, building_id in due:
+        async with session_factory() as session, transaction(session):
+            outbox = session_outbox(session, bus)
+            if await AccountService(session, settings, outbox).erase_if_due(
+                user_id, building_id, now
+            ):
+                erased += 1
+    if erased:
+        logger.info("auth_accounts_erased", count=erased)
+    return erased
+
+
+async def run_cleanup_loop(
+    session_factory_provider: Callable[[], SessionFactory],
+    bus_provider: Callable[[], EventBus],
+    settings_provider: Callable[[], Settings],
+) -> None:
+    """Run until cancelled: one tick and the due erasures, then wait an hour."""
     while True:
         try:
             await cleanup_tick(session_factory_provider())
+            await erase_due_accounts(
+                session_factory_provider(), bus_provider(), settings_provider()
+            )
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("auth_cleanup_failed")
         await _sleep(CLEANUP_INTERVAL.total_seconds())

@@ -365,7 +365,11 @@ async def test_the_cleanup_loop_survives_a_failing_tick(monkeypatch: pytest.Monk
     monkeypatch.setattr(cleanup_module, "_sleep", stop)
 
     with pytest.raises(asyncio.CancelledError):
-        await cleanup_module.run_cleanup_loop(lambda: None)  # type: ignore[arg-type,return-value]
+        await cleanup_module.run_cleanup_loop(
+            lambda: None,  # type: ignore[arg-type,return-value]
+            lambda: None,  # type: ignore[arg-type,return-value]
+            lambda: None,  # type: ignore[arg-type,return-value]
+        )
 
     assert calls == ["tick", "sleep 3600"]
 

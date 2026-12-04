@@ -19,6 +19,7 @@ from src.core.validation import (
 )
 from src.modules.property.schemas import (
     BuildingRole,
+    CorrectionStatus,
     DisplayMode,
     EndReason,
     EndRequestStatus,
@@ -692,3 +693,24 @@ class EndRequestView(BaseModel):
 class EndRequestsResponse(BaseModel):
     requests: list[EndRequestView]
     total: int
+
+
+class RestoreResponse(BaseModel):
+    membership_id: uuid.UUID
+
+
+class CorrectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_code: EndReason
+
+
+class CorrectionView(BaseModel):
+    correction_id: uuid.UUID | None  # None: written at once
+    log_id: uuid.UUID
+    reason_code: EndReason
+    status: CorrectionStatus
+
+
+class CorrectionsResponse(BaseModel):
+    corrections: list[CorrectionView]
