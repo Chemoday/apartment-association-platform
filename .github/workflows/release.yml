@@ -1,8 +1,9 @@
 name: Release
 
 # A tag vX.Y.Z on a commit of main publishes that version (docs/DEPLOYMENT.md "Versions and
-# releases"): the image CI built for the commit gets the version tag (no rebuild), and a GitHub
-# Release carries install.sh and aap-release.tar.gz with the version baked in. A run that failed
+# releases"): the image CI built for the commit gets the version tag (no rebuild) and is signed,
+# and a GitHub Release carries install.sh and aap-release.tar.gz with the version baked in,
+# release.json and SHA256SUMS (docs/CONTRACT.md). A run that failed
 # before publishing (for example, the image never appeared) is retried with "Re-run jobs".
 on:
   push:
@@ -22,7 +23,9 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write # the GitHub Release
-      packages: write # the version tag of the image
+      packages: write # the version tag of the image and its signature
+      id-token: write # keyless signing with cosign
+      attestations: read # the provenance CI attested is checked before signing
     env:
       VERSION: ${{ github.ref_name }}
     steps:
@@ -101,14 +104,51 @@ jobs:
           COMMIT: ${{ steps.check.outputs.commit }}
         run: docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE:$COMMIT"
 
+      - name: The digest of the version's image
+        id: digest
+        env:
+          IMAGE: ${{ steps.check.outputs.image }}
+          COMMIT: ${{ steps.check.outputs.commit }}
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $IMAGE:$VERSION"; exit 1; }
+          # The version is the image CI built and attested, byte for byte.
+          built=$(docker buildx imagetools inspect "$IMAGE:$COMMIT" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          [[ "$built" == "$digest" ]] || { echo "::error::$IMAGE:$VERSION is not the image of $COMMIT"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Check the provenance CI attested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.check.outputs.image }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml"
+
+      # The image of a version is signed (keyless: the identity is this workflow on a version
+      # tag); its build provenance was attested by CI (epic E17 H8, docs/CONTRACT.md).
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Sign the image
+        env:
+          IMAGE: ${{ steps.check.outputs.image }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+
       - name: Build the release files
         env:
           COMMIT: ${{ steps.check.outputs.commit }}
-        run: bash .github/scripts/build-release.sh "$VERSION" "$COMMIT" dist
+          IMAGE: ${{ steps.check.outputs.image }}
+          IMAGE_DIGEST: ${{ steps.digest.outputs.digest }}
+        run: IMAGE_REF="$IMAGE:$VERSION" bash .github/scripts/build-release.sh "$VERSION" "$COMMIT" dist
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$VERSION" dist/install.sh dist/aap-release.tar.gz \
+            dist/release.json dist/SHA256SUMS \
             --verify-tag --title "$VERSION" --generate-notes --latest

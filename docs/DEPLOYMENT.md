@@ -307,7 +307,8 @@ or whoever hosts it) brings the provider account and pays for it.
        and `AI_GOOGLE_VERTEX_LOCATION`;
     3. Vertex AI with a service account's own key: `AI_GOOGLE_VERTEX_PROJECT`,
        `AI_GOOGLE_VERTEX_LOCATION` and `AI_GOOGLE_VERTEX_CREDENTIALS_B64` (secret: the JSON key,
-       base64-encoded, so the read-only container needs no mounted file).
+       base64-encoded: one line in `.env`, which `deploy.sh` hands to the container as a secret
+       file like the others, epic E17 H7).
   - **The location** is `global` or a region such as `europe-west4`. Measured on 2026-11-30 with
     an express mode key: `gemini-3.1-flash-lite` and `gemini-3.5-flash-lite` answered only on
     `global` (every EU region answered `404`), and the 2.x models were no longer offered. On
@@ -466,12 +467,18 @@ anybody's memory (owner rule, 2026-11-13; AGENTS.md, section 3).
   `/opt/aap/<env>/.env`; this document lists their names only. The owner keeps a copy in a
   password manager (docs/BACKLOG.md B-3).
 - **Secrets reach the containers as files, not as environment variables** (epic E17 H7).
-  `.env` stays the one place they are kept; before every start `deploy.sh` writes each into
+  `.env` stays the one place they are kept (lines `KEY=value`; a value in single or double
+  quotes is taken without them; no `export`, no comment after a value); before every start `deploy.sh` writes each into
   `/opt/aap/<env>/secrets/<NAME>` and refuses to start without `POSTGRES_PASSWORD`,
   `JWT_SECRET_KEY` or `AUTH_HASH_SECRET`. The deploy compose file mounts them as Compose secrets
   at `/run/secrets/<NAME>` (the backend reads that directory, PostgreSQL its
   `POSTGRES_PASSWORD_FILE`), so `docker inspect` shows none of them, and `DATABASE_URL` holds no
-  password (the backend adds `DATABASE_PASSWORD`).
+  password (the backend adds `DATABASE_PASSWORD`). A label of the backend with a hash of the
+  files (`aap.secrets-revision`) makes a changed secret recreate it on the next deploy, also of
+  the same release (Compose does not notice a changed secret file): changing a secret of the
+  backend is "edit `.env`, deploy again". `POSTGRES_PASSWORD` is different: PostgreSQL reads it
+  only when it creates the database, so it changes only after `ALTER ROLE app PASSWORD '...'` in
+  the database, then in `.env`, then a deploy.
 - **One file per host, without secrets:** `deploy/hosts/<name>.env` (`PUBLIC_IP`, `HTTPS_PORT`,
   `DISK_BUDGET_GB` and the host-wide flags). The current VPS is `vps1`.
 - **Host-wide settings are opt-in.** Swap (`HOST_SWAP_SIZE`) and the size of the system journal
@@ -566,8 +573,14 @@ migrations and `Z` for fixes only.
        version it came with;
      - `aap-release.tar.gz`: the top directory `aap-vX.Y.Z/` with `deploy/` (without the files
        of the project's own VPS, `deploy/hosts/` and `deploy/HOST_CHANGELOG.md`), `install/` (the
-       same baked `install.sh`) and a `VERSION` file of two lines, `VERSION=vX.Y.Z` and
-       `COMMIT=<sha>`.
+       same baked `install.sh`), a `VERSION` file of two lines, `VERSION=vX.Y.Z` and
+       `COMMIT=<sha>`, and `release.json`;
+     - `release.json`: the version, the commit, the image and its digest, the required Docker,
+       Compose and architecture, the newest migration (docs/CONTRACT.md);
+     - `SHA256SUMS` of the three files above.
+
+     Before that the image of the version is signed with cosign (keyless); its build provenance
+     was attested by CI when it was built (epic E17 H8; how to verify both: docs/CONTRACT.md).
 - **A published version is never moved or deleted:** installations refer to it. A broken version
   is followed by a new patch version. A release that failed before it was published (for example,
   the image never appeared) is retried by re-running the workflow; a draft left by a failed upload
@@ -619,7 +632,7 @@ migrations and `Z` for fixes only.
 | Path | Contents |
 | :--- | :--- |
 | `aap.conf` | `AAP_ROOT`, `REPO`, `IMAGE`, `DISK_BUDGET_GB`, `ENVIRONMENTS=site` |
-| `site/.env` (600) | Secrets: `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `AUTH_HASH_SECRET`, `NOTIFICATIONS_HASH_SECRET`, `HEALTH_TOKEN` (hex, generated once, never rotated by a re-run) and `SMTP_PASSWORD` in single quotes, which Docker Compose takes literally (so a password may not contain `'`, `\` or a line break) |
+| `site/.env` (600) | Secrets: `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `AUTH_HASH_SECRET`, `NOTIFICATIONS_HASH_SECRET`, `HEALTH_TOKEN` (hex, generated once, never rotated by a re-run) and `SMTP_PASSWORD` in single quotes, which `deploy.sh` removes when it writes the secret file (so a password may not contain `'`, `\` or a line break, nor start or end with a space) |
 | `site/settings.env` (644) | The answers and the backend settings, no secrets (below) |
 | `site/files/` | Uploaded files, owned by uid 1000, mode 700 |
 | `site/building-template.csv` (644) | The building template the installer prefilled from the register (apartments and meters, no personal data); filled in by the chairman, imported by the administrator |
@@ -720,9 +733,8 @@ link is printed to the terminal once, like `create-chairman --print-link`.
   only the public In-ADS address service (`inaadress.maaamet.ee`) and the building register
   (`livekluster.ehr.ee`) over HTTPS, without a key; the host needs outbound HTTPS to them.
 - **Login secrets (epic E7):** the backend refuses to start without `JWT_SECRET_KEY` and
-  `AUTH_HASH_SECRET` (at least 32 bytes each), and `docker-compose.deploy.yml` refuses to start
-  without them in `/opt/aap/<env>/.env`. A deploy without them fails its health check and rolls
-  back. `bootstrap.sh` generates them, and a re-run adds any that are missing (section "Applying
+  `AUTH_HASH_SECRET` (at least 32 bytes each), and `deploy.sh` stops before anything starts when
+  `/opt/aap/<env>/.env` lacks them (or `POSTGRES_PASSWORD`). `bootstrap.sh` generates them, and a re-run adds any that are missing (section "Applying
   a change to a host"); they are never written by hand.
   - Never rotate `AUTH_HASH_SECRET` casually: it signs everyone out and voids all open links and
     invitations.
