@@ -6,7 +6,9 @@ curl that serves those files, so nothing is downloaded and nothing on this machi
 """
 
 import io
+import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -75,7 +77,7 @@ def test_the_release_holds_deploy_install_and_its_version(
 
     assert version == f"VERSION=v0.3.0\nCOMMIT={commit}\n"
     tops = {name.split("/")[1] for name in names if "/" in name}
-    assert tops == {"deploy", "install", "VERSION"}
+    assert tops == {"deploy", "install", "VERSION", "release.json"}
     # The files of the project's own VPS are no part of an install.
     assert not any(
         n.startswith(("aap-v0.3.0/deploy/hosts", "aap-v0.3.0/deploy/HOST_")) for n in names
@@ -152,7 +154,12 @@ def test_the_workflow_runs_on_version_tags_and_keeps_the_tag_out_of_its_scripts(
 
     assert workflow[True] == {"push": {"tags": ["v*"]}}  # YAML reads the key `on` as true
     assert workflow["permissions"] == {"contents": "read"}
-    assert workflow["jobs"]["release"]["permissions"] == {"contents": "write", "packages": "write"}
+    assert workflow["jobs"]["release"]["permissions"] == {
+        "contents": "write",
+        "packages": "write",
+        "id-token": "write",  # keyless signing (E17 H8)
+        "attestations": "read",  # the provenance CI attested
+    }
     assert "build-release.sh" in text
     assert "imagetools create" in text  # the image CI built, never a rebuild
     assert "docker/build-push-action" not in text
@@ -162,7 +169,7 @@ def test_the_workflow_runs_on_version_tags_and_keeps_the_tag_out_of_its_scripts(
     assert "git tag --points-at" in text  # one version per commit
     # The tag name reaches the shell only through the environment, after its check.
     scripts = [step["run"] for step in workflow["jobs"]["release"]["steps"] if "run" in step]
-    assert len(scripts) == 5
+    assert len(scripts) == 8
     for script in scripts:
         assert "${{" not in script
 
@@ -500,3 +507,106 @@ def test_a_release_is_unpacked_with_root_s_own_owners_and_modes() -> None:
     assert source.count('"${UNTAR[@]}" -xzf') == 3
     assert "tar -xzf" not in source
     assert source.count('--max-filesize "$MAX_DOWNLOAD_BYTES"') == 2
+
+
+def test_a_release_describes_itself_and_lists_its_checksums(
+    release: Path, source: tuple[Path, str]
+) -> None:
+    """Epic E17 H8, docs/CONTRACT.md: release.json and SHA256SUMS."""
+    _, commit = source
+    contract = json.loads((release / "release.json").read_text())
+    assert contract == {
+        "schema": 1,
+        "version": "v0.3.0",
+        "commit": commit,
+        "image": {"ref": None, "digest": None},  # given by the workflow
+        "requires": {"docker_engine": "25", "compose": "2.20.2", "arch": ["amd64"]},
+        "migrations": {"head": None},  # the test repository has no migrations
+    }
+    with tarfile.open(release / "aap-release.tar.gz") as archive:
+        inner = archive.extractfile("aap-v0.3.0/release.json").read().decode()  # type: ignore[union-attr]
+    assert inner == (release / "release.json").read_text()
+    sums = subprocess.run(
+        ["sha256sum", "-c", "SHA256SUMS"], cwd=release, capture_output=True, text=True
+    )
+    assert sums.returncode == 0, sums.stdout + sums.stderr
+    assert sorted(
+        line.split()[1] for line in (release / "SHA256SUMS").read_text().splitlines()
+    ) == [
+        "aap-release.tar.gz",
+        "install.sh",
+        "release.json",
+    ]
+
+
+DIGEST = "sha256:" + "a" * 64
+
+
+def test_the_migration_head_and_the_image_come_into_release_json(tmp_path: Path) -> None:
+    out = tmp_path / "dist"
+    result = subprocess.run(
+        ["bash", str(BUILD), "v9.9.9", _git(REPO_ROOT, "rev-parse", "HEAD"), str(out)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "IMAGE_REF": "ghcr.io/example/aap:v9.9.9",
+            "IMAGE_DIGEST": "sha256:" + "a" * 64,
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    contract = json.loads((out / "release.json").read_text())
+    assert contract["image"] == {
+        "ref": "ghcr.io/example/aap:v9.9.9",
+        "digest": "sha256:" + "a" * 64,
+    }
+    heads = sorted(
+        path.name.split("_")[0] for path in (REPO_ROOT / "alembic" / "versions").glob("*.py")
+    )
+    assert contract["migrations"]["head"] == heads[-1]
+
+
+def test_the_release_checks_the_ci_attestation_signs_and_actions_are_pinned() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    job = workflow["jobs"]["release"]
+    assert job["permissions"]["id-token"] == "write"
+    assert job["permissions"]["attestations"] == "read"
+    steps = job["steps"]
+    uses = [step.get("uses", "") for step in steps]
+    pinned = re.compile(r"^[\w-]+/[\w-]+@[0-9a-f]{40}$")  # by commit, in a job that can sign
+    cosign = next(u for u in uses if u.startswith("sigstore/cosign-installer@"))
+    assert pinned.match(cosign)
+    # The build provenance is attested by CI, which builds the image, never by the release.
+    assert not any("attest-build-provenance" in u for u in uses)
+    ci = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["image"]
+    assert ci["permissions"]["attestations"] == "write" and ci["permissions"]["id-token"] == "write"
+    attest = next(s for s in ci["steps"] if "attest-build-provenance" in s.get("uses", ""))
+    assert pinned.match(attest["uses"])
+    assert attest["with"]["subject-digest"] == "${{ steps.build.outputs.digest }}"
+    runs = "\n".join(step.get("run", "") for step in steps)
+    assert 'cosign sign --yes "$IMAGE@$DIGEST"' in runs
+    assert runs.index("gh attestation verify") < runs.index("cosign sign")
+    assert '"$IMAGE:$COMMIT"' in runs and "is not the image of" in runs
+    assert "dist/release.json dist/SHA256SUMS" in runs
+    build = next(step for step in steps if step.get("name") == "Build the release files")
+    assert set(build["env"]) >= {"IMAGE", "IMAGE_DIGEST"}
+    assert build["run"].startswith('IMAGE_REF="$IMAGE:$VERSION" ')
+
+
+def test_a_release_with_more_than_one_migration_head_is_not_built(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO_ROOT / "deploy", repo / "deploy")
+    shutil.copytree(REPO_ROOT / "install", repo / "install")
+    versions = repo / "alembic" / "versions"
+    versions.mkdir(parents=True)
+    for name in ("001", "002"):  # two branches from nothing: two heads
+        (versions / f"{name}_x.py").write_text(f'revision = "{name}"\ndown_revision = None\n')
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c")
+
+    result = _build(repo, tmp_path / "out", "v0.3.0", _git(repo, "rev-parse", "HEAD"))
+
+    assert result.returncode == 1
+    assert "not exactly one" in result.stderr

@@ -1,15 +1,24 @@
-"""Application settings loaded from environment variables (and an optional .env file)."""
+"""Application settings loaded from environment variables (and an optional .env file).
 
+On a deployed host the secrets come as files in SECRETS_DIR (/run/secrets, Compose secrets
+written by deploy.sh; epic E17 H7): one file per setting, named like it. An environment variable
+of the same name still wins, so local Docker and the tests need no files.
+"""
+
+import os
 from functools import lru_cache
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 # Environments where test-only switches may be on (FILES_IN_DEMO, AUTH_MAIL_IN_DEMO, sessionless
 # tokens, demo data without demo mode): an allowlist, so an unknown name fails closed.
 NON_PRODUCTION_ENVIRONMENTS = frozenset({"local", "dev", "test"})
+
+SECRETS_DIR = os.environ.get("SECRETS_DIR", "/run/secrets")
 
 # HS256 keys shorter than the hash output are brute-forceable (RFC 7518, section 3.2).
 MIN_JWT_SECRET_BYTES = 32
@@ -17,13 +26,21 @@ MIN_HEALTH_TOKEN_BYTES = 32
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        secrets_dir=SECRETS_DIR if os.path.isdir(SECRETS_DIR) else None,
+    )
 
     APP_NAME: str = "Apartment Association Platform"
     APP_VERSION: str = "0.1.0"
     ENVIRONMENT: str = "local"
 
     DATABASE_URL: str = "postgresql+asyncpg://app:app@localhost:5432/app"
+    # The database password apart from the URL (a Compose secret on a deployed host, E17 H7);
+    # put into DATABASE_URL when set.
+    DATABASE_PASSWORD: SecretStr = SecretStr("")
 
     # Allows the X-Demo-User-Id header to impersonate any user. Off unless enabled explicitly:
     # docker-compose.yml, the test suite and the public demo deployment turn it on.
@@ -211,6 +228,14 @@ class Settings(BaseSettings):
         if value and len(value.encode()) < MIN_JWT_SECRET_BYTES:
             raise ValueError(f"JWT_SECRET_KEY must be at least {MIN_JWT_SECRET_BYTES} bytes")
         return value
+
+    @model_validator(mode="after")
+    def _database_password_into_the_url(self) -> "Settings":
+        password = self.DATABASE_PASSWORD.get_secret_value()
+        if password:
+            url = make_url(self.DATABASE_URL).set(password=password)
+            self.DATABASE_URL = url.render_as_string(hide_password=False)
+        return self
 
     @field_validator("HEALTH_TOKEN")
     @classmethod

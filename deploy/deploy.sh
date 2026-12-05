@@ -4,7 +4,8 @@
 #   deploy.sh <dev|prod> <sha> [--no-rollback]
 #
 # Runs as the "deploy" user from /opt/aap/releases/<sha>/deploy/ (fetched by ssh-gate.sh).
-# State per environment lives in /opt/aap/<env>/: .env (secrets), current_sha, previous_sha, history.
+# State per environment lives in /opt/aap/<env>/: .env (secrets), secrets/ (written from .env),
+# current_sha, previous_sha, history.
 set -euo pipefail
 
 # shellcheck source=/dev/null
@@ -84,6 +85,43 @@ if edge_networks=$(docker container inspect "$EDGE_PROXY" \
     log "attaching the edge proxy to $EDGE_NETWORK"
     docker network connect "$EDGE_NETWORK" "$EDGE_PROXY"
 fi
+
+# The secrets as files for Compose secrets (epic E17 H7): .env stays the one place they are kept;
+# each is written into $ENV_DIR/secrets/<NAME> before every start, never passed as a variable.
+# .env holds KEY=value lines; a value in single or double quotes is taken without them (the
+# SMTP password of install.sh is quoted). Compose does not notice a changed secret file, so a
+# hash of the contents goes into a label of the backend: a change recreates it.
+REQUIRED_SECRETS=(POSTGRES_PASSWORD JWT_SECRET_KEY AUTH_HASH_SECRET)
+OPTIONAL_SECRETS=(NOTIFICATIONS_HASH_SECRET SMTP_PASSWORD HEALTH_TOKEN AI_GOOGLE_API_KEY
+    AI_GOOGLE_VERTEX_CREDENTIALS_B64)
+secret_value() {
+    local value
+    value=$(sed -n "s/^$1=//p" "$ENV_DIR/.env" | tail -n 1)
+    if [[ ${#value} -ge 2 && ( "$value" == \'*\' || "$value" == \"*\" ) ]]; then
+        value=${value:1:-1}
+    fi
+    printf '%s' "$value"
+}
+write_secrets() {
+    local directory="$ENV_DIR/secrets" name
+    [[ -f "$ENV_DIR/.env" ]] || { log "no $ENV_DIR/.env with the secrets; nothing started"; exit 1; }
+    for name in "${REQUIRED_SECRETS[@]}"; do
+        [[ -n "$(secret_value "$name")" ]] \
+            || { log "$name is missing in $ENV_DIR/.env; nothing started"; exit 1; }
+    done
+    install -d -m 755 "$directory"
+    for name in "${REQUIRED_SECRETS[@]}" "${OPTIONAL_SECRETS[@]}"; do
+        rm -f "$directory/$name.new"  # left read-only by an interrupted deploy
+        secret_value "$name" > "$directory/$name.new"
+        chmod 444 "$directory/$name.new"
+        mv "$directory/$name.new" "$directory/$name"
+    done
+    # One name and hash per line: a change of any file changes the label of the backend.
+    AAP_SECRETS_REVISION=$(cd "$directory" \
+        && sha256sum "${REQUIRED_SECRETS[@]}" "${OPTIONAL_SECRETS[@]}" | sha256sum | cut -c1-16)
+    export AAP_SECRETS_REVISION
+}
+write_secrets
 
 # The migration of the new image first, in a one-off container, while the running release keeps
 # serving (epic E17 H6; docs/DEPLOYMENT.md "Rollback"). It checks the installation marker before

@@ -1,8 +1,10 @@
 # One environment (dev or prod) on the VPS. Started by deploy.sh as Compose project "aap-<env>":
 #   IMAGE_REF and APP_ENV come from deploy.sh, the settings of the environment (demo mode, the seed,
 #   FILES_IN_DEMO, ENABLED_PLUGINS, INSTANCE_ID) from deploy/environments/<env>.env through
-#   deploy.sh, POSTGRES_PASSWORD and the other secrets from /opt/aap/<env>/.env. Without its
-#   settings an environment is a real installation: no demo mode, no seed.
+#   deploy.sh. The secrets are Compose secrets: files /opt/aap/<env>/secrets/<NAME> that deploy.sh
+#   writes from /opt/aap/<env>/.env before every start, mounted at /run/secrets, never environment
+#   variables, so `docker inspect` shows none of them (epic E17 H7). Without its settings an
+#   environment is a real installation: no demo mode, no seed.
 # No host ports are published: Caddy (deploy/edge) reaches the backend over the environment's own
 # edge network "aap-edge-<env>", which holds the edge proxy and this backend only (epic E17, H1).
 #
@@ -31,8 +33,12 @@ services:
     logging: *logging
     environment:
       POSTGRES_USER: app
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in /opt/aap/<env>/.env}
+      POSTGRES_PASSWORD_FILE: /run/secrets/POSTGRES_PASSWORD
       POSTGRES_DB: app
+    # Read only when the database is created: changing it later needs ALTER ROLE first
+    # (docs/DEPLOYMENT.md "Host configuration as code").
+    secrets:
+      - POSTGRES_PASSWORD
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
@@ -72,7 +78,8 @@ services:
           create_host_path: false
     logging: *logging
     environment:
-      DATABASE_URL: postgresql+asyncpg://app:${POSTGRES_PASSWORD}@db:5432/app
+      # The password comes as the secret DATABASE_PASSWORD (src/core/config.py adds it).
+      DATABASE_URL: postgresql+asyncpg://app@db:5432/app
       # uvicorn trusts X-Forwarded-For from any peer here: no host port is published and the edge
       # network of this environment holds only the edge proxy and this backend, so only the edge
       # reaches it, and the edge overwrites the header (docs/ARCHITECTURE.md 4.8).
@@ -85,9 +92,6 @@ services:
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
       # Which installation the database and the files belong to (src/core/instance/).
       INSTANCE_ID: ${INSTANCE_ID:?set in deploy/environments/<env>.env}
-      # Login secrets from /opt/aap/<env>/.env (bootstrap.sh generates them); required at startup.
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set in /opt/aap/<env>/.env}
-      AUTH_HASH_SECRET: ${AUTH_HASH_SECRET:?set in /opt/aap/<env>/.env}
       # Plugins per environment (dev: + the Estonian building register, E12).
       ENABLED_PLUGINS: ${ENABLED_PLUGINS:-common.csv_export}
       LOG_LEVEL: INFO
@@ -97,20 +101,14 @@ services:
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_TLS: ${SMTP_TLS:-starttls}
-      NOTIFICATIONS_HASH_SECRET: ${NOTIFICATIONS_HASH_SECRET:-}
-      # The key of GET /health/detail (epic E17 H4), from /opt/aap/<env>/.env; empty = 404.
-      HEALTH_TOKEN: ${HEALTH_TOKEN:-}
       # How long a migration waits for a lock before it fails (epic E17 H6).
       MIGRATION_LOCK_TIMEOUT_SECONDS: ${MIGRATION_LOCK_TIMEOUT_SECONDS:-10}
       # The AI provider (epic E15, docs/DEPLOYMENT.md "AI providers"): off until ENABLED_PLUGINS
-      # names one; the keys come from /opt/aap/<env>/.env.
-      AI_GOOGLE_API_KEY: ${AI_GOOGLE_API_KEY:-}
+      # names one; its keys are secrets (below).
       AI_GOOGLE_VERTEX_PROJECT: ${AI_GOOGLE_VERTEX_PROJECT:-}
       AI_GOOGLE_VERTEX_LOCATION: ${AI_GOOGLE_VERTEX_LOCATION:-}
-      AI_GOOGLE_VERTEX_CREDENTIALS_B64: ${AI_GOOGLE_VERTEX_CREDENTIALS_B64:-}
       AI_TRANSLATION_ENABLED: ${AI_TRANSLATION_ENABLED:-true}
       AI_TRANSLATION_MODEL: ${AI_TRANSLATION_MODEL:-gemini-3.5-flash-lite}
       AI_TRANSLATION_CHARS_PER_MONTH: ${AI_TRANSLATION_CHARS_PER_MONTH:-0}
@@ -118,6 +116,22 @@ services:
       # mode only where the settings of the environment allow them (dev).
       FILES_DIR: /data/files
       FILES_IN_DEMO: ${FILES_IN_DEMO:-false}
+    # The secrets (epic E17 H7), read by src/core/config.py from /run/secrets: the login secrets
+    # (required), the key of the unsubscribe links, the SMTP password, the key of
+    # GET /health/detail (empty = 404) and the keys of the AI provider (empty unless used).
+    # A changed secret file goes unnoticed by Compose: deploy.sh puts a hash of them all here.
+    labels:
+      aap.secrets-revision: ${AAP_SECRETS_REVISION:-none}
+    secrets:
+      - source: POSTGRES_PASSWORD
+        target: DATABASE_PASSWORD
+      - JWT_SECRET_KEY
+      - AUTH_HASH_SECRET
+      - NOTIFICATIONS_HASH_SECRET
+      - SMTP_PASSWORD
+      - HEALTH_TOKEN
+      - AI_GOOGLE_API_KEY
+      - AI_GOOGLE_VERTEX_CREDENTIALS_B64
     depends_on:
       db:
         condition: service_healthy
@@ -140,6 +154,25 @@ services:
 
 volumes:
   pgdata:
+
+# Written by deploy.sh from /opt/aap/<env>/.env before every start (epic E17 H7).
+secrets:
+  POSTGRES_PASSWORD:
+    file: ${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/POSTGRES_PASSWORD
+  JWT_SECRET_KEY:
+    file: ${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/JWT_SECRET_KEY
+  AUTH_HASH_SECRET:
+    file: ${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/AUTH_HASH_SECRET
+  NOTIFICATIONS_HASH_SECRET:
+    file: ${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/NOTIFICATIONS_HASH_SECRET
+  SMTP_PASSWORD:
+    file: ${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/SMTP_PASSWORD
+  HEALTH_TOKEN:
+    file: ${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/HEALTH_TOKEN
+  AI_GOOGLE_API_KEY:
+    file: ${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/AI_GOOGLE_API_KEY
+  AI_GOOGLE_VERTEX_CREDENTIALS_B64:
+    file: ${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/AI_GOOGLE_VERTEX_CREDENTIALS_B64
 
 networks:
   # No route out: the database never talks to the internet; the backend reaches mail servers and

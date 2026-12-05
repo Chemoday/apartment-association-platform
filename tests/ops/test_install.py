@@ -382,6 +382,22 @@ def test_a_password_compose_cannot_keep_literally_is_refused(tmp_path: Path, pas
     assert "must not contain ' or \\ or a line break" in result.stderr
 
 
+@pytest.mark.parametrize("password", [" leading", "trailing "])
+def test_a_password_with_a_space_at_an_end_is_refused(tmp_path: Path, password: str) -> None:
+    """The app trims a secret file (epic E17 H7): such a password would change silently."""
+    (tmp_path / "pw").write_text(password + "\n")
+    body = (
+        "YES=true; A_SMTP_HOST=smtp.example.ee; A_SMTP_PORT=587; A_SMTP_USER=u@example.ee; "
+        f"A_SMTP_FROM=u@example.ee; A_SMTP_PASSWORD_FILE={shlex.quote(str(tmp_path / 'pw'))}; "
+        'install -d "$AAP_ROOT/site"; ask_smtp'
+    )
+
+    result = bash(tmp_path, body)
+
+    assert result.returncode == 1
+    assert "must not start or end with a space" in result.stderr
+
+
 def test_a_re_run_never_invites_the_chairman_again_unless_asked(tmp_path: Path) -> None:
     (tmp_path / "site").mkdir(parents=True)
     (tmp_path / "site/.chairman-invited").touch()

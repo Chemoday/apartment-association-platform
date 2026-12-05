@@ -172,9 +172,15 @@ def test_secrets_local_files_and_uncommitted_changes_never_enter_a_release(tmp_p
         "aap-v0.3.0/deploy/deploy.sh",
         "aap-v0.3.0/install",
         "aap-v0.3.0/install/install.sh",
+        "aap-v0.3.0/release.json",
     ]
     assert "LEAK" not in (out / "install.sh").read_text()
-    assert sorted(p.name for p in out.iterdir()) == ["aap-release.tar.gz", "install.sh"]
+    assert sorted(p.name for p in out.iterdir()) == [
+        "SHA256SUMS",
+        "aap-release.tar.gz",
+        "install.sh",
+        "release.json",
+    ]
 
 
 def test_a_release_of_this_repository_holds_no_key_token_secret_value_or_real_e_mail(
@@ -207,7 +213,8 @@ def test_a_release_of_this_repository_holds_no_key_token_secret_value_or_real_e_
         for member in archive.getmembers():
             parts = member.name.split("/")
             assert parts[0] == "aap-v0.3.0"
-            assert len(parts) == 1 or parts[1] in {"deploy", "install", "VERSION"}, member.name
+            tops = {"deploy", "install", "VERSION", "release.json"}
+            assert len(parts) == 1 or parts[1] in tops, member.name
             assert member.isfile() or member.isdir(), member.name  # no links, no devices
             assert not member.mode & (stat.S_ISUID | stat.S_ISGID | stat.S_IWOTH), member.name
             if not member.isfile():
