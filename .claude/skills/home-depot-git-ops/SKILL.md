@@ -1,9 +1,9 @@
 ---
-name: ai-dev-zoomcamp-git-ops
+name: home-depot-git-ops
 description: Use for ANY direct GitHub operation against this project's own GitHub repository — the one checked out at this project's root and pointed to by its `origin` remote — commit/push, branches, pull requests, issues, releases, GitHub Actions runs/deploys, or repo settings. Scoped strictly to that one repository; never target any other repo even if the configured token has broader access. This skill is the entry point whenever the user asks to commit, push, sync, deploy, or otherwise manipulate this repo on GitHub.
 ---
 
-# ai-dev-zoomcamp git ops
+# home-depot git ops
 
 ## Scope
 
@@ -18,7 +18,7 @@ stale and correct it before relying on it.
 
 ## Authentication
 
-- The GitHub token lives in `$GITHUB_AI_DEV_ZOOMCAMP_TOKEN`, persisted in
+- The GitHub token lives in `$GITHUB_HOME_DEPOT_TOKEN`, persisted in
   `~/.bashrc`.
 - `~/.bashrc` only exports it for **interactive** shells (it has the
   standard `case $- in *i*) ;; *) return;; esac` guard near the top). Every
@@ -33,7 +33,7 @@ stale and correct it before relying on it.
   configured to read that variable at push time. The token is never
   written to disk and never needs to be passed explicitly.
 - `gh` is NOT logged in and does not use that helper: every `gh` command
-  must be prefixed with `export GH_TOKEN="$GITHUB_AI_DEV_ZOOMCAMP_TOKEN";`
+  must be prefixed with `export GH_TOKEN="$GITHUB_HOME_DEPOT_TOKEN";`
   inside the `bash -ic` wrapper. The installed `gh` is old (e.g.
   `gh issue close` has no `--comment`; use `gh issue comment` first).
 - Never print, echo, or otherwise include the raw token value in any

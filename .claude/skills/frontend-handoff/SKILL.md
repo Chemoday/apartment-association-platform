@@ -21,12 +21,12 @@ described for people in docs/FRONTEND_GIT_WORKFLOW.md section 2 ("Tasks from the
   (the placeholders need the repository as the working directory). If that call
   fails, ask the owner; never guess the name from the docs (they only show an example). Its
   default branch is `main`.
-- Auth as in the `ai-dev-zoomcamp-git-ops` skill: every `git` / `gh` call inside `bash -ic '...'`,
-  `gh` with `export GH_TOKEN="$GITHUB_AI_DEV_ZOOMCAMP_TOKEN"`. The token can push to the frontend
+- Auth as in the `home-depot-git-ops` skill: every `git` / `gh` call inside `bash -ic '...'`,
+  `gh` with `export GH_TOKEN="$GITHUB_HOME_DEPOT_TOKEN"`. The token can push to the frontend
   repository. This skill is the one exception to "act only on this repository" in the git-ops
   skill, and only for the paths listed below.
 - **Clone without exposing the token.** Copy the credential helper of this repository as literal
-  text, so `$GITHUB_AI_DEV_ZOOMCAMP_TOKEN` is expanded only by git at push time. Run the lines as
+  text, so `$GITHUB_HOME_DEPOT_TOKEN` is expanded only by git at push time. Run the lines as
   written inside the single-quoted `bash -ic '...'` wrapper:
 
   ```
@@ -36,7 +36,7 @@ described for people in docs/FRONTEND_GIT_WORKFLOW.md section 2 ("Tasks from the
   ```
 
   Use the plain https URL, never a token in a URL. To check the clone, run
-  `grep -c GITHUB_AI_DEV_ZOOMCAMP_TOKEN <scratchpad>/fe/.git/config` (expect 1); never print the
+  `grep -c GITHUB_HOME_DEPOT_TOKEN <scratchpad>/fe/.git/config` (expect 1); never print the
   config. Set `user.name` / `user.email` in the clone from this repository's config.
 
 ## What the skill may change in the frontend repository
