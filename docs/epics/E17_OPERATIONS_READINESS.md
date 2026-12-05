@@ -1,8 +1,8 @@
 # E17. Operations readiness
 
-- **Phase:** 2. **Status:** designed (2026-12-04); PR 1 (H1, H2) done (#254); PR 2 (H3, H4)
+- **Phase:** 2. **Status:** done (2026-12-05); designed 2026-12-04; PR 1 (H1, H2) done (#254); PR 2 (H3, H4)
   done (#256); PR 3 (H5, H6) done (#258); PR 4 (R6, backups) done (#259); PR 5 (H7, H8) done
-  (#261); PR 6 (H9) in progress. **Epic issue:**
+  (#261); PR 6 (H9) done (#262). **Epic issue:**
   [#253](https://github.com/Chemoday/apartment-association-platform/issues/253); tasks H1-H9 are
   issues #244-#252. Comes from a review of how installations are run, by the association's own
   admin and by an operator who runs many of them.
