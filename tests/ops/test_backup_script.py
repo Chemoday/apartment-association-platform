@@ -262,6 +262,14 @@ def test_a_safety_run_is_restored_when_it_is_named(host: dict) -> None:
     assert "dump ds /db.dump" in calls and " restore fs " in calls and " restore cs " in calls
 
 
+def test_a_restore_may_read_the_snapshots_of_another_environment(host: dict) -> None:
+    result = _run(host, "restore", "--from", "prod")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any("snapshots --json --host aap-prod" in c for c in _calls(host))
+    assert _run(host, "restore", "--from", "Bad Name").returncode == 2
+
+
 def test_a_named_run_must_be_complete(host: dict) -> None:
     result = _run(host, "restore", CUT_OFF)
 

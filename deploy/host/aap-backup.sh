@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Backups of one environment (epic E13 R6; docs/DEPLOYMENT.md "Backups"; design docs/BACKLOG.md B-3).
 #
-#   aap-backup <env> backup | verify | restore [--replace-data] [<run>] | status | prune
+#   aap-backup <env> backup | verify | restore [--replace-data] [--from <env>] [<run>] | status | prune
 #
 # As root on the host; installed as /opt/aap/bin/aap-backup by bootstrap.sh and install.sh, run by
 # the timers aap-backup@<env> (every 6 hours) and aap-backup-verify@<env> (daily). Turned on by
@@ -27,7 +27,7 @@ VERIFY_READ=5%
 TOOL_LIMITS=(--cpus 1 --memory 1g --pids-limit 200)
 
 usage() {
-    echo "usage: aap-backup <env> backup|verify|restore [--replace-data] [<run>]|status|prune" >&2
+    echo "usage: aap-backup <env> backup|verify|restore [--replace-data] [--from <env>] [<run>]|status|prune" >&2
     exit 2
 }
 [[ $# -ge 2 ]] || usage
@@ -42,6 +42,7 @@ case $COMMAND in backup | verify | restore | status | prune) ;; *) usage ;; esac
 ENV_DIR="$AAP_ROOT/$ENV_NAME"
 BACKUP_ENV="$ENV_DIR/backup.env"
 PROJECT="aap-$ENV_NAME"
+SOURCE_PROJECT=$PROJECT  # whose snapshots are read: restore --from <env> reads another's
 DB_CONTAINER="$PROJECT-db-1"
 BACKEND_CONTAINER="$PROJECT-backend-1"
 PRIVATE_NETWORK="${PROJECT}_private"
@@ -127,7 +128,7 @@ ensure_repository() {
 
 SNAPSHOTS_JSON=""
 load_snapshots() {
-    SNAPSHOTS_JSON=$(restic snapshots --json --host "$PROJECT") \
+    SNAPSHOTS_JSON=$(restic snapshots --json --host "$SOURCE_PROJECT") \
         || fail "the repository cannot be reached"
 }
 
@@ -302,6 +303,9 @@ do_restore() {
     while [[ $# -gt 0 ]]; do
         case $1 in
             --replace-data) replace=true; shift ;;
+            --from)  # the snapshots of another environment of the same repository
+                [[ "${2:-}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || usage
+                SOURCE_PROJECT="aap-$2"; shift 2 ;;
             -*) usage ;;
             *) wanted=$1; shift ;;
         esac
