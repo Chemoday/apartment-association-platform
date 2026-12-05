@@ -165,6 +165,27 @@ install -o root -g root -m 644 "$HERE/host/aap-disk-check.service" "$HERE/host/a
 systemctl daemon-reload
 systemctl enable --now aap-disk-check.timer > /dev/null
 
+# Backups (epic E13 R6, docs/DEPLOYMENT.md "Backups"): the script and the timers of every
+# environment; a timer runs only where /opt/aap/<env>/backup.env exists.
+log "backups (timers per environment, on where backup.env exists)"
+install -o root -g root -m 755 "$HERE/host/aap-backup.sh" "$AAP_ROOT/bin/aap-backup"
+for unit in aap-backup@.service aap-backup@.timer aap-backup-verify@.service \
+    aap-backup-verify@.timer; do
+    install -o root -g root -m 644 "$HERE/host/$unit" /etc/systemd/system/
+done
+systemctl daemon-reload
+for env_name in dev prod; do
+    if [[ -f "$AAP_ROOT/$env_name/backup.env" ]]; then
+        chmod 600 "$AAP_ROOT/$env_name/backup.env"
+        chown root:root "$AAP_ROOT/$env_name/backup.env"
+        systemctl enable --now "aap-backup@$env_name.timer" "aap-backup-verify@$env_name.timer" \
+            > /dev/null
+    else
+        systemctl disable --now "aap-backup@$env_name.timer" \
+            "aap-backup-verify@$env_name.timer" > /dev/null 2>&1 || true
+    fi
+done
+
 # Host-wide settings affect every service on the host, so they are applied only when the host
 # file asks for them; an empty value leaves the host as it is.
 journal_dropin=/etc/systemd/journald.conf.d/aap.conf

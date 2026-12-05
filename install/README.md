@@ -96,6 +96,24 @@ the invitation by e-mail.
   account in the app; if the old chairman also had owner access to an object, that access is ended
   first with a second board member's confirmation (or after 14 days in a board of one). Without
   `--force` the command refuses while the building has an active chairman.
+- **Backups** (docs/DEPLOYMENT.md "Backups"): the installer sets up the backup script and its
+  timers, but they run only once you tell them where to store the copies. Create an S3-compatible
+  bucket at a provider other than your server's (for example Backblaze B2, Cloudflare R2 or
+  Google Cloud Storage) and a key for it, then write `/opt/aap/site/backup.env` (as root, mode
+  600, keep a copy of it in your password manager: without the password the backups cannot be
+  read):
+
+  ```
+  RESTIC_REPOSITORY=s3:https://<endpoint>/<bucket>/<a name for this site>
+  RESTIC_PASSWORD=<a long random password>
+  AWS_ACCESS_KEY_ID=<the key>
+  AWS_SECRET_ACCESS_KEY=<its secret>
+  ```
+
+  Then run the installer again: it turns the backups on. From then on the database, the files and the secrets are copied
+  every 6 hours and checked every day; `bash /opt/aap/bin/aap-backup site status` shows the newest
+  copy, and `bash /opt/aap/bin/aap-backup site restore` brings it back on a new server after you
+  ran the installer there.
 - **Run the installer again** at any time: it shows your previous answers as defaults (press Enter
   to keep them) and keeps every secret and all data. This is how you set or change the e-mail
   settings later. It never invites a chairman again unless you ask for it.

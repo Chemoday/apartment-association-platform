@@ -1,7 +1,7 @@
 # E17. Operations readiness
 
 - **Phase:** 2. **Status:** designed (2026-12-04); PR 1 (H1, H2) done (#254); PR 2 (H3, H4)
-  done (#256); PR 3 (H5, H6) in progress. **Epic issue:**
+  done (#256); PR 3 (H5, H6) done (#258); PR 4 (R6, backups) in progress. **Epic issue:**
   [#253](https://github.com/Chemoday/apartment-association-platform/issues/253); tasks H1-H9 are
   issues #244-#252. Comes from a review of how installations are run, by the association's own
   admin and by an operator who runs many of them.
@@ -227,6 +227,26 @@ backups (R6, docs/BACKLOG.md B-3), that the marker is checked before the migrati
 - Migrations therefore run while the previous release still serves, which the expand/contract
   rule (docs/DEPLOYMENT.md "Rollback") already requires: a release must keep working on the
   schema of the next one.
+
+### R6. Backups (PR 4)
+
+The design of docs/BACKLOG.md B-3, built as docs/DEPLOYMENT.md "Backups" describes:
+
+- an image command `python -m src.app.backup` with `dump-options` (what the dump leaves out) and
+  `check` (sanity counts and every `core_files` row against the files snapshot; JSON without
+  personal data; exit 3 when incomplete), tested in CI with the schema;
+- a host script `deploy/host/aap-backup.sh` with `backup`, `verify`, `restore`, `status` and
+  `prune`, run by systemd timers per environment, turned on by `/opt/aap/<env>/backup.env`;
+  `pg_dump`/`pg_restore` from the database image of the release and `restic` pinned by digest,
+  all as bounded containers. A run tags its snapshots `run-<time>`; only complete runs are
+  restored or verified. The restore itself is in the host script, not in the image as B-3
+  first said: it stops and starts containers, which only the host can do; what depends on the
+  schema stays in the image command;
+- a restore goes into a target without data (no account, no file: what `install.sh` leaves), or
+  replaces data with `--replace-data` after a safety run;
+- installed by `bootstrap.sh` and `install.sh`; the installer does not ask for the storage yet
+  (the operator writes `backup.env`), so "switched on by the installer by default" (E13 R6)
+  waits for the storage provider of real associations.
 
 ### H7-H9
 

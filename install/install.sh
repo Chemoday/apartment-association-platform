@@ -834,6 +834,25 @@ install_disk_check() {
     systemctl enable --now aap-disk-check.timer > /dev/null 2>&1 || true
 }
 
+# Backups (epic E13 R6, docs/DEPLOYMENT.md "Backups"): the script and the timers; they run once
+# the operator writes $SITE_DIR/backup.env (the storage is the operator's choice).
+install_backups() {
+    command -v systemctl > /dev/null || return 0
+    local host="$AAP_ROOT/releases/$REF/deploy/host" unit
+    install -m 755 "$host/aap-backup.sh" "$AAP_ROOT/bin/aap-backup"
+    for unit in aap-backup@.service aap-backup@.timer aap-backup-verify@.service \
+        aap-backup-verify@.timer; do
+        install -m 644 "$host/$unit" /etc/systemd/system/
+    done
+    systemctl daemon-reload
+    if [[ -f "$SITE_DIR/backup.env" ]]; then
+        chown root:root "$SITE_DIR/backup.env"
+        chmod 600 "$SITE_DIR/backup.env"
+        systemctl enable --now "aap-backup@$ENV_NAME.timer" "aap-backup-verify@$ENV_NAME.timer" \
+            > /dev/null 2>&1 || true
+    fi
+}
+
 start_edge() {
     local release="$AAP_ROOT/releases/$REF"
     local staged
@@ -1022,6 +1041,7 @@ main() {
     log_line "settings written mode=$MODE"
     ensure_swap
     install_disk_check
+    install_backups
     start_edge
     log_line "edge ok"
     say "starting the site (a few minutes on the first run)"

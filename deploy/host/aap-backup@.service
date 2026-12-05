@@ -1,0 +1,17 @@
+# Installed by deploy/bootstrap.sh and install/install.sh. Backs up one environment (%i) every 6
+# hours through its timer; docs/DEPLOYMENT.md "Backups". Fails (visible in `systemctl --failed`)
+# when a step fails; journal tag aap-backup.
+[Unit]
+Description=Backup of the %i environment of the apartment association platform
+ConditionPathExists=/opt/aap/%i/backup.env
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/aap/bin/aap-backup %i backup
+# A hung upload must not block every later run; the containers carry their own CPU and memory
+# limits (Nice and IOSchedulingClass reach only the docker client).
+TimeoutStartSec=6h
+Nice=19
+IOSchedulingClass=idle

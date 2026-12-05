@@ -1,0 +1,14 @@
+# Installed by deploy/bootstrap.sh and install/install.sh. Restores the newest backup of one
+# environment (%i) into a scratch database and checks it; docs/DEPLOYMENT.md "Backups".
+[Unit]
+Description=Check of the newest backup of the %i environment
+ConditionPathExists=/opt/aap/%i/backup.env
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/aap/bin/aap-backup %i verify
+TimeoutStartSec=3h
+Nice=19
+IOSchedulingClass=idle

@@ -1,0 +1,12 @@
+# Installed by deploy/bootstrap.sh and install/install.sh; enabled for an environment only when
+# /opt/aap/<env>/backup.env exists (docs/DEPLOYMENT.md "Backups").
+[Unit]
+Description=Backup of the %i environment every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:17:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
