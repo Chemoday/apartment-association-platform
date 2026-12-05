@@ -1,7 +1,8 @@
 # E17. Operations readiness
 
 - **Phase:** 2. **Status:** designed (2026-12-04); PR 1 (H1, H2) done (#254); PR 2 (H3, H4)
-  done (#256); PR 3 (H5, H6) done (#258); PR 4 (R6, backups) in progress. **Epic issue:**
+  done (#256); PR 3 (H5, H6) done (#258); PR 4 (R6, backups) done (#259); PR 5 (H7, H8) in
+  progress; PR 6 (H9) next. **Epic issue:**
   [#253](https://github.com/Chemoday/apartment-association-platform/issues/253); tasks H1-H9 are
   issues #244-#252. Comes from a review of how installations are run, by the association's own
   admin and by an operator who runs many of them.
@@ -66,9 +67,9 @@ association's own admin, a stable and safe interface.
 | H5 ([#248](https://github.com/Chemoday/apartment-association-platform/issues/248)) | The installation marker is checked before the migrations (owner, 2026-11-20) | PR 3 |
 | H6 ([#249](https://github.com/Chemoday/apartment-association-platform/issues/249)) | A lock timeout for migrations, distinct exit codes of the start-up, the migration as its own deploy step | PR 3 |
 | R6 | Backups (epic E13, R6; design B-3) | PR 4 |
-| H7 | Secrets from files instead of environment variables | PR 5 |
-| H8 | The release contract: `release.json`, `SHA256SUMS`, a signed image; `docs/CONTRACT.md` | PR 5 |
-| H9 | Operator commands: one `--json` format and exit codes, `create-chairman --email -`, `test-mail` | PR 5 |
+| H7 ([#250](https://github.com/Chemoday/apartment-association-platform/issues/250)) | Secrets from files instead of environment variables | PR 5 |
+| H8 ([#251](https://github.com/Chemoday/apartment-association-platform/issues/251)) | The release contract: `release.json`, `SHA256SUMS`, a signed image; `docs/CONTRACT.md` | PR 5 |
+| H9 ([#252](https://github.com/Chemoday/apartment-association-platform/issues/252)) | Operator commands: one `--json` format and exit codes, `create-chairman --email -`, `test-mail` | PR 6 |
 
 ### H1. One edge network per installation
 
@@ -248,18 +249,46 @@ The design of docs/BACKLOG.md B-3, built as docs/DEPLOYMENT.md "Backups" describ
   (the operator writes `backup.env`), so "switched on by the installer by default" (E13 R6)
   waits for the storage provider of real associations.
 
-### H7-H9
+### H7. Secrets from files (PR 5)
 
-Designed in detail in the contract commit of their pull requests. The outline:
+Today every secret reaches the backend as an environment variable, so anything that can read the
+Docker API (`docker inspect`, a monitoring agent with the socket) sees them all.
 
-- **H7.** Secrets are read from files (`secrets_dir`, Compose `secrets:`); the database password
-  apart from the URL; `install.sh` and `update.sh` move an existing `.env`.
-- **H8.** A release adds `release.json` (version, commit, image digest, required Docker and
-  Compose, migration head, settings) and `SHA256SUMS`; the image is signed (cosign, keyless) with
-  build provenance. `docs/CONTRACT.md` lists what an operator may rely on.
-- **H9.** One `--json` format and documented exit codes for every operator command;
-  `create-chairman --email -` reads the address from standard input; `test-mail` sends one test
-  message to the chairman.
+- `/opt/aap/<env>/.env` stays the one place the secrets are kept (written by `bootstrap.sh` and
+  `install.sh`, in the backups). Before every start `deploy.sh` writes each secret into its own
+  file `/opt/aap/<env>/secrets/<NAME>` (mode 444 inside the directory of the environment, which
+  only the deploy user may enter) and refuses to start when `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`
+  or `AUTH_HASH_SECRET` is empty.
+- The deploy compose file mounts them as Compose secrets at `/run/secrets/<NAME>` and passes none
+  of them as an environment variable: `JWT_SECRET_KEY`, `AUTH_HASH_SECRET`,
+  `NOTIFICATIONS_HASH_SECRET`, `SMTP_PASSWORD`, `HEALTH_TOKEN`, `AI_GOOGLE_API_KEY`,
+  `AI_GOOGLE_VERTEX_CREDENTIALS_B64`, and the database password as `DATABASE_PASSWORD`.
+  `DATABASE_URL` carries no password any more. PostgreSQL reads its own from
+  `POSTGRES_PASSWORD_FILE`.
+- The backend reads `/run/secrets` (`SECRETS_DIR`) when it exists; an environment variable of the
+  same name still wins, so local Docker and the tests keep working unchanged.
+  `DATABASE_PASSWORD`, when set, is put into `DATABASE_URL`.
+- A rollback to a release from before H7 still starts: its compose file reads the same `.env`.
+
+### H8. The release contract (PR 5)
+
+- A GitHub Release adds `release.json` and `SHA256SUMS` (of `install.sh`, `aap-release.tar.gz`
+  and `release.json`). `release.json` (`schema: 1`): `version`, `commit`, `image` (`ref` and
+  `digest` of the image the version tag points to), `requires` (Docker Engine, Docker Compose,
+  architectures; the same minimums `install.sh` checks), `migrations.head` (the newest migration
+  revision of the release).
+- The image of a version is signed with cosign (keyless, the identity of the release workflow);
+  CI, which builds every image of `main`, attests its build provenance. Both are kept in the
+  registry next to the image.
+- `docs/CONTRACT.md` lists what an operator's tooling may rely on across versions: the image and
+  its tags, the release files, the settings and secrets, the volumes, the health routes, the
+  start-up steps and their exit codes, the operator commands, the backup commands.
+
+### H9. Operator commands (PR 6)
+
+One `--json` format and documented exit codes for every operator command;
+`create-chairman --email -` reads the address from standard input; `test-mail` sends one test
+message to the chairman.
 
 ## 5. Later (no reader now)
 

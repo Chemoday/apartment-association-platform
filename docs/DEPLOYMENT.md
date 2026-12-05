@@ -465,6 +465,13 @@ anybody's memory (owner rule, 2026-11-13; AGENTS.md, section 3).
 - **Secrets never enter the repository.** `bootstrap.sh` generates them on the host into
   `/opt/aap/<env>/.env`; this document lists their names only. The owner keeps a copy in a
   password manager (docs/BACKLOG.md B-3).
+- **Secrets reach the containers as files, not as environment variables** (epic E17 H7).
+  `.env` stays the one place they are kept; before every start `deploy.sh` writes each into
+  `/opt/aap/<env>/secrets/<NAME>` and refuses to start without `POSTGRES_PASSWORD`,
+  `JWT_SECRET_KEY` or `AUTH_HASH_SECRET`. The deploy compose file mounts them as Compose secrets
+  at `/run/secrets/<NAME>` (the backend reads that directory, PostgreSQL its
+  `POSTGRES_PASSWORD_FILE`), so `docker inspect` shows none of them, and `DATABASE_URL` holds no
+  password (the backend adds `DATABASE_PASSWORD`).
 - **One file per host, without secrets:** `deploy/hosts/<name>.env` (`PUBLIC_IP`, `HTTPS_PORT`,
   `DISK_BUDGET_GB` and the host-wide flags). The current VPS is `vps1`.
 - **Host-wide settings are opt-in.** Swap (`HOST_SWAP_SIZE`) and the size of the system journal
