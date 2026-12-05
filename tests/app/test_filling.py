@@ -3,6 +3,7 @@ the building of a new installation"): the layout rules, the CSV template, the dr
 operator commands against a real database."""
 
 import io
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -844,7 +845,7 @@ def test_the_register_check_needs_both_a_large_and_a_relative_difference() -> No
     ]
 
     assert register_warnings(layout, register) == [
-        "warning: apartment 3: area 10.00 m2, the register says 12.00 m2"
+        "apartment 3: area 10.00 m2, the register says 12.00 m2"
     ]
 
 
@@ -868,7 +869,7 @@ def test_the_register_check_limits_its_lines() -> None:
 
     assert warnings[0].endswith("X9 and 2 more")
     assert len([w for w in warnings if "area" in w]) == 21  # 20 lines and one "and 10 more"
-    assert warnings[-1] == "warning: and 10 more areas differ"
+    assert warnings[-1] == "and 10 more areas differ"
 
 
 def test_every_problem_carries_a_code_and_its_details() -> None:
@@ -915,3 +916,95 @@ def test_a_file_problem_carries_its_reason_and_row(
         read_template(data)
     assert (raised.value.reason, raised.value.row) == (reason, row)
     assert str(raised.value) == raised.value.message
+
+
+async def test_the_filling_commands_answer_in_json(
+    db_session: AsyncSession, real_installation, tmp_path: Path
+) -> None:
+    """docs/CONTRACT.md section 5 (epic E17 H9): one JSON line, counts only."""
+    await create_building(db_session)
+    await db_session.commit()
+    path, out = tmp_path / "building.csv", io.StringIO()
+
+    code = await building_template(
+        factory_of(db_session), get_settings(), out_path=path, out=out, json_output=True,
+        from_register_code=None, apartments=2, entrances="1-2", meters="COLD_WATER",
+        building_meters=False,
+    )  # fmt: skip
+
+    assert code == 0
+    assert json.loads(out.getvalue())["result"] == {
+        "file": str(path), "apartments": 2, "apartment_meters": 2, "building_meters": 0,
+        "left_out": [],
+    }  # fmt: skip
+    fill_in(path)
+    out = io.StringIO()
+    code = await import_building(
+        factory_of(db_session), file_path=path, dry_run=True, out=out, json_output=True
+    )
+    assert code == 0, out.getvalue()
+    assert json.loads(out.getvalue())["result"] == {
+        "dry_run": True, "apartments": 2, "parking_spaces": 0, "garages": 0,
+        "apartment_meters": 2, "building_meters": 0, "areas_rounded": 0,
+    }  # fmt: skip
+
+    path.write_text(";".join(COLUMNS) + "\n1;;;;COLD_WATER;;;;;\n", encoding="utf-8")
+    out = io.StringIO()
+    code = await import_building(
+        factory_of(db_session), file_path=path, dry_run=True, out=out, json_output=True
+    )
+    [line] = out.getvalue().splitlines()
+    error = json.loads(line)["error"]
+    assert (code, error["code"], error["details"]) == (
+        2, "INVALID_INPUT", ["row 2: entrance: required", "row 2: area_m2: required"],
+    )  # fmt: skip
+
+
+def test_the_template_on_standard_output_takes_no_json(capsys) -> None:
+    from src.app.filling.__main__ import main
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["building-template", "--out", "-", "--apartments", "2", "--json"], lambda: None)
+
+    assert stopped.value.code == 2
+    assert "--json needs --out <file>" in capsys.readouterr().err
+
+
+async def test_a_problem_of_the_whole_file_reads_as_an_error_only_on_a_terminal(
+    db_session: AsyncSession, real_installation, tmp_path: Path
+) -> None:
+    await create_building(db_session)
+    await db_session.commit()
+    path = tmp_path / "building.csv"
+    path.write_text(";".join(COLUMNS) + "\n;;;;COLD_WATER;m3;;;;\n", encoding="utf-8")
+    text, machine = io.StringIO(), io.StringIO()
+
+    for out, json_output in ((text, False), (machine, True)):
+        code = await import_building(
+            factory_of(db_session), file_path=path, dry_run=True, out=out,
+            json_output=json_output,
+        )  # fmt: skip
+        assert code == 2
+
+    assert text.getvalue().splitlines() == [
+        "error: the layout has no apartments",
+        "error: 1 problems, nothing written",
+    ]
+    assert json.loads(machine.getvalue())["error"]["details"] == ["the layout has no apartments"]
+
+
+def test_the_settings_error_of_a_template_on_standard_output_goes_to_standard_error(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from src.app.filling import __main__ as filling
+
+    def broken():
+        raise RuntimeError("bad settings")
+
+    monkeypatch.setattr(filling, "get_settings", broken)
+
+    assert filling.main(["building-template", "--out", "-", "--apartments", "2"], lambda: None) == 4
+
+    captured = capsys.readouterr()
+    assert captured.out == ""  # the template stream stays clean
+    assert "error: the settings are invalid" in captured.err

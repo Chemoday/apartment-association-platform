@@ -906,6 +906,8 @@ deploy_release() {
 }
 
 in_backend() { docker exec "$BACKEND" python -m "$@"; }
+# The same with standard input: an address goes in there, never onto a command line (epic E17 H9).
+in_backend_input() { docker exec -i "$BACKEND" python -m "$@"; }
 
 create_building() {
     [[ "$MODE" == real ]] || return 0
@@ -963,11 +965,11 @@ CHAIRMAN_LINK=""
 CHAIRMAN_MAILED=false
 invite_chairman() {
     [[ "$MODE" == real && -n "$CHAIRMAN_EMAIL" ]] || return 0
-    local args=(src.modules.auth create-chairman --email "$CHAIRMAN_EMAIL" --print-link)
+    local args=(src.modules.auth create-chairman --email - --print-link)
     # Inviting again on purpose replaces a chairman who lost the mailbox (create-chairman --force).
     [[ -f "$SITE_DIR/.chairman-invited" ]] && args+=(--force)
     local output status=0
-    output=$(in_backend "${args[@]}" 2>&1) || status=$?
+    output=$(printf '%s\n' "$CHAIRMAN_EMAIL" | in_backend_input "${args[@]}" 2>&1) || status=$?
     if [[ $status -ne 0 ]]; then
         printf '%s\n' "$output" | grep -v '^link:' | tail -n 3 >&2
         die "chairman: the chairman was not invited"

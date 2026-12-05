@@ -75,28 +75,26 @@ def register_differences(
 
 
 def register_warnings(layout: BuildingLayout, register: list[DraftApartmentRow]) -> list[str]:
-    """The differences as the import command prints them: at most 10 numbers per line and 20
-    area lines."""
+    """The differences as the import command words its warnings (without the `warning: ` its
+    report adds): at most 10 numbers per line and 20 area lines."""
     lines: list[str] = []
     areas = 0
     for warning in register_differences(layout, register):
         if warning.code == RegisterWarningCode.REGISTER_HAS_MORE:
             lines.append(
-                "warning: the register lists apartments the file does not have: "
-                + _numbers(warning.numbers)
+                "the register lists apartments the file does not have: " + _numbers(warning.numbers)
             )
         elif warning.code == RegisterWarningCode.NOT_IN_REGISTER:
             lines.append(
-                "warning: the file has apartments the register does not list: "
-                + _numbers(warning.numbers)
+                "the file has apartments the register does not list: " + _numbers(warning.numbers)
             )
         else:
             areas += 1
             if areas <= MAX_AREA_LINES:
                 lines.append(
-                    f"warning: apartment {warning.numbers[0]}: area {warning.area_m2} m2, "
+                    f"apartment {warning.numbers[0]}: area {warning.area_m2} m2, "
                     f"the register says {warning.register_area_m2} m2"
                 )
     if areas > MAX_AREA_LINES:
-        lines.append(f"warning: and {areas - MAX_AREA_LINES} more areas differ")
+        lines.append(f"and {areas - MAX_AREA_LINES} more areas differ")
     return lines
