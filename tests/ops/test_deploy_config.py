@@ -24,6 +24,11 @@ SHA_PROD = "c" * 40
 SHA_OLD = "d" * 40
 SHA_OLDER = "e" * 40
 IMAGE = "ghcr.io/example/aap"
+# The secrets an environment's .env must hold (epic E17 H7), test-only values.
+SECRETS_ENV = (
+    "POSTGRES_PASSWORD=pg-secret\nJWT_SECRET_KEY=jwt-secret\nAUTH_HASH_SECRET=hash-secret\n"
+    "SMTP_PASSWORD='smtp pass with spaces'\n"
+)
 
 
 def _compose(name: str) -> dict:
@@ -224,6 +229,8 @@ def host(tmp_path: Path) -> dict:
         'if [[ "$1" == compose && "$*" == *" up "* ]]; then\n'
         f'  echo "settings $INSTANCE_ID $DEMO_MODE_ENABLED $SEED_DEMO_DATA $FILES_IN_DEMO'
         f' $ENABLED_PLUGINS" >> {calls}\n'
+        f'  [[ "$*" != *--remove-orphans* ]]'
+        f' || echo "revision $AAP_SECRETS_REVISION" >> {calls}\n'
         '  [[ -z "${FAIL_UP:-}" || "$*" != *--remove-orphans* ]] || exit 1\n'
         '  [[ -z "${FAIL_DB_UP:-}" || "$*" != *" db" ]] || exit 1\n'
         "fi\n",
@@ -358,7 +365,7 @@ def _deploy(host: dict, sha: str, **env: str) -> subprocess.CompletedProcess:
 
 def test_a_healthy_deploy_records_the_release_and_then_cleans_up(host: dict) -> None:
     new_sha = "f" * 40
-    (host["root"] / "dev" / ".env").write_text("")
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
 
     result = _deploy(host, new_sha)
 
@@ -373,7 +380,7 @@ def test_a_healthy_deploy_records_the_release_and_then_cleans_up(host: dict) -> 
 
 @pytest.mark.parametrize("env_name", ["dev", "prod"])
 def test_a_deploy_starts_the_environment_with_its_settings(host: dict, env_name: str) -> None:
-    (host["root"] / env_name / ".env").write_text("")
+    (host["root"] / env_name / ".env").write_text(SECRETS_ENV)
 
     result = subprocess.run(
         ["bash", str(DEPLOY / "deploy.sh"), env_name, "f" * 40],
@@ -421,7 +428,7 @@ def _network_lines(host: dict) -> dict[str, list[str]]:
 def test_a_deploy_creates_its_edge_network_and_attaches_the_running_edge_proxy(host: dict) -> None:
     """The first deploy after epic E17 H1 runs before bootstrap.sh: the site must stay reachable."""
     host["networks"].write_text("")
-    (host["root"] / "dev" / ".env").write_text("")
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
 
     result = _deploy(host, "f" * 40)
 
@@ -435,7 +442,7 @@ def test_a_deploy_creates_its_edge_network_and_attaches_the_running_edge_proxy(h
 
 def test_a_deploy_leaves_an_attached_edge_proxy_and_an_existing_network_alone(host: dict) -> None:
     host["networks"].write_text("aap-edge-dev aap-edge-caddy-1\n")
-    (host["root"] / "dev" / ".env").write_text("")
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
 
     result = _deploy(host, "f" * 40)
 
@@ -448,7 +455,7 @@ def test_a_deploy_leaves_an_attached_edge_proxy_and_an_existing_network_alone(ho
 def test_a_deploy_without_an_edge_proxy_only_creates_the_network(host: dict) -> None:
     """An installation whose edge proxy is not running yet (install.sh starts it later)."""
     host["networks"].write_text("")
-    (host["root"] / "dev" / ".env").write_text("")
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
 
     result = _deploy(host, "f" * 40, NO_EDGE_PROXY="1")
 
@@ -465,7 +472,7 @@ MIGRATE = (
 
 def test_a_deploy_migrates_with_the_new_image_before_it_starts_the_release(host: dict) -> None:
     """Epic E17 H6: the database first, then the migration in a one-off container, then up."""
-    (host["root"] / "dev" / ".env").write_text("")
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
 
     result = _deploy(host, "f" * 40)
 
@@ -493,7 +500,7 @@ def test_a_deploy_migrates_with_the_new_image_before_it_starts_the_release(host:
 def test_a_failed_migration_stops_the_deploy_and_leaves_the_running_release(
     host: dict, code: str, says: str
 ) -> None:
-    (host["root"] / "dev" / ".env").write_text("")
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
 
     result = _deploy(host, "f" * 40, RUN_EXIT=code)
 
@@ -510,7 +517,7 @@ def test_a_failed_migration_stops_the_deploy_and_leaves_the_running_release(
 def test_a_migration_past_its_time_limit_is_ended_in_its_container_and_on_the_server(
     host: dict,
 ) -> None:
-    (host["root"] / "dev" / ".env").write_text("")
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
 
     result = _deploy(host, "f" * 40, RUN_EXIT="124")
 
@@ -521,7 +528,7 @@ def test_a_migration_past_its_time_limit_is_ended_in_its_container_and_on_the_se
 
 
 def test_a_database_that_does_not_start_stops_the_deploy(host: dict) -> None:
-    (host["root"] / "dev" / ".env").write_text("")
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
 
     result = _deploy(host, "f" * 40, FAIL_DB_UP="1")
 
@@ -531,6 +538,7 @@ def test_a_database_that_does_not_start_stops_the_deploy(host: dict) -> None:
 
 
 def test_a_failed_deploy_never_cleans_up(host: dict) -> None:
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
     result = _deploy(host, "f" * 40, FAIL_UP="1")
 
     assert result.returncode == 1
@@ -765,3 +773,105 @@ def test_third_party_images_are_pinned_by_digest_in_one_place() -> None:
     assert read_pin in (DEPLOY.parent / "install" / "install.sh").read_text()
     edge_file = (DEPLOY / "edge" / "docker-compose.yml").read_text()
     assert re.findall(r"^ *image: *(.+)$", edge_file, re.M) == [CADDY_IMAGE]
+
+
+SECRET_NAMES = {
+    "POSTGRES_PASSWORD",
+    "JWT_SECRET_KEY",
+    "AUTH_HASH_SECRET",
+    "NOTIFICATIONS_HASH_SECRET",
+    "SMTP_PASSWORD",
+    "HEALTH_TOKEN",
+    "AI_GOOGLE_API_KEY",
+    "AI_GOOGLE_VERTEX_CREDENTIALS_B64",
+}
+
+
+def test_secrets_reach_the_containers_as_files_never_as_variables() -> None:
+    """Epic E17 H7: `docker inspect` shows no secret; DATABASE_URL holds no password."""
+    compose = _compose("docker-compose.deploy.yml")
+    backend = compose["services"]["backend"]
+    db = compose["services"]["db"]
+    secret_like = re.compile(r"PASSWORD|SECRET|TOKEN|API_KEY|CREDENTIALS")
+    assert not [name for name in backend["environment"] if secret_like.search(name)]
+    assert "@db:5432" in backend["environment"]["DATABASE_URL"]
+    assert ":" not in backend["environment"]["DATABASE_URL"].split("//")[1].split("@")[0]
+    assert db["environment"]["POSTGRES_PASSWORD_FILE"] == "/run/secrets/POSTGRES_PASSWORD"
+    assert "POSTGRES_PASSWORD" not in db["environment"]
+    # Compose does not notice a changed secret file: deploy.sh hashes them into labels.
+    assert backend["labels"]["aap.secrets-revision"] == "${AAP_SECRETS_REVISION:-none}"
+    assert "labels" not in db  # its password is read only when the database is created
+    assert set(compose["secrets"]) == SECRET_NAMES
+    for name, secret in compose["secrets"].items():
+        assert secret["file"] == "${AAP_ROOT:-/opt/aap}/${APP_ENV}/secrets/" + name
+    mounted = {(item if isinstance(item, str) else item["target"]) for item in backend["secrets"]}
+    assert mounted == (SECRET_NAMES - {"POSTGRES_PASSWORD"}) | {"DATABASE_PASSWORD"}
+
+
+def test_a_deploy_writes_the_secret_files_from_env(host: dict) -> None:
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+
+    result = _deploy(host, "f" * 40)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    directory = host["root"] / "dev" / "secrets"
+    assert {path.name for path in directory.iterdir()} == SECRET_NAMES
+    assert (directory / "POSTGRES_PASSWORD").read_text() == "pg-secret"  # no line break
+    assert (directory / "SMTP_PASSWORD").read_text() == "smtp pass with spaces"  # quotes off
+    assert (directory / "HEALTH_TOKEN").read_text() == ""  # optional: empty
+    assert stat.S_IMODE((directory / "JWT_SECRET_KEY").stat().st_mode) == 0o444
+    calls = host["calls"].read_text()
+    assert "pg-secret" not in calls and "jwt-secret" not in calls  # never on a command line
+
+
+@pytest.mark.parametrize("missing", ["POSTGRES_PASSWORD", "JWT_SECRET_KEY", "AUTH_HASH_SECRET"])
+def test_a_deploy_without_a_required_secret_starts_nothing(host: dict, missing: str) -> None:
+    env = "".join(line + "\n" for line in SECRETS_ENV.splitlines() if not line.startswith(missing))
+    (host["root"] / "dev" / ".env").write_text(env)
+
+    result = _deploy(host, "f" * 40)
+
+    assert result.returncode == 1
+    assert f"{missing} is missing" in result.stdout
+    calls = host["calls"].read_text() if host["calls"].exists() else ""
+    assert " up " not in calls
+
+
+def _revisions(host: dict) -> list[str]:
+    return [c for c in host["calls"].read_text().splitlines() if c.startswith("revision ")]
+
+
+def test_a_changed_secret_changes_the_revision_label_and_only_then(host: dict) -> None:
+    env = host["root"] / "dev" / ".env"
+    env.write_text(SECRETS_ENV)
+    assert _deploy(host, "f" * 40).returncode == 0
+    assert _deploy(host, "f" * 40).returncode == 0  # the same release again, nothing changed
+    env.write_text(SECRETS_ENV.replace("smtp pass with spaces", "a new smtp password"))
+    assert _deploy(host, "f" * 40).returncode == 0
+
+    first, again, changed = (line.split() for line in _revisions(host))
+    assert first == again
+    assert changed[1] != first[1]  # the backend is recreated
+
+
+def test_quotes_around_a_value_are_dropped_and_a_stale_temporary_file_does_not_block(
+    host: dict,
+) -> None:
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV + 'HEALTH_TOKEN="in double quotes"\n')
+    directory = host["root"] / "dev" / "secrets"
+    directory.mkdir()
+    (directory / "SMTP_PASSWORD.new").write_text("left by an interrupted deploy")
+    (directory / "SMTP_PASSWORD.new").chmod(0o444)
+
+    result = _deploy(host, "f" * 40)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (directory / "HEALTH_TOKEN").read_text() == "in double quotes"
+    assert (directory / "SMTP_PASSWORD").read_text() == "smtp pass with spaces"
+    assert not (directory / "SMTP_PASSWORD.new").exists()
+
+
+def test_the_load_test_target_writes_the_same_secrets() -> None:
+    target = (DEPLOY.parent / "tests" / "load" / "target.sh").read_text()
+    listed = re.search(r"for name in ([A-Z0-9_ \\\n]+); do", target).group(1)
+    assert set(listed.replace("\\", " ").split()) == SECRET_NAMES

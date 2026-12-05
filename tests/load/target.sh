@@ -57,6 +57,14 @@ JWT_SECRET_KEY=$(openssl rand -hex 32)
 AUTH_HASH_SECRET=$(openssl rand -hex 32)
 NOTIFICATIONS_HASH_SECRET=$(openssl rand -hex 32)
 EOF
+    # The secrets as files, as deploy.sh writes them (epic E17 H7).
+    install -d -m 755 "$DIR/secrets"
+    local name
+    for name in POSTGRES_PASSWORD JWT_SECRET_KEY AUTH_HASH_SECRET NOTIFICATIONS_HASH_SECRET \
+        SMTP_PASSWORD HEALTH_TOKEN AI_GOOGLE_API_KEY AI_GOOGLE_VERTEX_CREDENTIALS_B64; do
+        sed -n "s/^$name=//p" "$DIR/.env" | tr -d '\n' > "$DIR/secrets/$name"
+        chmod 444 "$DIR/secrets/$name"
+    done
     docker network inspect "aap-edge-$ENV_NAME" > /dev/null 2>&1 || docker network create "aap-edge-$ENV_NAME" > /dev/null
     compose up -d --wait --wait-timeout 180
     # The database URL goes through a file, so the password never shows in `ps`.

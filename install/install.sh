@@ -668,10 +668,13 @@ ask_smtp() {
         IFS= read -r -s -p "   $hint: " SMTP_PASSWORD_NEW < /dev/tty
         echo
     fi
-    # Kept in single quotes in .env, which Docker Compose reads literally, except that \' escapes
-    # the closing quote: no ', no \ and no line break.
+    # Kept in single quotes in .env and handed to the app as a file (deploy.sh, epic E17 H7):
+    # no ', no \, no line break, and no space at either end (the app trims a secret file).
     if [[ "$SMTP_PASSWORD_NEW" == *"'"* || "$SMTP_PASSWORD_NEW" == *"\\"* || "$SMTP_PASSWORD_NEW" == *$'\n'* ]]; then
         die "smtp: the password must not contain ' or \\ or a line break; make an app password without them"
+    fi
+    if [[ "$SMTP_PASSWORD_NEW" =~ ^[[:space:]] || "$SMTP_PASSWORD_NEW" =~ [[:space:]]$ ]]; then
+        die "smtp: the password must not start or end with a space; make an app password without them"
     fi
     if [[ -z "$SMTP_PASSWORD_NEW" ]] && ! grep -q '^SMTP_PASSWORD=.' "$SECRETS_FILE" 2> /dev/null; then
         die "smtp: a password is needed (or --smtp-password-file)"
