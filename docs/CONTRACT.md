@@ -75,17 +75,51 @@ Any other error ends a step with exit code 1 and its traceback.
 
 ## 5. Operator commands
 
-Run inside the backend (`docker exec aap-<env>-backend-1 python -m ...`); exit code 0 is success,
-2 a usage error:
+Run inside the backend (`docker exec aap-<env>-backend-1 python -m ...`; `docker exec -i` when a
+command reads standard input). Their options and texts: docs/API.md sections 1 and 7.
 
-| Command | Contract |
+| Command | Result with `--json` |
 | :--- | :--- |
-| `src.modules.property create-building --name --address [--country --registry-code --reading-deadline-day]` | creates the building of a new installation; 1 when one exists |
-| `src.modules.property find-building --address [--country]` | prints JSON; 0 found, 3 the register is unavailable, 4 no provider for the country |
-| `src.modules.auth create-chairman --email <address> [--force] [--print-link]` | invites the first chairman; `--force` while one is active |
-| `src.app.filling building-template ...`, `src.app.filling import-building --file <csv> [--dry-run]` | the building template of docs/API.md section 1 |
+| `src.modules.property create-building --name --address [--country --registry-code --reading-deadline-day]` | `{"building_id"}` |
+| `src.modules.property find-building --address [--country]` | `{"candidates": [{"code", "address"}]}` (at most 10, maybe none) |
+| `src.modules.auth create-chairman --email <address or -> [--force] [--print-link]` | `{"invitation_id", "mail": "sent" \| "failed" \| "not_possible"}`, plus `"link"` with `--print-link` |
+| `src.modules.auth test-mail` | `{"chairmen", "sent"}`: one test e-mail to each active chairman |
+| `src.app.filling building-template --out <file> ...` | `{"file", "apartments", "apartment_meters", "building_meters", "left_out": [{"number", "reason"}]}` |
+| `src.app.filling import-building --file <csv or -> [--dry-run]` | `{"dry_run", "apartments", "parking_spaces", "garages", "apartment_meters", "building_meters", "areas_rounded"}` |
 
-A uniform `--json` output for every command is task H9 of epic E17.
+**Exit codes**, the same for every command:
+
+| Code | Meaning | `error.code` |
+| :--- | :--- | :--- |
+| 0 | done (`create-chairman` also when its e-mail failed: the invitation exists) | |
+| 1 | refused by the state of the installation (a building exists, an active chairman without `--force`, no chairman to mail, ...) | `REFUSED` |
+| 2 | invalid input: an option's value or a file | `INVALID_INPUT` |
+| 3 | an outside service does not answer usably (the register; the mail server for `test-mail`) | `UNAVAILABLE` |
+| 4 | not set up for it: no register provider of the country, no e-mail plugin, demo mode without mail, or settings that are invalid or incomplete (the reason on standard error) | `NOT_CONFIGURED` |
+| 5 | failed unexpectedly; the traceback is on standard error | `FAILED` |
+| 12 | no database connection within 10 s | `DATABASE_UNREACHABLE` |
+
+A command line the argument parser cannot read is also 2, with its usage text on standard error
+and no JSON.
+
+**`--json`.** Standard output then holds exactly one line, the JSON object below, and nothing
+else; logs always go to standard error. Without `--json` the output is text for a person and may
+change; `find-building` prints its own JSON line (`{"status": ...}`, docs/API.md section 1), kept
+for older installers.
+
+```json
+{"schema": "operator-command/1", "command": "create-chairman", "ok": true, "exit_code": 0,
+ "result": {"invitation_id": "<uuid>", "mail": "sent"}, "warnings": [], "error": null}
+```
+
+`error` is `{"code": "<from the table>", "message": "<for a person>", "details": [...]}`, with
+`details` only where a command lists several problems (`import-building`); `result` is `null` on
+an error. Neither holds personal data: no e-mail address, no name; the link of `create-chairman`
+only with `--print-link`. `building-template --out -` writes the template itself to standard
+output, so it does not take `--json` (2).
+
+**An address never on a command line.** `create-chairman --email -` reads the address from the
+first line of standard input, so that it shows in no process list and no shell history.
 
 ## 6. Backups
 

@@ -624,7 +624,7 @@ migrations and `Z` for fixes only.
    `create-building`, the building template when the register found the building
    (`building-template --out - --from-register <code>`, docs/API.md section 1 "Filling the
    building of a new installation"; never over an existing file) and `create-chairman
-   --print-link` in the running backend. Importing the filled template is the administrator's
+   --email - --print-link` in the running backend (the address on its standard input). Importing the filled template is the administrator's
    next step, never the installer's (install/README.md).
 
 ### Layout (`/opt/aap`)

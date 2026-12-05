@@ -276,7 +276,8 @@ chairman.
   field: `error: <option> <what is wrong>` and 2; not a real installation: `error: the
   installation is not marked as a real one ...` and 1; a building exists: `error: the
   installation already has a building` and 1. A missing required option is reported by the
-  argument parser on standard error, also with 2. The command
+  argument parser on standard error, also with 2. `--json`, and the exit codes of every operator
+  command: docs/CONTRACT.md section 5 (result `{"building_id"}`). The command
   publishes no events; the period opener opens the current month's reading period for the new
   building within 10 minutes (section 2, "Monthly periods").
 
@@ -293,7 +294,9 @@ nothing; it does not count against `REGISTRY_CALLS_PER_DAY`, which limits the ch
     and 0, at most 10 candidates, possibly none;
   - `{"status": "unavailable"}` and 3 when the register does not answer usably;
   - `{"status": "no_provider"}` and 4 when no provider of that country is enabled;
-  - an invalid option: `error: <option> <what is wrong>` and 2.
+  - an invalid option: `error: <option> <what is wrong>` and 2;
+  - with `--json`, the common format of docs/CONTRACT.md section 5 instead (result
+    `{"candidates": [...]}`), with the same exit codes.
 
 ### Filling the building of a new installation (epic E13, task R3)
 Two operator commands, not endpoints (design: docs/epics/E13_ROLLOUT.md section 6a):
@@ -353,7 +356,8 @@ once; adding apartments later is running administration (E13 R8).
   existing file: `error: ...` and 1; an invalid option, `--from-register` and `--apartments`
   together or neither, a building without a passport block and no code, a code the register does
   not know or of the wrong form: `error: <option> <what is wrong>` and 2; the register does not
-  answer usably: 3; no register provider of the building's country is enabled: 4.
+  answer usably: 3; no register provider of the building's country is enabled: 4. With `--json`
+  (not with `--out -`): docs/CONTRACT.md section 5.
 
 #### `import-building`
 `import-building --file <file.csv | -> [--dry-run]` (`-` reads the file from standard input)
@@ -2695,7 +2699,9 @@ phone or e-mail. `limit` 1..100, `offset` 0..100000. Anyone else: `403 FORBIDDEN
 
 ### First chairman of a new installation
 An operator command, not an endpoint: `uv run python -m src.modules.auth create-chairman --email
-chair@example.com`.
+chair@example.com`, or `--email -` to read the address from the first line of standard input
+(an installer passes it that way, so the address shows in no process list or shell history).
+`--json` and the exit codes: docs/CONTRACT.md section 5; the address is never printed back.
 - It creates a `STAFF` invitation with `CHAIRMAN` on behalf of the system, sends it, and prints
   the invitation id.
 - **When it refuses:** the building already has an active chairman, unless `--force` is given
@@ -2708,6 +2714,17 @@ chair@example.com`.
   e-mail; when the server refuses it or cannot be reached, it warns `the invitation e-mail could not
   be sent` (the invitation stays valid; `--print-link` shows the link). The exit code is 0 either
   way, because the invitation exists.
+
+### A test e-mail to the chairman (epic E17 H9)
+An operator command, not an endpoint: `uv run python -m src.modules.auth test-mail`. It sends one
+short e-mail (texts `test_mail.*` of `src/modules/auth/messages.csv`, in each recipient's
+language) to every active chairman of the building, and to nobody else: there is no option for
+another address, so the command cannot be used to send mail to anyone. It checks the e-mail
+settings of an installation end to end.
+- **Output and exit codes** (docs/CONTRACT.md section 5): `test e-mail sent to <n> chairman(s)`
+  and 0; no active chairman with an e-mail address: 1; one of the e-mails was refused, or the mail
+  server cannot be reached: 3 (the reason is in the log, never the address); no e-mail plugin, or
+  demo mode without `AUTH_MAIL_IN_DEMO`: 4. Result with `--json`: `{"chairmen", "sent"}`.
 
 ### Error codes of this section
 | Status | `error_code` |

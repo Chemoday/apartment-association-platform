@@ -1,8 +1,8 @@
 # E17. Operations readiness
 
 - **Phase:** 2. **Status:** designed (2026-12-04); PR 1 (H1, H2) done (#254); PR 2 (H3, H4)
-  done (#256); PR 3 (H5, H6) done (#258); PR 4 (R6, backups) done (#259); PR 5 (H7, H8) in
-  progress; PR 6 (H9) next. **Epic issue:**
+  done (#256); PR 3 (H5, H6) done (#258); PR 4 (R6, backups) done (#259); PR 5 (H7, H8) done
+  (#261); PR 6 (H9) in progress. **Epic issue:**
   [#253](https://github.com/Chemoday/apartment-association-platform/issues/253); tasks H1-H9 are
   issues #244-#252. Comes from a review of how installations are run, by the association's own
   admin and by an operator who runs many of them.
@@ -286,9 +286,15 @@ Docker API (`docker inspect`, a monitoring agent with the socket) sees them all.
 
 ### H9. Operator commands (PR 6)
 
-One `--json` format and documented exit codes for every operator command;
-`create-chairman --email -` reads the address from standard input; `test-mail` sends one test
-message to the chairman.
+- One `--json` format (`schema: "operator-command/1"`, exactly one line on standard output) and
+  one table of exit codes for every operator command (0 done, 1 refused, 2 invalid input, 3 an
+  outside service, 4 not set up, 5 failed unexpectedly, 12 no database): docs/CONTRACT.md
+  section 5. Logs of the commands go to standard error. The text output stays as it is, so
+  `install.sh` keeps reading it.
+- `create-chairman --email -` reads the address from standard input; `install.sh` passes it that
+  way, so the address is never on a command line of the host.
+- `test-mail` sends one test e-mail to every active chairman, and has no option for any other
+  address (docs/API.md section 7).
 
 ## 5. Later (no reader now)
 

@@ -69,6 +69,8 @@ case "$1" in
             exit 0
         fi
         if [[ " $* " == *" create-chairman "* ]]; then
+            # --email - reads the address from standard input (epic E17 H9).
+            [[ " $* " == *" --email - "* ]] && head -n 1 > "$STUB_CALLS.stdin"
             echo "invitation 00000000-0000-0000-0000-000000000000 created"
             echo "invitation e-mail sent"
             # Printed even when the command fails: the installer must filter it out.
@@ -134,6 +136,11 @@ def test_a_real_installation_leaves_no_address_name_e_mail_or_link_in_the_log(
     # The register's address was chosen, and the building was created with it.
     calls = (tmp_path / "docker.calls").read_text()
     assert f"--address {REGISTER_ADDRESS} --country EE" in calls
+    # The chairman's address went in on standard input, never onto a command line (E17 H9).
+    assert EMAIL not in calls
+    assert (tmp_path / "docker.calls.stdin").read_text() == EMAIL + "\n"
+    [chairman_call] = [call for call in calls.splitlines() if " create-chairman " in call]
+    assert chairman_call.startswith("exec -i ")  # without -i the container gets no input
     # The link is shown once on the screen and saved nowhere (install/README.md).
     assert result.stdout.count(LINK) == 1
     for path in _files_under(root):

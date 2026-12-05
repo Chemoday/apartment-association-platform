@@ -91,11 +91,16 @@ the invitation by e-mail.
   building is filled once; changing it later is a planned feature.
 - **If the chairman is gone** (died, left, or lost their mailbox) and nobody can manage the people
   in the app: invite a new chairman, the person the general meeting chose, from the server:
-  `docker exec aap-site-backend-1 python -m src.modules.auth create-chairman --email <their
-  e-mail> --force --print-link`. The new chairman signs in and lowers or closes the old chairman's
+  `docker exec -i aap-site-backend-1 python -m src.modules.auth create-chairman --email -
+  --force --print-link`, then type their e-mail address and press Enter (read from the input, it
+  stays out of the shell history). The new chairman signs in and lowers or closes the old chairman's
   account in the app; if the old chairman also had owner access to an object, that access is ended
   first with a second board member's confirmation (or after 14 days in a board of one). Without
   `--force` the command refuses while the building has an active chairman.
+- **Checking the e-mail settings:** `docker exec aap-site-backend-1 python -m src.modules.auth
+  test-mail` sends one test e-mail to the chairman (to nobody else). Exit code 0: it went out;
+  1: no active chairman with an e-mail address; 3: the mail server refused it or does not
+  answer; 4: e-mail is not set up (all codes: docs/CONTRACT.md section 5).
 - **Backups** (docs/DEPLOYMENT.md "Backups"): the installer sets up the backup script and its
   timers, but they run only once you tell them where to store the copies. Create an S3-compatible
   bucket at a provider other than your server's (for example Backblaze B2, Cloudflare R2 or

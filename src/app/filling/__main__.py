@@ -6,7 +6,8 @@
     uv run python -m src.app.filling import-building --file <file.csv> [--dry-run]
 
 Output and logs carry row numbers, counts, apartment numbers, areas and header names (printable
-only, shortened), never cell values of persons: the template holds no personal data.
+only, shortened), never cell values of persons: the template holds no personal data. Both take
+--json (not building-template with --out -), the common format of docs/CONTRACT.md section 5.
 """
 
 import argparse
@@ -38,10 +39,20 @@ from src.app.filling.template import (
     shown,
     write_template,
 )
+from src.core.cli import (
+    EXIT_INVALID,
+    EXIT_NOT_CONFIGURED,
+    EXIT_REFUSED,
+    EXIT_UNAVAILABLE,
+    Report,
+    configure_cli_logging,
+    database_of,
+    run,
+    settings_failed,
+)
 from src.core.config import Settings, get_settings
 from src.core.database import transaction
 from src.core.domain_events import SessionFactory
-from src.core.telemetry import configure_logging
 from src.modules.property.schemas import ObjectKind
 from src.plugins.registry import (
     RegistryBuildingNotFound,
@@ -56,12 +67,6 @@ def _read_capped(path: Path) -> bytes:
     """At most one byte more than a template may have, so a huge file is never loaded."""
     with path.open("rb") as file:
         return file.read(MAX_FILE_BYTES + 1)
-
-
-def configure_cli_logging(settings: Settings) -> None:
-    """Logs of the commands go to standard error, never standard output: with `--out -` the
-    standard output is the template itself, and a log line in it would break the file."""
-    configure_logging(level=settings.LOG_LEVEL, json_logs=settings.LOG_JSON, stream=sys.stderr)
 
 
 def _write_new(path: Path, text: str) -> None:
@@ -85,7 +90,7 @@ async def _register_draft(
     )
     provider, block = source.provider, source.block
     if provider is None:
-        raise _Exit(4, f"no register provider of {country_code} is enabled")
+        raise _Exit(EXIT_NOT_CONFIGURED, f"no register provider of {country_code} is enabled")
     if code is not None:
         code = code.strip()
         stored_code = getattr(getattr(block, "source", None), "building_code", None)
@@ -96,18 +101,22 @@ async def _register_draft(
     if block is None:
         if code is None:
             raise _Exit(
-                2,
+                EXIT_INVALID,
                 "--from-register needs the register's building code: the building has no "
                 "passport block yet (find it with find-building)",
             )
         if not provider.valid_code(code):
-            raise _Exit(2, "--from-register the building code has the wrong form")
+            raise _Exit(EXIT_INVALID, "--from-register the building code has the wrong form")
         try:
             block = await source.registry.fetch_for_operator(building_id, provider, code)
         except RegistryBuildingNotFound:
-            raise _Exit(2, "--from-register the register does not know this building") from None
+            raise _Exit(
+                EXIT_INVALID, "--from-register the register does not know this building"
+            ) from None
         except RegistryUnavailable:
-            raise _Exit(3, "the register does not answer usably; try again later") from None
+            raise _Exit(
+                EXIT_UNAVAILABLE, "the register does not answer usably; try again later"
+            ) from None
     return apartment_draft(provider, block)
 
 
@@ -123,24 +132,25 @@ async def building_template(
     building_meters: bool,
     out: TextIO,
     template_out: TextIO | None = None,
+    json_output: bool = False,
 ) -> int:
     """Returns the exit code (docs/API.md section 1, `building-template`). `out_path` None
     writes the template to `template_out` (`--out -`); the messages always go to `out`."""
+    report = Report("building-template", json_output=json_output, out=out)
     try:
         meter_spec = parse_meters(meters)
     except DraftError as error:
-        print(f"error: --meters {error}", file=out)
-        return 2
+        return report.fail(EXIT_INVALID, f"--meters {error}")
     try:
         async with session_factory() as session, transaction(session):
             target = await filling_target(session)
             if out_path is not None and await asyncio.to_thread(out_path.exists):
-                raise _Exit(1, f"{out_path} exists already; give another --out")
+                raise _Exit(EXIT_REFUSED, f"{out_path} exists already; give another --out")
             if apartments is not None:
                 try:
                     draft, left_out = from_count(apartments), []
                 except DraftError as error:
-                    raise _Exit(2, f"--apartments {error}") from None
+                    raise _Exit(EXIT_INVALID, f"--apartments {error}") from None
             else:
                 code = None if from_register_code is NO_REGISTER_BLOCK else from_register_code
                 draft, left_out = await _register_draft(
@@ -148,13 +158,13 @@ async def building_template(
                 )
                 if not draft:
                     raise _Exit(
-                        1,
+                        EXIT_REFUSED,
                         "the register lists no apartments for this building: use --apartments <N>",
                     )
             try:
                 entrance_of = parse_entrances(entrances, len(draft)) if entrances else None
             except DraftError as error:
-                raise _Exit(2, f"--entrances {error}") from None
+                raise _Exit(EXIT_INVALID, f"--entrances {error}") from None
             rows = template_rows(draft, entrance_of, meter_spec, building_meters)
             try:
                 if out_path is None:
@@ -162,30 +172,39 @@ async def building_template(
                 else:
                     await asyncio.to_thread(_write_new, out_path, write_template(rows))
             except FileExistsError:
-                raise _Exit(1, f"{out_path} exists already; give another --out") from None
+                raise _Exit(
+                    EXIT_REFUSED, f"{out_path} exists already; give another --out"
+                ) from None
             except OSError as error:
                 raise _Exit(
-                    2,
+                    EXIT_INVALID,
                     f"--out cannot be written ({error.strerror or 'error'}); inside the backend "
                     "container use --out - and redirect it on the host",
                 ) from None
     except FillingRefused as refused:
-        print(f"error: {refused.message}", file=out)
-        return 1
+        return report.fail(EXIT_REFUSED, refused.message)
     except _Exit as stop:
-        print(f"error: {stop.message}", file=out)
-        return stop.code
+        return report.fail(stop.code, stop.message)
     apartment_rows = sum(1 for row in rows if row.cells.get("apartment"))
-    print(
+    report.say(
         f"template {out_path or '-'} written: {len(draft)} apartments, {len(rows)} meters "
-        f"({apartment_rows} apartment, {len(rows) - apartment_rows} building)",
-        file=out,
+        f"({apartment_rows} apartment, {len(rows) - apartment_rows} building)"
     )
+    left = []
     for part in left_out:
         # Register text, never personal data, but shown on a terminal: printable only.
         number = "".join(c if c.isprintable() else "?" for c in part.number or "")
-        print(f"left out: part {number or 'without a number'} ({part.reason})", file=out)
-    return 0
+        left.append({"number": number or None, "reason": str(part.reason)})
+        report.say(f"left out: part {number or 'without a number'} ({part.reason})")
+    return report.done(
+        {
+            "file": str(out_path) if out_path is not None else "-",
+            "apartments": len(draft),
+            "apartment_meters": apartment_rows,
+            "building_meters": len(rows) - apartment_rows,
+            "left_out": left,
+        }
+    )
 
 
 async def import_building(
@@ -196,34 +215,37 @@ async def import_building(
     out: TextIO,
     stdin: BinaryIO | None = None,
     settings: Settings | None = None,
+    json_output: bool = False,
 ) -> int:
     """Returns the exit code (docs/API.md section 1, `import-building`). `file_path` None
     reads the template from `stdin` (`--file -`)."""
+    report = Report("import-building", json_output=json_output, out=out)
     try:
         if file_path is None:
             data = await asyncio.to_thread((stdin or sys.stdin.buffer).read, MAX_FILE_BYTES + 1)
         else:
             data = await asyncio.to_thread(_read_capped, file_path)
     except OSError:
-        print("error: --file cannot be read", file=out)
-        return 2
+        return report.fail(EXIT_INVALID, "--file cannot be read")
     try:
         read = read_template_report(data)
     except TemplateError as error:
-        print(f"error: {error}", file=out)
-        return 2
+        return report.fail(EXIT_INVALID, str(error))
     layout, problems = check_layout(read.rows)
     if problems:
-        for problem in problems:
-            print(
-                f"error: {problem.message}" if problem.ref == 0 else str(problem),
-                file=out,
-            )
-        print(f"error: {len(problems)} problems, nothing written", file=out)
-        return 2
+        return report.fail(
+            EXIT_INVALID,
+            f"{len(problems)} problems, nothing written",
+            [problem.message if problem.ref == 0 else str(problem) for problem in problems],
+            # On a terminal a problem of the whole file reads as an error of its own.
+            text_details=[
+                f"error: {problem.message}" if problem.ref == 0 else str(problem)
+                for problem in problems
+            ],
+        )
     warnings = (
         [
-            "warning: column(s) ignored: "
+            "column(s) ignored: "
             + ", ".join(shown(name) for name in read.ignored_columns[:MAX_SHOWN])
             + (
                 f" and {len(read.ignored_columns) - MAX_SHOWN} more"
@@ -241,10 +263,9 @@ async def import_building(
             if not dry_run:
                 await lay_out(session, target, layout)
     except FillingRefused as refused:
-        print(f"error: {refused.message}", file=out)
-        return 1
+        return report.fail(EXIT_REFUSED, refused.message)
     for warning in warnings:
-        print(warning, file=out)
+        report.warn(warning)
     counts = (
         f"{layout.objects_of(ObjectKind.APARTMENT)} apartments, "
         f"{layout.objects_of(ObjectKind.PARKING)} parking spaces, "
@@ -252,8 +273,18 @@ async def import_building(
         f"{layout.apartment_meters} apartment meters, "
         f"{layout.building_meters} building meters, {layout.rounded_areas} areas rounded"
     )
-    print(f"{'checked' if dry_run else 'imported'}: {counts}", file=out)
-    return 0
+    report.say(f"{'checked' if dry_run else 'imported'}: {counts}")
+    return report.done(
+        {
+            "dry_run": dry_run,
+            "apartments": layout.objects_of(ObjectKind.APARTMENT),
+            "parking_spaces": layout.objects_of(ObjectKind.PARKING),
+            "garages": layout.objects_of(ObjectKind.GARAGE),
+            "apartment_meters": layout.apartment_meters,
+            "building_meters": layout.building_meters,
+            "areas_rounded": layout.rounded_areas,
+        }
+    )
 
 
 async def _register_check(session, settings: Settings, target, layout) -> list[str]:
@@ -279,22 +310,29 @@ def main(
     template.add_argument("--entrances")
     template.add_argument("--meters", default=DEFAULT_METERS)
     template.add_argument("--no-building-meters", action="store_true")
+    template.add_argument("--json", action="store_true")
     importer = commands.add_parser("import-building", help="lay the building out from a file")
     importer.add_argument("--file", required=True, help="the filled template, or - for stdin")
     importer.add_argument("--dry-run", action="store_true")
+    importer.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    settings = get_settings()
-    configure_cli_logging(settings)
-
-    if session_factory is None:
-        from src.core.database import async_session_factory
-
-        factory: SessionFactory = async_session_factory
-    else:
-        factory = session_factory()
+    if args.command == "building-template" and args.json and args.out == "-":
+        # The standard output is the template itself then: no room for the JSON line.
+        parser.error("building-template: --json needs --out <file>, not --out -")
+    try:
+        settings = get_settings()
+        configure_cli_logging(settings)
+    except Exception:
+        # With --out - the standard output is the template: the error goes where the messages go.
+        template_on_stdout = args.command == "building-template" and args.out == "-"
+        return settings_failed(
+            args.command, json_output=args.json, out=sys.stderr if template_on_stdout else None
+        )
+    factory, database = database_of(session_factory)
     if args.command == "building-template":
-        return asyncio.run(
-            building_template(
+        return run(
+            "building-template",
+            lambda: building_template(
                 factory,
                 settings,
                 out_path=None if args.out == "-" else Path(args.out),
@@ -306,16 +344,24 @@ def main(
                 # With --out - the template is the standard output, so the messages move aside.
                 out=sys.stderr if args.out == "-" else sys.stdout,
                 template_out=sys.stdout,
-            )
+                json_output=args.json,
+            ),
+            json_output=args.json,
+            database=database,
+            out=sys.stderr if args.out == "-" else sys.stdout,
         )
-    return asyncio.run(
-        import_building(
+    return run(
+        "import-building",
+        lambda: import_building(
             factory,
             file_path=None if args.file == "-" else Path(args.file),
             dry_run=args.dry_run,
             out=sys.stdout,
             settings=settings,
-        )
+            json_output=args.json,
+        ),
+        json_output=args.json,
+        database=database,
     )
 
 

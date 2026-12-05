@@ -217,7 +217,7 @@ def test_the_command_line_hands_every_option_to_the_command(
     defaults, given = calls
     assert {k: v for k, v in defaults.items() if k != "out"} == {
         "name": "KÜ Näide 5", "address": "Näide tn 5", "country": "EE",
-        "registry_code": None, "reading_deadline_day": "4",
+        "registry_code": None, "reading_deadline_day": "4", "json_output": False,
     }  # fmt: skip
     assert (given["country"], given["registry_code"], given["reading_deadline_day"]) == (
         "lv", "40008", "9",

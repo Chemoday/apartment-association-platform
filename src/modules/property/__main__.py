@@ -14,10 +14,11 @@ before anything is written; it refuses when the installation already has a build
 
 It asks the register provider of the country for matching buildings and prints one line of JSON
 (docs/API.md section 1, "Looking a building up in the register"), for the installer. No database.
+
+Both take --json, the common format of docs/CONTRACT.md section 5, with its exit codes.
 """
 
 import argparse
-import asyncio
 import json
 import sys
 from collections.abc import Callable
@@ -25,6 +26,18 @@ from typing import TextIO
 
 from pydantic import ValidationError
 
+from src.core.cli import (
+    EXIT_INVALID,
+    EXIT_NOT_CONFIGURED,
+    EXIT_OK,
+    EXIT_REFUSED,
+    EXIT_UNAVAILABLE,
+    Report,
+    configure_cli_logging,
+    database_of,
+    run,
+    settings_failed,
+)
 from src.core.config import Settings, get_settings
 from src.core.database import transaction
 from src.core.domain_events import SessionFactory
@@ -58,7 +71,7 @@ def _first_error(error: ValidationError) -> str:
     message = str(detail["msg"]).removeprefix("Value error, ")
     if not field and message.startswith("registry_code: "):
         field, message = "registry_code", message.removeprefix("registry_code: ")
-    return f"error: {_OPTION.get(field, field)} {message}"
+    return f"{_OPTION.get(field, field)} {message}"
 
 
 async def create_building(
@@ -70,8 +83,10 @@ async def create_building(
     registry_code: str | None,
     reading_deadline_day: int | str,
     out: TextIO,
+    json_output: bool = False,
 ) -> int:
     """Returns the exit code."""
+    report = Report("create-building", json_output=json_output, out=out)
     try:
         building = NewBuilding(
             name=name,
@@ -81,37 +96,48 @@ async def create_building(
             reading_deadline_day=reading_deadline_day,
         )
     except ValidationError as error:
-        print(_first_error(error), file=out)
-        return 2
+        return report.fail(EXIT_INVALID, _first_error(error))
     try:
         async with session_factory() as session, transaction(session):
             building_id = await BuildingService(session).create_first_building(building)
     except DomainError as refused:
-        print(f"error: {_REFUSALS[refused.error_code]}", file=out)
-        return 1
-    print(f"building {building_id} created", file=out)
-    return 0
+        return report.fail(EXIT_REFUSED, _REFUSALS[refused.error_code])
+    report.say(f"building {building_id} created")
+    return report.done({"building_id": str(building_id)})
 
 
-async def find_building(settings: Settings, *, address: str, country: str, out: TextIO) -> int:
-    """Returns the exit code: 0 found (maybe nothing), 2 invalid, 3 unavailable, 4 no provider."""
+async def find_building(
+    settings: Settings, *, address: str, country: str, out: TextIO, json_output: bool = False
+) -> int:
+    """Returns the exit code: 0 found (maybe nothing), 2 invalid, 3 unavailable, 4 no provider.
+    Without --json it prints its own JSON line, which older installers read."""
+    report = Report("find-building", json_output=json_output, out=out)
+
+    def answer(exit_code: int, status: str, message: str = "", found: list | None = None) -> int:
+        if not json_output:  # the line of older installers
+            line = {"status": status} if found is None else {"status": status, "candidates": found}
+            print(json.dumps(line, ensure_ascii=False), file=out)
+            return exit_code
+        return (
+            report.done({"candidates": found})
+            if found is not None
+            else report.fail(exit_code, message)
+        )
+
     try:
         lookup = RegistryLookup(address=address, country_code=country)
     except ValidationError as error:
-        print(_first_error(error), file=out)
-        return 2
+        return report.fail(EXIT_INVALID, _first_error(error))
     provider = build_plugin_registry(settings).building_registry(lookup.country_code)
     if provider is None:
-        print(json.dumps({"status": "no_provider"}), file=out)
-        return 4
+        message = f"no register provider of {lookup.country_code}"
+        return answer(EXIT_NOT_CONFIGURED, "no_provider", message)
     try:
         candidates = await provider.search(lookup.address)
     except RegistryUnavailable:
-        print(json.dumps({"status": "unavailable"}), file=out)
-        return 3
+        return answer(EXIT_UNAVAILABLE, "unavailable", "the register does not answer usably")
     found = [{"code": c.code, "address": c.address} for c in candidates[:10]]
-    print(json.dumps({"status": "found", "candidates": found}, ensure_ascii=False), file=out)
-    return 0
+    return answer(EXIT_OK, "found", found=found)
 
 
 def main(
@@ -127,26 +153,35 @@ def main(
     create.add_argument("--registry-code")
     # Read as text: NewBuilding checks it, so its error looks like those of the other fields.
     create.add_argument("--reading-deadline-day", default="4")
+    create.add_argument("--json", action="store_true")
     find = commands.add_parser("find-building", help="look a building up in the register")
     find.add_argument("--address", required=True)
     find.add_argument("--country", default="EE")
+    find.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    try:
+        settings = get_settings()
+        configure_cli_logging(settings)
+    except Exception:
+        return settings_failed(args.command, json_output=args.json)
 
     if args.command == "find-building":
-        return asyncio.run(
-            find_building(
-                get_settings(), address=args.address, country=args.country, out=sys.stdout
-            )
+        return run(
+            "find-building",
+            lambda: find_building(
+                settings,
+                address=args.address,
+                country=args.country,
+                out=sys.stdout,
+                json_output=args.json,
+            ),
+            json_output=args.json,
         )
 
-    if session_factory is None:
-        from src.core.database import async_session_factory
-
-        factory: SessionFactory = async_session_factory
-    else:
-        factory = session_factory()
-    return asyncio.run(
-        create_building(
+    factory, database = database_of(session_factory)
+    return run(
+        "create-building",
+        lambda: create_building(
             factory,
             name=args.name,
             address=args.address,
@@ -154,7 +189,10 @@ def main(
             registry_code=args.registry_code,
             reading_deadline_day=args.reading_deadline_day,
             out=sys.stdout,
-        )
+            json_output=args.json,
+        ),
+        json_output=args.json,
+        database=database,
     )
 
 
