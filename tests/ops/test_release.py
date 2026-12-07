@@ -84,6 +84,7 @@ def test_the_release_holds_deploy_install_and_its_version(
     )
     assert all(name.startswith("aap-v0.3.0") for name in names)
     assert "aap-v0.3.0/deploy/deploy.sh" in names
+    assert "aap-v0.3.0/deploy/edge/site.caddy" in names  # the edge site (docs/CONTRACT.md 1)
     assert all(m.uid == 0 and m.gid == 0 and not m.uname for m in members)
 
 

@@ -134,7 +134,8 @@ if ! validate_output=$(docker run --rm -v "$HERE/edge:/etc/caddy:ro" -e HTTPS_PO
     exit 1
 fi
 install -m 644 "$HERE/edge/docker-compose.yml" "$HERE/edge/networks.project.yml" "$AAP_ROOT/edge/"
-install -m 644 "$HERE/edge/Caddyfile" "$HERE/edge/environment.caddy" "$AAP_ROOT/edge/caddy/"
+install -m 644 "$HERE/edge/Caddyfile" "$HERE/edge/site.caddy" "$AAP_ROOT/edge/caddy/"
+rm -f "$AAP_ROOT/edge/caddy/environment.caddy"  # the snippet before site.caddy
 rm -f "$AAP_ROOT/edge/Caddyfile"  # pre-directory-mount layout
 cat > "$AAP_ROOT/edge/.env" <<EOF
 HTTPS_PORT=$HTTPS_PORT

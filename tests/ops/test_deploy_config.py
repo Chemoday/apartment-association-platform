@@ -5,6 +5,7 @@ The scripts run on the VPS as root or as the deploy user; here they run against 
 """
 
 import fcntl
+import json
 import os
 import re
 import shlex
@@ -125,25 +126,27 @@ INSTALL = DEPLOY.parent / "install"
 
 
 def test_edge_limits_request_bodies_and_raises_them_only_on_upload_routes() -> None:
-    snippet = (DEPLOY / "edge" / "environment.caddy").read_text()
+    site_rules = (DEPLOY / "edge" / "site.caddy").read_text()
     caddyfile = (DEPLOY / "edge" / "Caddyfile").read_text()
     site = (INSTALL / "Caddyfile").read_text()
 
-    assert re.findall(r"max_size (\S+)", snippet) == ["4MB", "20MB", "8MB", "2MB", "1MB"]
-    assert "path_regexp ^/api/v1/issues/[^/]+/photos$" in snippet
-    assert "path /api/v1/setup/*" in snippet
+    assert re.findall(r"max_size (\S+)", site_rules) == ["4MB", "20MB", "8MB", "2MB", "1MB"]
+    assert "path_regexp ^/api/v1/issues/[^/]+/photos$" in site_rules
+    assert "path /api/v1/setup/*" in site_rules
     # Every environment of both kinds of server goes through the same limits and timeouts.
     for edge in (caddyfile, site):
-        assert "import /etc/caddy/environment.caddy" in edge
         assert "max_size" not in edge
         assert (
             _timeouts(edge)
             == _timeouts(caddyfile)
             == ["read_header 10s", "read_body 3m", "idle 2m"]
         )
-    assert "import environment aap-prod-backend" in caddyfile
-    assert "import environment aap-dev-backend" in caddyfile
-    assert "import environment aap-site-backend" in site
+    imports = r"^\s*import (\S+site\.caddy) (\S+)$"
+    assert re.findall(imports, caddyfile, re.M) == [
+        ("/etc/caddy/site.caddy", "aap-prod-backend"),
+        ("/etc/caddy/site.caddy", "aap-dev-backend"),
+    ]
+    assert re.findall(imports, site, re.M) == [("/etc/caddy/site.caddy", "aap-site-backend")]
 
 
 def _timeouts(caddyfile: str) -> list[str]:
@@ -553,7 +556,6 @@ def _docker_works() -> bool:
     return subprocess.run(["docker", "info"], capture_output=True).returncode == 0
 
 
-@pytest.mark.skipif(not _docker_works(), reason="needs a running docker daemon")
 def _caddy_validate(etc_caddy: Path, *env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -567,6 +569,7 @@ def _caddy_validate(etc_caddy: Path, *env: str) -> subprocess.CompletedProcess[s
     )  # fmt: skip
 
 
+@pytest.mark.skipif(not _docker_works(), reason="needs a running docker daemon")
 def test_caddyfile_validates_with_the_pinned_caddy() -> None:
     result = _caddy_validate(
         DEPLOY / "edge",
@@ -582,13 +585,75 @@ def test_caddyfile_validates_with_the_pinned_caddy() -> None:
 @pytest.mark.skipif(not _docker_works(), reason="needs a running docker daemon")
 @pytest.mark.parametrize("tls_mode", ["acme", "internal"])
 def test_the_caddyfile_of_an_installation_validates(tmp_path: Path, tls_mode: str) -> None:
-    """As install.sh lays it out: install/Caddyfile next to the shared snippet."""
+    """As install.sh lays it out: install/Caddyfile next to deploy/edge/site.caddy."""
     shutil.copy(INSTALL / "Caddyfile", tmp_path / "Caddyfile")
-    shutil.copy(DEPLOY / "edge" / "environment.caddy", tmp_path / "environment.caddy")
+    shutil.copy(DEPLOY / "edge" / "site.caddy", tmp_path / "site.caddy")
 
     result = _caddy_validate(tmp_path, "SITE_HOST=kyhistu.example.test", f"TLS_MODE={tls_mode}")
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_edge_site_of_a_release_defines_no_global_name() -> None:
+    """docs/CONTRACT.md section 1, "The edge site": directives of one site only, so the files of
+    two releases can be imported into one configuration (an operator updating in waves)."""
+    text = (DEPLOY / "edge" / "site.caddy").read_text()
+    lines = [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
+
+    assert not [line for line in lines if re.match(r"^\(\S+\)\s*\{", line)]  # no snippet
+    assert not lines[0].startswith("{")  # no global options
+    assert set(re.findall(r"\{args\[([^\]]*)\]\}", text)) == {"0"}  # one argument: the alias
+    # Its names inside the operator's site block are its own: every matcher starts with aap_.
+    matchers = set(re.findall(r"@(\w+)", "\n".join(lines)))
+    assert matchers and all(name.startswith("aap_") for name in matchers), matchers
+    assert not [line for line in lines if line.strip().startswith("import ")]  # self-contained
+
+
+@pytest.mark.skipif(not _docker_works(), reason="needs a running docker daemon")
+def test_the_edge_sites_of_two_releases_validate_in_one_configuration(tmp_path: Path) -> None:
+    """Release N and N-1 behind one Caddy (docs/CONTRACT.md section 1): each site imports the
+    file of its own release. The older file here differs, as a changed limit would."""
+    site = (DEPLOY / "edge" / "site.caddy").read_text()
+    older = site.replace("max_size 20MB", "max_size 10MB")
+    assert older != site
+    for release, text in (("v0.3.0", site), ("v0.2.0", older)):
+        (tmp_path / release).mkdir()
+        (tmp_path / release / "site.caddy").write_text(text)
+    (tmp_path / "Caddyfile").write_text(
+        "{\n\tservers {\n\t\ttimeouts {\n\t\t\tread_body 3m\n\t\t}\n\t}\n}\n\n"
+        "a.example.test {\n\ttls internal\n"
+        "\timport /etc/caddy/v0.3.0/site.caddy aap-a-backend\n}\n\n"
+        "b.example.test {\n\ttls internal\n"
+        "\timport /etc/caddy/v0.2.0/site.caddy aap-b-backend\n}\n"
+    )
+
+    result = _caddy_validate(tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Valid configuration" in result.stdout + result.stderr
+    # Each site goes to its own backend with the limits of its own release.
+    routes = _caddy_adapt(tmp_path)["apps"]["http"]["servers"]["srv0"]["routes"]
+    by_host = {route["match"][0]["host"][0]: json.dumps(route) for route in routes}
+    assert '"aap-a-backend:8000"' in by_host["a.example.test"]
+    assert "aap-b-backend" not in by_host["a.example.test"]
+    assert '"aap-b-backend:8000"' in by_host["b.example.test"]
+    assert '"max_size": 20000000' in by_host["a.example.test"]
+    assert '"max_size": 10000000' in by_host["b.example.test"]
+    assert '"max_size": 20000000' not in by_host["b.example.test"]
+
+
+def _caddy_adapt(etc_caddy: Path) -> dict:
+    result = subprocess.run(
+        [
+            "docker", "run", "--rm", "-v", f"{etc_caddy}:/etc/caddy:ro", CADDY_IMAGE,
+            "caddy", "adapt", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
 
 
 # --- Health checks (issue #166) ----------------------------------------------------------------
@@ -682,7 +747,7 @@ def test_only_an_association_site_sends_hsts_without_subdomains() -> None:
     hsts = r"^\s*header Strict-Transport-Security (.*)$"
     site = (INSTALL / "Caddyfile").read_text()
     assert re.findall(hsts, site, re.M) == ['"max-age=31536000"']
-    for edge in ("edge/environment.caddy", "edge/Caddyfile"):
+    for edge in ("edge/site.caddy", "edge/Caddyfile"):
         assert not re.findall(hsts, (DEPLOY / edge).read_text(), re.M), edge
 
 

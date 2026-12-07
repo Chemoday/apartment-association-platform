@@ -1,7 +1,7 @@
 """The request body limits of the edge, repeated in the backend (docs/API.md section 0, "Request
 body limits"; docs/ARCHITECTURE.md 4.8).
 
-Behind the edge (deploy/edge/environment.caddy) a larger body never arrives. Where the backend is
+Behind the edge (deploy/edge/site.caddy) a larger body never arrives. Where the backend is
 reached directly (local Docker, a host without the edge) this middleware stops it: a
 `Content-Length` above the route's limit, or a body that grows past it while it arrives, is
 answered `413 REQUEST_TOO_LARGE` before any route reads it, so nobody can make the backend hold

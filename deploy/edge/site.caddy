@@ -1,0 +1,76 @@
+# The edge rules of one site of this release (docs/CONTRACT.md section 1, "The edge site"):
+# the directives of one site, for use inside a site block that sets the host and TLS:
+#
+#     example.org {
+#         import /path/of/this/release/deploy/edge/site.caddy aap-<env>-backend
+#     }
+#
+# {args[0]} is the backend's alias on the environment's own edge network aap-edge-<env>
+# (docs/DEPLOYMENT.md "Topology"). The file defines no global name (no named snippet, no global
+# options), so the files of two releases can be imported side by side into one configuration.
+# Its named matchers start with aap_: the enclosing block defines none of that prefix, and sets
+# only host-level directives (tls, header, log); every route belongs to this file. It expects of
+# the global options only the server timeouts of deploy/edge/Caddyfile: read_body must fit the
+# largest upload below on a slow link.
+#
+# Request bodies are limited here: 1 MB (decimal) for everything, raised only on the upload routes
+# (E11), the setup wizard (E13 R7) and the bulk invitations (E13 R4a). The backend never receives
+# more than the limit; the client gets a bare 413 (docs/API.md, section 0). The backend repeats
+# this table (src/core/body_limit.py) for where it is reached directly; the uploads check their
+# own Content-Length before reading.
+encode zstd gzip
+
+# Photos of issue reports (E11 F2): JPEG of at most 2560 px, scaled by the client.
+@aap_photo_upload {
+	method POST
+	path_regexp ^/api/v1/issues/[^/]+/photos$
+}
+handle @aap_photo_upload {
+	request_body {
+		max_size 4MB
+	}
+	reverse_proxy {args[0]}:8000
+}
+
+# Documents of the association (E11 F3): PDF of at most 20 MB, uploaded by staff.
+@aap_document_upload {
+	method POST
+	path /api/v1/documents
+}
+handle @aap_document_upload {
+	request_body {
+		max_size 20MB
+	}
+	reverse_proxy {args[0]}:8000
+}
+
+# The setup wizard (E13 R7): the chairman's spreadsheet (5 MiB) and up to 10000 rows as JSON.
+@aap_building_setup {
+	method POST
+	path /api/v1/setup/*
+}
+handle @aap_building_setup {
+	request_body {
+		max_size 8MB
+	}
+	reverse_proxy {args[0]}:8000
+}
+
+# Bulk invitations (E13 R4a): a list of up to 1 MiB of text inside JSON.
+@aap_bulk_invitations {
+	method POST
+	path_regexp ^/api/v1/auth/invitations/bulk(/preview)?$
+}
+handle @aap_bulk_invitations {
+	request_body {
+		max_size 2MB
+	}
+	reverse_proxy {args[0]}:8000
+}
+
+handle {
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy {args[0]}:8000
+}

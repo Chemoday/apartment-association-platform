@@ -1,5 +1,5 @@
 # The edge proxy of an association's own VPS (docs/DEPLOYMENT.md "The simple install"), installed
-# by install.sh as /opt/aap/edge/caddy/Caddyfile next to deploy/edge/environment.caddy. One site,
+# by install.sh as /opt/aap/edge/caddy/Caddyfile next to deploy/edge/site.caddy. One site,
 # SITE_HOST, on the default ports: certificates over port 80 (HTTP-01), Caddy's own redirect from
 # HTTP to HTTPS. Settings come from /opt/aap/edge/.env.
 {
@@ -24,8 +24,6 @@
 	tls internal
 }
 
-import /etc/caddy/environment.caddy
-
 {$SITE_HOST} {
 	import tls_{$TLS_MODE:acme}
 	# HTTPS only, for a year (docs/ARCHITECTURE.md 4.8). Only here, where HTTPS is on 443: the
@@ -33,5 +31,5 @@ import /etc/caddy/environment.caddy
 	# http://<host> straight to 443. No includeSubDomains: the host may be a subdomain of a shared
 	# name (sslip.io).
 	header Strict-Transport-Security "max-age=31536000"
-	import environment aap-site-backend
+	import /etc/caddy/site.caddy aap-site-backend
 }
