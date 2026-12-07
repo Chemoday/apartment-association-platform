@@ -4,6 +4,7 @@
 """The operator commands of module auth with --json, test-mail and --email - (docs/API.md
 section 7, docs/CONTRACT.md section 5, epic E17 H9)."""
 
+import asyncio
 import io
 import json
 from contextlib import asynccontextmanager
@@ -15,7 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import Settings
 from src.modules.auth import __main__ as commands
 from src.modules.property.models import User
-from src.plugins.registry import build_plugin_registry
+from src.plugins.registry import (
+    DeliveryResult,
+    OutgoingMessage,
+    PluginRegistry,
+    build_plugin_registry,
+)
 from tests.auth.test_invitations import (  # noqa: F401 (fixtures used by name)
     SITE,
     World,
@@ -137,3 +143,38 @@ def test_settings_the_commands_cannot_use_are_4_with_a_json_line(
     [line] = captured.out.splitlines()
     assert json.loads(line)["error"]["code"] == "NOT_CONFIGURED"
     assert "JWT_SECRET_KEY" in captured.err and "JWT_SECRET_KEY" not in line
+
+
+def test_the_commands_count_their_emails_before_they_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """stats/1: an e-mail of an operator command is counted, and the command waits for the count
+    (the end of its event loop would cancel it)."""
+    counted: list[bool] = []
+
+    async def slow_count(ok: bool) -> None:
+        await asyncio.sleep(0)  # still pending when the command returns
+        counted.append(ok)
+
+    class Channel:
+        name = "email"
+
+        async def send(self, message: OutgoingMessage) -> DeliveryResult:
+            return DeliveryResult(ok=True)
+
+    registry = PluginRegistry()
+    registry.register_channel(Channel())
+    monkeypatch.setattr(commands, "build_plugin_registry", lambda settings: registry)
+    monkeypatch.setattr(commands, "validate_auth_settings", lambda settings, plugins: None)
+    monkeypatch.setattr(commands, "EmailCounter", lambda session_factory: slow_count)
+
+    async def sends(factory, settings, plugins, **options) -> int:
+        channel = plugins.channel("email")
+        await channel.send(OutgoingMessage(
+            address={"email": "chair@example.com"}, locale="en", event_type="T", subject="s",
+            body="b", deep_link="https://example.com",
+        ))  # fmt: skip
+        return 0
+
+    monkeypatch.setattr(commands, "test_mail", sends)
+
+    assert commands.main(["test-mail"], lambda: None) == 0
+    assert counted == [True]

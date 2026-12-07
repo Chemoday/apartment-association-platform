@@ -225,6 +225,10 @@ async def db_session(db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
             await transaction.rollback()
 
 
+async def _count_nothing(ok: bool) -> None:
+    return None
+
+
 @pytest.fixture
 def db_app(app: FastAPI, db_session: AsyncSession) -> Iterator[FastAPI]:
     """The app with get_db_session bound to the test transaction (same commit/rollback rules,
@@ -267,6 +271,10 @@ def db_app(app: FastAPI, db_session: AsyncSession) -> Iterator[FastAPI]:
     app.state.translation_session_factory = subscriber_session  # the translation janitor
     app.state.ai_session_factory = subscriber_session  # the AI janitor
     app.state.health_session_factory = subscriber_session  # /health/detail
+    # The e-mail counter writes from detached work while the request commits; one shared test
+    # session cannot take both at once, so API tests count no e-mails (tests/core/test_usage.py
+    # checks the counting and its wiring).
+    app.state.plugin_registry.count_email(_count_nothing)
     yield app
     app.dependency_overrides.pop(get_db_session, None)
 

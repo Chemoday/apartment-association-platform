@@ -22,6 +22,7 @@ from src.core.health import DetailCache
 from src.core.health import router as health_router
 from src.core.probes import ProbeRunner, database_write_probe, run_probe_loop
 from src.core.telemetry import configure_logging, setup_telemetry, shutdown_tracing
+from src.core.usage import EmailCounter
 from src.modules.ai.janitor import run_janitor_loop as run_ai_janitor_loop
 from src.modules.auth.background import BackgroundWork
 from src.modules.auth.cleanup import run_cleanup_loop
@@ -175,6 +176,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         loop.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await loop
+    # The counts of the last e-mails (stats/1), before the database closes; never for long.
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(5):
+            await app.state.plugin_registry.counted()
     shutdown_tracing()
     await engine.dispose()
 
@@ -228,6 +233,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Plugins with incomplete settings raise here, so the app does not start half-configured.
     plugins = build_plugin_registry(settings)
     app.state.plugin_registry = plugins
+    # Each e-mail attempt counts for stats/1; the factory is read on each count (tests swap it).
+    app.state.usage_session_factory = async_session_factory
+    plugins.count_email(EmailCounter(lambda: app.state.usage_session_factory))
     validate_auth_settings(settings, plugins)  # no app without the secrets of every sign-in
     get_settings_registry()  # a wrong setting declaration fails here, not on first use
     auth_catalog()  # a broken messages.csv fails now, not after a 202

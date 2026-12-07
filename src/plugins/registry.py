@@ -7,21 +7,25 @@ self-hosted instance enables its country adapters without code changes.
 Plugins receive plain DTOs defined here, never ORM models, so they stay independent of modules.
 """
 
+import asyncio
 import importlib
 import re
 import uuid
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 
+import structlog
 from fastapi import Request
 
 from src.core.config import Settings
 from src.core.probes import Probe
 from src.plugins.countries.ee.facts import EEBuildingFacts
+
+logger = structlog.get_logger(__name__)
 
 _PLUGIN_NAME = re.compile(r"[a-z0-9_]+(\.[a-z0-9_]+)*")
 
@@ -289,6 +293,38 @@ class AiProvider:
         return frozenset(capability for capability, impl in offered.items() if impl is not None)
 
 
+# Told after each attempt of the e-mail channel whether the mail server accepted it (stats/1).
+type EmailCount = Callable[[bool], Awaitable[None]]
+
+EMAIL_CHANNEL = "email"
+# Counts waiting for the database at once; beyond it a count is dropped and logged.
+MAX_PENDING_COUNTS = 100
+
+
+class _CountedChannel:
+    """The e-mail channel as senders get it once `count_email` is set: every attempt is counted,
+    a raised error and a timeout (the sender cancelling the send) as a failure. The count runs as
+    a task of its own, never inside the send: a slow database must not turn an e-mail the server
+    accepted into a timeout of the sender (and a second e-mail)."""
+
+    def __init__(self, inner: NotificationChannel, spawn: Callable[[bool], None]) -> None:
+        self._inner = inner
+        self._spawn = spawn
+        self.name = inner.name
+
+    async def send(self, message: OutgoingMessage) -> DeliveryResult:
+        try:
+            result = await self._inner.send(message)
+        except (Exception, asyncio.CancelledError):
+            self._spawn(False)
+            raise
+        self._spawn(result.ok)
+        return result
+
+    def __getattr__(self, name: str) -> Any:  # anything else of the plugin, unchanged
+        return getattr(self._inner, name)
+
+
 class PluginRegistry:
     def __init__(self, settings: Settings | None = None) -> None:
         # Plugins read their own settings from here in register(); incomplete ones raise there,
@@ -300,6 +336,8 @@ class PluginRegistry:
         self._ai_provider: AiProvider | None = None
         self._probes: dict[str, Probe] = {}
         self._loaded: set[str] = set()
+        self._email_count: EmailCount | None = None
+        self._counting: set[asyncio.Task[None]] = set()  # strong references until each ends
 
     def register_exporter(self, exporter: ReadingExporter) -> None:
         if exporter.name in self._exporters:
@@ -319,10 +357,34 @@ class PluginRegistry:
 
     def channel(self, name: str) -> NotificationChannel | None:
         """The channel plugin, or None when it is not enabled (the channel is then unavailable)."""
-        return self._channels.get(name)
+        channel = self._channels.get(name)
+        if channel is None or name != EMAIL_CHANNEL or self._email_count is None:
+            return channel
+        return _CountedChannel(channel, self._spawn_count)
 
     def channels(self) -> list[NotificationChannel]:
-        return list(self._channels.values())
+        return [channel for name in self._channels if (channel := self.channel(name)) is not None]
+
+    def count_email(self, count: EmailCount) -> None:
+        """Count every attempt of the e-mail channel from now on (`core_usage_months`, stats/1):
+        the app and the operator commands that send mail call it once, so no sender has to."""
+        self._email_count = count
+
+    def _spawn_count(self, ok: bool) -> None:
+        assert self._email_count is not None
+        if len(self._counting) >= MAX_PENDING_COUNTS:  # a stalled database: never pile up tasks
+            logger.warning("email_count_dropped", ok=ok)
+            return
+        task = asyncio.create_task(self._email_count(ok), name="email-count")
+        self._counting.add(task)
+        task.add_done_callback(self._counting.discard)
+
+    async def counted(self) -> None:
+        """Wait for the counts still running: an operator command calls it before it ends, and
+        the app at shutdown before it closes the database, since the end of the event loop
+        would cancel them."""
+        if self._counting:
+            await asyncio.gather(*self._counting, return_exceptions=True)
 
     def register_probe(self, probe: Probe) -> None:
         """A health probe of the plugin (epic E17 H4), run by the core loop health-probe."""
