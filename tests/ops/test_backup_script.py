@@ -55,13 +55,21 @@ case "$*" in
   *" pg_dump "*) [[ -z "${FAIL_DUMP:-}" ]] || exit 1; echo dump ;;
   *"psql -qtAh db"*) [[ -z "${FAIL_PSQL:-}" ]] || exit 1; echo "${USERS:-0}" ;;
   *"cat config"*) exit "${CAT_CONFIG_EXIT:-0}" ;;
-  *"snapshots --json"*) cat "$SNAPSHOT_FILE" ;;
+  *"snapshots --json"*) [[ -z "${FAIL_SNAPSHOTS:-}" ]] || exit 1; cat "$SNAPSHOT_FILE" ;;
   *" restore f1 "* | *" restore fs "*)
     target=$(WANT=/src/files mount_of "$@"); echo "$OLD_ID" > "$target/INSTANCE" ;;
   *" restore c1 "* | *" restore cs "*)
     target=$(WANT=/restore mount_of "$@"); mkdir -p "$target/src"
     printf 'POSTGRES_PASSWORD=old\nJWT_SECRET_KEY=old-secret\nAUTH_HASH_SECRET=old-hash\n' \
-      > "$target/src/.env" ;;
+      > "$target/src/.env"
+    printf 'SMTP_PASSWORD=hosting-mail\nNOTIFICATIONS_HASH_SECRET=old-notif\n' \
+      >> "$target/src/.env" ;;
+  *" dump d1 /db.dump"*) [[ -z "${FAIL_DB_DUMP:-}" ]] || exit 1
+    printf 'COPY public.alembic_version (version_num) FROM stdin;\n044\n\\.\n' ;;
+  *" dump c1 /src/settings.env"*) printf 'SITE_HOST=old.example\nCOUNTRY=LV\n' ;;
+  *" pg_restore -f - "*) cat ;;
+  *"stats --json --mode restore-size"*) echo '{"total_size": 100}' ;;
+  *"RESTIC_PASSWORD_FILE"*"--tag files"*) [[ -z "${FAIL_EXPORT_FILES:-}" ]] || exit 1 ;;
 esac
 cat > /dev/null 2>&1 || true
 """
@@ -239,6 +247,7 @@ def test_a_restore_takes_the_newest_complete_run_and_merges_what_it_brings(host:
     assert f"POSTGRES_PASSWORD={DB_PASSWORD}" in secrets  # the database of this target
     assert "POSTGRES_PASSWORD=old" not in secrets
     assert "HEALTH_TOKEN=only-on-this-target" in secrets  # a key the backup lacked stays
+    assert "SMTP_PASSWORD=hosting-mail" in secrets  # by default every key of the backup
     assert stat.S_IMODE((host["env_dir"] / ".env").stat().st_mode) == 0o600
     settings = (host["env_dir"] / "settings.env").read_text()
     assert f"INSTANCE_ID={OLD_ID}" in settings  # from the restored files marker
@@ -273,7 +282,7 @@ def test_a_restore_may_read_the_snapshots_of_another_environment(host: dict) -> 
 def test_a_named_run_must_be_complete(host: dict) -> None:
     result = _run(host, "restore", CUT_OFF)
 
-    assert result.returncode == 1
+    assert result.returncode == 6
     assert "no complete backup run" in result.stdout
 
 
@@ -335,6 +344,147 @@ def test_a_missing_repository_is_created_and_an_unreachable_one_fails(
     assert expected in result.stdout
     calls = "\n".join(_calls(host))
     assert (" init" in calls) == (code == "10")
+
+
+def test_a_restore_for_another_owner_takes_only_the_applications_secrets(host: dict) -> None:
+    """install.sh --restore (task 016 of the operator): the keys the data depends on, nothing of
+    the server it came from."""
+    result = _run(host, "restore", "--app-secrets-only")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    secrets = (host["env_dir"] / ".env").read_text()
+    assert "JWT_SECRET_KEY=old-secret" in secrets and "AUTH_HASH_SECRET=old-hash" in secrets
+    assert "NOTIFICATIONS_HASH_SECRET=old-notif" in secrets
+    assert "SMTP_PASSWORD" not in secrets  # the hosting's mail login stays behind
+    assert f"POSTGRES_PASSWORD={DB_PASSWORD}" in secrets
+    assert "HEALTH_TOKEN=only-on-this-target" in secrets
+
+
+@pytest.mark.parametrize("command", ["restore", "verify", "inspect"])
+def test_an_unreadable_repository_and_a_missing_run_have_their_own_codes(
+    host: dict, command: str
+) -> None:
+    assert _run(host, command, FAIL_SNAPSHOTS="1").returncode == 5
+    Path(host["env"]["SNAPSHOT_FILE"]).write_text("[]")
+    assert _run(host, command).returncode == 6
+
+
+def test_inspect_names_the_run_its_migration_and_country_without_an_environment(
+    host: dict, tmp_path: Path
+) -> None:
+    """install.sh --restore asks before anything is installed: no current_sha, no .env."""
+    other = tmp_path / "handed-over.env"
+    other.write_text(
+        "RESTIC_REPOSITORY=s3:https://storage.example/bucket/t0001\nRESTIC_PASSWORD=y\n"
+    )
+    (host["env_dir"] / "current_sha").unlink()
+    (host["env_dir"] / ".env").unlink()
+
+    result = _run(host, "inspect", AAP_BACKUP_ENV=str(other), AAP_BACKUP_RELEASE=SHA)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout) == {
+        "schema": "backup-inspect/1", "run": RUN, "migrations_head": "044", "country": "LV",
+    }  # fmt: skip
+    calls = "\n".join(_calls(host))
+    assert f"--env-file {other}" in calls  # the file named, not the environment's backup.env
+    assert "postgres:16-alpine@sha256:" in calls  # pg_restore of the named release
+
+
+def _export(host: dict, target: Path, password: Path, *extra: str, **env: str):
+    return _run(host, "export", "--to", str(target), "--password-file", str(password), *extra,
+                **env)  # fmt: skip
+
+
+def test_an_export_leaves_an_existing_parent_as_it_was(host: dict, tmp_path: Path) -> None:
+    parent = tmp_path / "shared"
+    parent.mkdir(mode=0o1777)
+    parent.chmod(0o1777)
+
+    result = _export(host, parent / "export", tmp_path / "password")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert stat.S_IMODE(parent.stat().st_mode) == 0o1777  # /tmp keeps its sticky bit
+
+
+@pytest.mark.parametrize(
+    ("target", "password"),
+    [
+        ("export", "export/password"),  # the password would travel with the folder
+        ("export/", "export/password"),  # also when spelled with a slash
+        ("x/../export", "export/password"),
+        ("exp'ort", "password"),  # a quote in a path
+        ("export dir", "password"),
+        ("export", "pass*word"),
+    ],
+)
+def test_an_export_refuses_unsafe_paths(
+    host: dict, tmp_path: Path, target: str, password: str
+) -> None:
+    result = _export(host, tmp_path / target, tmp_path / password)
+
+    assert result.returncode == 2
+    assert not (tmp_path / target).exists()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_failed_export_removes_what_it_made(host: dict, tmp_path: Path, existing: bool) -> None:
+    target = tmp_path / "out" / "export"
+    if existing:
+        target.mkdir(parents=True)  # an empty folder the caller made: emptied, kept
+    password = tmp_path / "password"
+
+    result = _export(host, target, password, FAIL_EXPORT_FILES="1")
+
+    assert result.returncode == 1
+    assert "the files could not be exported" in result.stdout
+    assert not password.exists()
+    assert target.exists() == existing
+    if existing:
+        assert list(target.iterdir()) == []
+    assert not list((tmp_path / "out").glob(".aap-export.*"))  # the scratch is gone
+
+
+def test_an_export_never_follows_a_link_to_another_folder(host: dict, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "kept").write_text("x")
+    (tmp_path / "export").symlink_to(elsewhere)
+
+    result = _export(host, tmp_path / "export", tmp_path / "password")
+
+    assert result.returncode == 7
+    assert [p.name for p in elsewhere.iterdir()] == ["kept"]
+
+
+def test_a_failed_export_removes_the_parent_it_made(host: dict, tmp_path: Path) -> None:
+    result = _export(host, tmp_path / "made" / "export", tmp_path / "pw", FAIL_EXPORT_FILES="1")
+
+    assert result.returncode == 1
+    assert not (tmp_path / "made").exists()
+
+
+def test_inspect_keeps_its_standard_output_for_json(host: dict, tmp_path: Path) -> None:
+    result = _run(host, "inspect", AAP_BACKUP_ENV=str(tmp_path / "missing.env"))
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "backups are off" in result.stderr
+
+
+@pytest.mark.parametrize("prefix", ["", "local:"])
+def test_a_repository_in_a_folder_is_mounted_for_restic(
+    host: dict, tmp_path: Path, prefix: str
+) -> None:
+    folder = tmp_path / "export"
+    folder.mkdir()
+    handed_over = tmp_path / "handed-over.env"
+    handed_over.write_text(f"RESTIC_REPOSITORY={prefix}{folder}\r\nRESTIC_PASSWORD=y\n")
+
+    result = _run(host, "inspect", AAP_BACKUP_ENV=str(handed_over))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"-v {folder}:{folder} " in "\n".join(_calls(host))
 
 
 def test_usage_errors(host: dict) -> None:

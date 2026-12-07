@@ -4,7 +4,10 @@
         the options of pg_dump for this release, one per line (what the dump leaves out);
     python -m src.app.backup check --files-list <path>
         against DATABASE_URL (a database restored from a backup): counts of the main tables and
-        every core_files row not deleted against the files snapshot of the same run, as JSON.
+        every core_files row not deleted against the files snapshot of the same run, as JSON;
+    python -m src.app.backup knows-revision <revision>
+        whether this release can run on a database at that migration (a revision of its own):
+        exit code 0, else 3. install.sh --restore never installs a release older than a backup.
 
 Run by deploy/host/aap-backup.sh in a one-off container of the release, so a schema change and
 its backup logic always come together. Like seed.py this is a composition root: it reads tables
@@ -25,6 +28,7 @@ from sqlalchemy import text
 
 from src.core.config import settings
 from src.core.database import build_engine
+from src.core.migrations import image_revisions
 from src.core.telemetry import configure_logging
 
 # Chat messages live 2 hours by promise (docs/SCHEMA.md section 14): never in a backup.
@@ -42,6 +46,7 @@ BLOB_VARIANT = re.compile(r"(?:^|/)blobs/[0-9a-f]{2}/([0-9a-f-]{36})/[^/]+$")
 EXIT_COMPLETE = 0
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
+EXIT_UNKNOWN_REVISION = 3  # knows-revision: a database newer than this release
 MISSING_SHOWN = 20
 
 
@@ -99,6 +104,8 @@ def main(argv: list[str]) -> int:
     commands.add_parser("dump-options")
     checking = commands.add_parser("check")
     checking.add_argument("--files-list", type=Path, required=True)
+    knowing = commands.add_parser("knows-revision")
+    knowing.add_argument("revision")
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -106,6 +113,8 @@ def main(argv: list[str]) -> int:
     if args.command == "dump-options":
         print("\n".join(DUMP_OPTIONS))
         return EXIT_COMPLETE
+    if args.command == "knows-revision":
+        return EXIT_COMPLETE if args.revision in image_revisions() else EXIT_UNKNOWN_REVISION
     configure_logging(level=settings.LOG_LEVEL, json_logs=settings.LOG_JSON)
     paths = args.files_list.read_text(encoding="utf-8").splitlines()
     report = asyncio.run(check(settings.DATABASE_URL, paths))
