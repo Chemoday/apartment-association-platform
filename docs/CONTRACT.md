@@ -40,6 +40,32 @@ Run an image by its digest. `requires` are the minimums the installer checks. `m
 the newest migration of the release: a database at a newer revision belongs to a newer release
 (a rollback runs on it, docs/DEPLOYMENT.md "Rollback").
 
+**The edge site.** `deploy/edge/site.caddy` of the release (inside `aap-release.tar.gz`) holds the
+edge rules of one installation of that release: the directives of one Caddy site (compression,
+the request body limits, the reverse proxy). An operator imports it inside its own site block,
+which sets the host and TLS:
+
+```caddyfile
+association.example.org {
+	import /path/of/the/release/deploy/edge/site.caddy aap-<env>-backend
+}
+```
+
+- **Argument:** one, the backend's alias on its edge network, `aap-<env>-backend` (section 2).
+- **No global names:** no named snippet and no global options, and it imports nothing. Files of
+  two releases import side by side into one configuration, so installations of release N and
+  N-1 can stand behind one Caddy, each with the rules of its own release.
+- **The enclosing site block** sets host-level directives only (`tls`, `header`, `log`): every
+  route belongs to the file, which ends in a catch-all `handle` to the backend, and so does
+  `encode`. Its named matchers all start with `aap_` (a later release may add more); the
+  enclosing block defines none with that prefix.
+- **From the global options** it needs only the server timeout `read_body` long enough for its
+  largest upload (20 MB) on a slow link; the project's own edge uses `read_header 10s`,
+  `read_body 3m`, `idle 2m` (`deploy/edge/Caddyfile`).
+- **Caddy:** the version pinned in the release's `deploy/edge/docker-compose.yml` (2.x); each
+  release's file is checked with it (`caddy validate`, also with two releases in one
+  configuration).
+
 ## 2. An installation
 
 | What | Contract |

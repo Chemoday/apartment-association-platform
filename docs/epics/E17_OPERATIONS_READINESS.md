@@ -298,8 +298,9 @@ Docker API (`docker inspect`, a monitoring agent with the socket) sees them all.
 
 ## 5. Later (no reader now)
 
-- Statistics of an installation for an operator (`stats`), without personal data.
-- An edge snippet per release, for hosts that run several versions at once.
+Done since: the statistics `stats/1` (docs/API.md section 17) and the edge site of a release
+(docs/CONTRACT.md section 1, "The edge site"), both asked for by the operator platform.
+
 - A read-only mode and a banner for planned work.
 - A user id per installation for the files directory.
 - Removing the old shared network `aap-edge` from both layout files and the scripts, and the

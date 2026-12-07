@@ -193,7 +193,7 @@ Several instances and unrelated services share the host, so nothing may grow wit
 
 | What | Where | Limit |
 | :--- | :--- | :--- |
-| Request bodies | `deploy/edge/Caddyfile`, and the same table in the backend (`src/core/body_limit.py`, JSON `413 REQUEST_TOO_LARGE` where the backend is reached directly) | 1 MB (decimal) for every route; 4 MB for `POST /api/v1/issues/{id}/photos`; 20 MB for `POST /api/v1/documents`; 8 MB for every `POST /api/v1/setup/...` (the setup wizard, E13 R7); 2 MB for the bulk invitations (`POST /api/v1/auth/invitations/bulk` and `.../bulk/preview`); the backend never receives more than the limit, and the client gets a bare 413 (docs/API.md, section 0). The backend refuses a larger body itself (`REQUEST_TOO_LARGE`) on every route but the uploads, which check their own `Content-Length` before reading (E11) |
+| Request bodies | `deploy/edge/site.caddy`, and the same table in the backend (`src/core/body_limit.py`, JSON `413 REQUEST_TOO_LARGE` where the backend is reached directly) | 1 MB (decimal) for every route; 4 MB for `POST /api/v1/issues/{id}/photos`; 20 MB for `POST /api/v1/documents`; 8 MB for every `POST /api/v1/setup/...` (the setup wizard, E13 R7); 2 MB for the bulk invitations (`POST /api/v1/auth/invitations/bulk` and `.../bulk/preview`); the backend never receives more than the limit, and the client gets a bare 413 (docs/API.md, section 0). The backend refuses a larger body itself (`REQUEST_TOO_LARGE`) on every route but the uploads, which check their own `Content-Length` before reading (E11) |
 | Slow clients | `deploy/edge/Caddyfile` | 10 s for the headers, 3 min for a body, 2 min idle |
 | HTTPS only | `install/Caddyfile` (an association's own VPS only: the project's edge serves HTTPS on 8443, where HSTS would send browsers to 443) | `Strict-Transport-Security: max-age=31536000` (one year, no subdomains); the backend adds `X-Frame-Options: SAMEORIGIN`, `Content-Security-Policy: frame-ancestors 'self'` and `X-Content-Type-Options: nosniff` (docs/ARCHITECTURE.md 4.8) |
 | Client address | `entrypoint.sh`, `deploy/docker-compose.deploy.yml` | uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS` (default `127.0.0.1`); the deployed compose sets `*` because the backend's edge network holds only the edge proxy and that one backend (topology above) |
@@ -638,7 +638,7 @@ migrations and `Z` for fixes only.
 | `site/building-template.csv` (644) | The building template the installer prefilled from the register (apartments and meters, no personal data); filled in by the chairman, imported by the administrator |
 | `site/current_sha`, `previous_sha`, `history` | Deploy state, as on the project's VPS |
 | `releases/<sha>/deploy/`, `releases/<sha>/install/`, `releases/<sha>/VERSION` | The current and the previous release (`VERSION` only in a release of a version) |
-| `edge/` | The edge proxy: `deploy/edge/docker-compose.yml`, `caddy/Caddyfile` from `install/Caddyfile`, `caddy/environment.caddy`, `.env` (`SITE_HOST`, `HTTPS_PORT=443`, `TLS_MODE`) |
+| `edge/` | The edge proxy: `deploy/edge/docker-compose.yml`, `caddy/Caddyfile` from `install/Caddyfile`, `caddy/site.caddy`, `.env` (`SITE_HOST`, `HTTPS_PORT=443`, `TLS_MODE`) |
 | `bin/` | `install.sh`, `update.sh`, `uninstall.sh` of the release that runs (copied after a healthy deploy, and at once on the first install), `aap-disk-check` |
 | `install.log` | One line per step of every install and update (below) |
 
@@ -658,13 +658,15 @@ migrations and `Z` for fixes only.
   `SMTP_*` settings and `NOTIFICATIONS_HASH_SECRET` on, all empty unless set.
 - **`deploy/cleanup.sh`** keeps the releases of the environments in `ENVIRONMENTS` of `aap.conf`
   (default `dev prod`).
-- **The edge proxy:** the `(environment)` snippet (upload limits, timeouts) moves to
-  `deploy/edge/environment.caddy`, imported by `deploy/edge/Caddyfile` and by
-  `install/Caddyfile`; the edge compose file takes `SITE_HOST` besides `PROD_HOST` and `DEV_HOST`,
-  none of them required by the compose file (each Caddyfile is validated before it is used).
-  `TLS_MODE=internal` (the flag `--tls-internal`) makes Caddy use its own certificate authority,
-  only for tests in containers that the internet cannot reach; it is kept on every re-run and
-  update, and only `uninstall.sh --delete-data` leaves it.
+- **The edge proxy:** the edge rules of one site (upload limits, the reverse proxy) are
+  `deploy/edge/site.caddy`, imported inside each site block by `deploy/edge/Caddyfile` and by
+  `install/Caddyfile` with the backend's alias as argument (docs/CONTRACT.md section 1, "The edge
+  site"); the timeouts are the global options of each Caddyfile. The edge compose file takes
+  `SITE_HOST` besides `PROD_HOST` and `DEV_HOST`, none of them required by the compose file (each
+  Caddyfile is validated before it is used). `TLS_MODE=internal` (the flag `--tls-internal`)
+  makes Caddy use its own certificate authority, only for tests in containers that the internet
+  cannot reach; it is kept on every re-run and update, and only `uninstall.sh --delete-data`
+  leaves it.
 - **The disk check** `deploy/host/aap-disk-check.*`, with `DISK_BUDGET_GB=15`.
 
 ### Running it again, updates and refusals
