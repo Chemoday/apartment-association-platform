@@ -101,6 +101,10 @@ the invitation by e-mail.
   test-mail` sends one test e-mail to the chairman (to nobody else). Exit code 0: it went out;
   1: no active chairman with an e-mail address; 3: the mail server refused it or does not
   answer; 4: e-mail is not set up (all codes: docs/CONTRACT.md section 5).
+- **Statistics:** `docker exec aap-site-backend-1 python -m src.app.stats` shows the size of the
+  database and the files, the e-mails sent and failed, the characters of translation, and how
+  many accounts and actions of each kind there are this month and the last (counts only, never
+  who; add `--json` for a script: docs/API.md section 17).
 - **Backups** (docs/DEPLOYMENT.md "Backups"): the installer sets up the backup script and its
   timers, but they run only once you tell them where to store the copies. Create an S3-compatible
   bucket at a provider other than your server's (for example Backblaze B2, Cloudflare R2 or

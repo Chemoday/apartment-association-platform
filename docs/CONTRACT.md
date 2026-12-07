@@ -86,6 +86,7 @@ command reads standard input). Their options and texts: docs/API.md sections 1 a
 | `src.modules.auth test-mail` | `{"chairmen", "sent"}`: one test e-mail to each active chairman |
 | `src.app.filling building-template --out <file> ...` | `{"file", "apartments", "apartment_meters", "building_meters", "left_out": [{"number", "reason"}]}` |
 | `src.app.filling import-building --file <csv or -> [--dry-run]` | `{"dry_run", "apartments", "parking_spaces", "garages", "apartment_meters", "building_meters", "areas_rounded"}` |
+| `src.app.stats` | the statistics of the installation, an object with its own `"schema": "stats/1"`: sizes, mail and translation volumes, the outbox, and counts of accounts and of actions per UTC month, never data about a person (docs/API.md section 17). Read-only; exit codes 0, 5 and 12 only |
 
 **Exit codes**, the same for every command:
 
