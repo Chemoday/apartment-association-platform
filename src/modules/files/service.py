@@ -60,7 +60,9 @@ from src.core.event_bus import EventBus
 from src.core.exceptions import DomainError
 from src.core.heartbeat import register_loop
 from src.core.images import EncodedPhoto, reencode_photo
+from src.core.months import UtcMonth
 from src.core.probes import Probe, ProbeFailed
+from src.core.usage import rows_in_month
 from src.modules.files.events import StorageUsageHigh
 from src.modules.files.models import FileAlert, StoredFile
 from src.modules.files.schemas import (
@@ -561,6 +563,16 @@ class LocalDisk:
 
     def free_bytes(self) -> int:
         return shutil.disk_usage(self.root).free
+
+    def used_bytes(self) -> int:
+        """Every byte under the root (blobs with their variants, unfinished uploads), for stats/1;
+        a file removed during the walk is skipped."""
+        total = 0
+        for directory, _, names in os.walk(self.root):
+            for name in names:
+                with contextlib.suppress(FileNotFoundError):
+                    total += os.lstat(os.path.join(directory, name)).st_size
+        return total
 
     def blob_ages(self) -> Iterator[tuple[uuid.UUID, float]]:
         """Every blob directory with its age in seconds; names that are not ids are skipped."""
@@ -1362,3 +1374,18 @@ async def run_janitor_loop(
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("files_janitor_failed")
         await _sleep(JANITOR_INTERVAL.total_seconds())
+
+
+async def usage_counts(session: AsyncSession, month: UtcMonth) -> dict[str, int]:
+    """The files uploaded in the month, for stats/1."""
+    return {"files_added": await rows_in_month(session, StoredFile.created_at, month)}
+
+
+async def stored_file_count(session: AsyncSession) -> int:
+    """The stored files not deleted, of every building (one file with its variants is one)."""
+    return int(
+        await session.scalar(
+            select(func.count(StoredFile.id)).where(StoredFile.deleted_at.is_(None))
+        )
+        or 0
+    )

@@ -14,14 +14,15 @@ from datetime import UTC, datetime, timedelta
 import structlog
 from fastapi import Response
 from opentelemetry import metrics
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
 from src.core.exceptions import DomainError, not_found
 from src.core.security import create_access_token
-from src.modules.auth.models import AuthSession, RefreshToken
+from src.modules.auth.models import AuthInvitation, AuthSession, RefreshToken
 from src.modules.auth.policies import (
+    ACTIVE_WINDOW,
     REFRESH_COOKIE,
     REFRESH_COOKIE_PATH,
     RefreshDecision,
@@ -288,3 +289,19 @@ class AuthService:
             )
             for row in rows
         ]
+
+
+async def account_counts(session: AsyncSession, now: datetime) -> dict[str, int]:
+    """For stats/1: accounts with a sign-in session used in the last 7 days, and invitations
+    not accepted and not expired. Counted from what auth keeps anyway; never who."""
+    active = await session.scalar(
+        select(func.count(func.distinct(AuthSession.user_id))).where(
+            AuthSession.last_used_at >= now - ACTIVE_WINDOW
+        )
+    )
+    invitations = await session.scalar(
+        select(func.count(AuthInvitation.id)).where(
+            AuthInvitation.accepted_at.is_(None), AuthInvitation.expires_at > now
+        )
+    )
+    return {"active_last_7_days": int(active or 0), "open_invitations": int(invitations or 0)}

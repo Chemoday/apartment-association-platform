@@ -20,6 +20,8 @@ from src.core.csv_safety import neutralize_formula
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
+from src.core.months import UtcMonth
+from src.core.usage import rows_in_month
 from src.modules.building_settings.service import BuildingSettings
 from src.modules.communication.schemas import (
     CommentCreateRequest,
@@ -1028,3 +1030,8 @@ def get_maintenance_service(
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> MaintenanceService:
     return MaintenanceService(session, outbox)
+
+
+async def usage_counts(session: AsyncSession, month: UtcMonth) -> dict[str, int]:
+    """The entries of the maintenance log written in the month, for stats/1 (never who)."""
+    return {"maintenance_log_entries": await rows_in_month(session, LogEntry.created_at, month)}

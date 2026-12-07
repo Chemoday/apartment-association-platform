@@ -15,7 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
+from src.core.months import UtcMonth
 from src.core.translatable import TranslatableText
+from src.core.usage import rows_in_month
 from src.modules.governance.events import PollOpened
 from src.modules.governance.models import (
     Ballot,
@@ -940,3 +942,12 @@ def get_governance_service(
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> GovernanceService:
     return GovernanceService(session, outbox)
+
+
+async def usage_counts(session: AsyncSession, month: UtcMonth) -> dict[str, int]:
+    """Polls opened and ballots cast in the month, for stats/1 (a changed ballot is one row, so
+    it counts once; never who voted)."""
+    return {
+        "polls_opened": await rows_in_month(session, Poll.opened_at, month),
+        "ballots_cast": await rows_in_month(session, Ballot.created_at, month),
+    }

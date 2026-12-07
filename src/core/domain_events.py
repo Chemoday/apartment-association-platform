@@ -322,6 +322,19 @@ async def purge_published_events(
     return result.rowcount or 0
 
 
+async def outbox_counts(session: AsyncSession, since: datetime) -> dict[str, int]:
+    """Events published, and given up after their last attempt, since `since` (stats/1)."""
+    row = (
+        await session.execute(
+            select(
+                func.count(DomainEventRecord.id).filter(DomainEventRecord.published_at >= since),
+                func.count(DomainEventRecord.id).filter(DomainEventRecord.failed_at >= since),
+            )
+        )
+    ).one()
+    return {"outbox_published": int(row[0]), "outbox_failed": int(row[1])}
+
+
 async def record_backlog_metric(session_factory: SessionFactory) -> None:
     async with session_factory() as session:
         oldest = await session.scalar(

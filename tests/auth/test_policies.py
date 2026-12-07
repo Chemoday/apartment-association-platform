@@ -6,7 +6,9 @@ import pytest
 
 from src.core.config import Settings
 from src.modules.auth.policies import (
+    ACTIVE_WINDOW,
     REFRESH_GRACE,
+    SESSION_RETENTION,
     RefreshDecision,
     common_passwords,
     device_kind,
@@ -172,3 +174,10 @@ def test_an_invitation_is_written_in_its_language_then_english_then_the_rest(
     locale: str, expected: tuple[str, ...]
 ) -> None:
     assert invitation_languages(locale) == expected
+
+
+def test_the_active_window_of_the_statistics_fits_in_the_kept_sessions() -> None:
+    """stats/1 `active_last_7_days` counts kept sessions: deleting ended ones sooner than the
+    window would silently shrink it."""
+    assert ACTIVE_WINDOW == timedelta(days=7)
+    assert ACTIVE_WINDOW <= SESSION_RETENTION

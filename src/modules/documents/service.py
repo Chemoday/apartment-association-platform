@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession
 from src.core.exceptions import DomainError, not_found
+from src.core.months import UtcMonth
+from src.core.usage import rows_in_month
 from src.core.validation import clean_required_text
 from src.modules.documents.models import Document
 from src.modules.documents.policies import (
@@ -348,3 +350,8 @@ def get_documents_service(
     session: DbSession,
 ) -> DocumentsService:
     return DocumentsService(session, get_file_store_factory(request)(session))
+
+
+async def usage_counts(session: AsyncSession, month: UtcMonth) -> dict[str, int]:
+    """The documents added in the month, for stats/1."""
+    return {"documents_added": await rows_in_month(session, Document.created_at, month)}
