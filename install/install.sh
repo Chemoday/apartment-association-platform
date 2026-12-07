@@ -860,7 +860,7 @@ start_edge() {
     local release="$AAP_ROOT/releases/$REF"
     local staged
     staged=$(mktemp -d)
-    cp "$release/install/Caddyfile" "$release/deploy/edge/environment.caddy" "$staged/"
+    cp "$release/install/Caddyfile" "$release/deploy/edge/site.caddy" "$staged/"
     chmod 755 "$staged"
     chmod 644 "$staged"/*
     local checked caddy_image
@@ -874,7 +874,8 @@ start_edge() {
     fi
     install -m 644 "$release/deploy/edge/docker-compose.yml" "$release/deploy/edge/networks.site.yml" \
         "$AAP_ROOT/edge/"
-    install -m 644 "$staged/Caddyfile" "$staged/environment.caddy" "$AAP_ROOT/edge/caddy/"
+    install -m 644 "$staged/Caddyfile" "$staged/site.caddy" "$AAP_ROOT/edge/caddy/"
+    rm -f "$AAP_ROOT/edge/caddy/environment.caddy"  # the snippet of releases before site.caddy
     rm -rf "$staged"
     printf 'HTTPS_PORT=443\nSITE_HOST=%s\nTLS_MODE=%s\n' "$SITE_HOST" "$TLS_MODE" > "$AAP_ROOT/edge/.env"
     # The site's own edge network (epic E17, H1), plus the shared network of older releases, kept

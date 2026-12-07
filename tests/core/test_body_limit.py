@@ -10,7 +10,7 @@ from httpx import AsyncClient
 
 from src.core.body_limit import DEFAULT_LIMIT, ROUTE_LIMITS, body_limit
 
-EDGE = Path(__file__).resolve().parents[2] / "deploy" / "edge" / "environment.caddy"
+EDGE = Path(__file__).resolve().parents[2] / "deploy" / "edge" / "site.caddy"
 _SIZES = {"MB": 1_000_000, "KB": 1_000}
 
 
@@ -18,7 +18,7 @@ def _edge_table() -> tuple[list[tuple[str, str, int]], int]:
     """(method, path regex, bytes) of every matcher with a body limit, and the default limit."""
     text = EDGE.read_text()
     routes = []
-    for name, block in re.findall(r"^\t@(\w+) \{(.*?)\n\t\}", text, re.S | re.M):
+    for name, block in re.findall(r"^@(\w+) \{(.*?)\n\}", text, re.S | re.M):
         method = re.search(r"method (\w+)", block).group(1)
         regexp = re.search(r"path_regexp \^(\S+)\$", block)
         path = regexp.group(1) if regexp else re.search(r"path (\S+)", block).group(1)
