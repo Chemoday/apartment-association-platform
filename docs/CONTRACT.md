@@ -150,9 +150,68 @@ first line of standard input, so that it shows in no process list and no shell h
 
 ## 6. Backups
 
-`deploy/host/aap-backup.sh <env> backup | verify | restore [--replace-data] [--from <env>] [<run>]
-| status | prune` with the exit codes and the `backup.env` of docs/DEPLOYMENT.md "Backups";
-`status` prints JSON (`schema: "backup-status/2"`). The image part:
-`python -m src.app.backup dump-options` (one `pg_dump` option per line) and
+`deploy/host/aap-backup.sh <env> backup | verify | restore [--replace-data] [--app-secrets-only]
+[--from <env>] [<run>] | inspect [--from <env>] [<run>] | export --to <dir> --password-file <file>
+[--json] [<run>] | status | prune` with the `backup.env` of docs/DEPLOYMENT.md "Backups", where each
+command is described. `AAP_BACKUP_ENV=<file>` reads the restic settings from that file instead of
+`<env>/backup.env`.
+
+| Exit code | Meaning |
+| :--- | :--- |
+| 0 | done |
+| 1 | failed |
+| 2 | usage |
+| 3 | the backup is incomplete (`verify`) |
+| 4 | the restore target holds data (`restore` without `--replace-data`) |
+| 5 | the repository cannot be read: unreachable, or a wrong password |
+| 6 | no complete run (or the named run is not there) |
+| 7 | the export target exists: `<dir>` not empty, or `<file>` |
+| 8 | not enough free space for the export |
+
+**JSON:** `status` prints `schema: "backup-status/2"`; `inspect` one line
+`{"schema": "backup-inspect/1", "run", "migrations_head", "country"}`; `export --json` one line
+`{"schema": "backup-export/1", "run", "repository", "snapshots": {"db", "files", "config"},
+"sizes": {"db_bytes", "files_bytes", "total_bytes"}, "carried": {"env": [...], "settings": [...]},
+"migrations_head"}` (names of the keys carried, never values; `null` where not known).
+
+**What leaves with an export or `--app-secrets-only`** (task 016 of the operator): of `.env` only
+`JWT_SECRET_KEY`, `AUTH_HASH_SECRET` and `NOTIFICATIONS_HASH_SECRET`, the secrets the data depend
+on; of `settings.env` only `COUNTRY`. The list is the rule: a key added later stays behind unless
+a release adds it here. `restore` without the flag keeps taking the backup's whole `.env`.
+
+**The image part:** `python -m src.app.backup dump-options` (one `pg_dump` option per line),
 `python -m src.app.backup check --files-list <file>` (JSON `schema: "backup-check/1"`; 0
-complete, 3 incomplete).
+complete, 3 incomplete) and `python -m src.app.backup knows-revision <revision>` (0 when the
+release can run on a database at that migration, 3 when it is newer than the release).
+
+## 7. Moving an association to a fresh server: `install.sh --restore`
+
+```bash
+bash install.sh --restore --backup-env <file or -> [--backup-run <run>] [--backup-from <env>]
+    [--version <vX.Y.Z>] [--host <name> | --no-domain] [--smtp-... | --no-smtp] [--country <XX>] [--yes]
+```
+
+On a server without an installation it installs a release and restores into it one run of a
+backup: the association's own, or the export a hosting handed over (section 6). The result is the
+same association, its database, files and installation id (`core_instance`, `files/INSTANCE` and
+`INSTANCE_ID` agree), with this server's host name; everyone signs in as before.
+
+- **`--backup-env`:** a file (or `-`, standard input, with `--yes`) of `KEY=VALUE` lines for
+  restic: `RESTIC_REPOSITORY` (a folder on this server, such as an export, or a storage URL),
+  `RESTIC_PASSWORD`, and the storage keys a URL needs. Never on the command line; copied into a
+  private folder for the run and deleted after it, never into the installation.
+- **The run:** the newest complete one, or `--backup-run`; `--backup-from <env>` when the backup
+  was made of another environment name than `site` (an export is always `site`).
+- **The release:** `--version` (default: as without `--restore`), checked before anything is
+  installed: the release must know the backup's migration (`knows-revision`), so it is the
+  backup's version or newer.
+- **Taken from the backup:** the data, the files, the installation id and the three secrets of
+  section 6; the country unless `--country` is given. Not taken: the host name, the mail
+  settings and every other secret, which come from the options (or are made anew).
+- **Asks** only the host name and the mail, like an install; with `--yes` and the options it asks
+  nothing. It refuses the demo mode, the building and the chairman options.
+- **Exit codes:** 0 done, 1 failed (also when the restore fails after the empty installation
+  started: `uninstall.sh --delete-data`, then again), 2 usage, 3 the backup cannot be read, 4 no
+  complete run in it (or not the named one), 5 the release is too old: older than the backup's
+  migration, or from before `--restore` (its `aap-backup` has no `inspect`), 6 this server already
+  has an installation.
