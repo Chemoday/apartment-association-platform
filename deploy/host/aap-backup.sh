@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Backups of one environment (epic E13 R6; docs/DEPLOYMENT.md "Backups"; design docs/BACKLOG.md B-3).
 #
-#   aap-backup <env> backup | verify | restore [--replace-data] [--from <env>] [<run>] | status | prune
+#   aap-backup <env> backup | verify | restore [--replace-data] [--app-secrets-only] [--from <env>]
+#       [<run>] | inspect [--from <env>] [<run>] | export --to <dir> --password-file <file> [--json]
+#       [<run>] | status | prune
 #
 # As root on the host; installed as /opt/aap/bin/aap-backup by bootstrap.sh and install.sh, run by
 # the timers aap-backup@<env> (every 6 hours) and aap-backup-verify@<env> (daily). Turned on by
@@ -16,8 +18,14 @@
 # run with all three is complete. verify and restore use the newest complete run, never a dump
 # cut off half-way.
 #
+# AAP_BACKUP_ENV names another file than <env>/backup.env (install.sh --restore: the backup handed
+# over, read from a file of the operator); AAP_BACKUP_RELEASE names the release whose database
+# image inspect uses before the environment runs one.
+#
 # Exit codes: 0 done, 1 failed, 2 usage, 3 the backup is incomplete (verify), 4 the restore target
-# holds data (pass --replace-data to replace it after a safety snapshot).
+# holds data (pass --replace-data to replace it after a safety snapshot), 5 the repository cannot
+# be read (unreachable, or a wrong password), 6 no complete run (or the named run is not there),
+# 7 the export target exists (a folder not empty, or the password file), 8 not enough free space.
 set -euo pipefail
 
 RESTIC_IMAGE=restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
@@ -27,7 +35,7 @@ VERIFY_READ=5%
 TOOL_LIMITS=(--cpus 1 --memory 1g --pids-limit 200)
 
 usage() {
-    echo "usage: aap-backup <env> backup|verify|restore [--replace-data] [--from <env>] [<run>]|status|prune" >&2
+    echo "usage: aap-backup <env> backup|verify|restore [--replace-data] [--app-secrets-only] [--from <env>] [<run>]|inspect [--from <env>] [<run>]|export --to <dir> --password-file <file> [--json] [<run>]|status|prune" >&2
     exit 2
 }
 [[ $# -ge 2 ]] || usage
@@ -38,9 +46,9 @@ ENV_NAME=$1
 COMMAND=$2
 shift 2
 [[ "$ENV_NAME" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || usage
-case $COMMAND in backup | verify | restore | status | prune) ;; *) usage ;; esac
+case $COMMAND in backup | verify | restore | inspect | export | status | prune) ;; *) usage ;; esac
 ENV_DIR="$AAP_ROOT/$ENV_NAME"
-BACKUP_ENV="$ENV_DIR/backup.env"
+BACKUP_ENV=${AAP_BACKUP_ENV:-$ENV_DIR/backup.env}
 PROJECT="aap-$ENV_NAME"
 SOURCE_PROJECT=$PROJECT  # whose snapshots are read: restore --from <env> reads another's
 DB_CONTAINER="$PROJECT-db-1"
@@ -48,13 +56,24 @@ BACKEND_CONTAINER="$PROJECT-backend-1"
 PRIVATE_NETWORK="${PROJECT}_private"
 RUN_TAG="run-$(date -u +%Y%m%dT%H%M%SZ)"
 
+# inspect, and export with --json, keep standard output for their one JSON line.
+LOG_FD=1
+[[ "$COMMAND" == inspect || ( "$COMMAND" == export && " $* " == *" --json "* ) ]] && LOG_FD=2
 log() {
-    echo "[aap-backup $ENV_NAME $(date -u +%H:%M:%S)] $*"
+    echo "[aap-backup $ENV_NAME $(date -u +%H:%M:%S)] $*" >&"$LOG_FD"
     logger -t aap-backup -- "$ENV_NAME: $*" 2> /dev/null || true
 }
 fail() { log "$*"; exit 1; }
+fail_with() { local code=$1; shift; log "$*"; exit "$code"; }
+EXIT_UNREADABLE=5
+EXIT_NO_RUN=6
+EXIT_TARGET_EXISTS=7
+EXIT_NO_SPACE=8
 
 [[ -f "$BACKUP_ENV" ]] || { log "no $BACKUP_ENV: backups are off for $ENV_NAME"; exit 1; }
+# A command that reads the repository only; it needs no running environment of its own.
+READ_ONLY=false
+case $COMMAND in inspect | export | status) READ_ONLY=true ;; esac
 PING_URL=$(sed -n 's/^BACKUP_PING_URL=//p' "$BACKUP_ENV" | tail -n 1)
 
 # The ping URL is a capability: it goes to curl on stdin, never on a command line.
@@ -78,23 +97,46 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# The release that runs now: its image and its database image.
-SHA=$(cat "$ENV_DIR/current_sha" 2> /dev/null || true)
-[[ -n "$SHA" ]] || fail "$ENV_NAME runs no release yet"
+# The release that runs now (or AAP_BACKUP_RELEASE): its image and its database image. A read-only
+# command does without one, and without the environment's .env.
+SHA=${AAP_BACKUP_RELEASE:-$(cat "$ENV_DIR/current_sha" 2> /dev/null || true)}
 RELEASE_DIR="$AAP_ROOT/releases/$SHA/deploy"
 APP_IMAGE="$IMAGE:$SHA"
-[[ -f "$RELEASE_DIR/docker-compose.deploy.yml" ]] || fail "the release $SHA is not on this host"
-[[ -f "$ENV_DIR/.env" ]] || fail "$ENV_DIR/.env is missing"
-DB_IMAGE=$(sed -n 's/^ *image: *\(postgres:.*\)$/\1/p' "$RELEASE_DIR/docker-compose.deploy.yml")
-[[ -n "$DB_IMAGE" ]] || fail "no database image in $RELEASE_DIR/docker-compose.deploy.yml"
-PGPASSWORD=$(sed -n 's/^POSTGRES_PASSWORD=//p' "$ENV_DIR/.env" | tail -n 1)
-export PGPASSWORD  # passed by name (docker run -e PGPASSWORD), never on a command line
+DB_IMAGE=""
+if [[ -n "$SHA" && -f "$RELEASE_DIR/docker-compose.deploy.yml" ]]; then
+    DB_IMAGE=$(sed -n 's/^ *image: *\(postgres:.*\)$/\1/p' "$RELEASE_DIR/docker-compose.deploy.yml")
+fi
+if [[ "$READ_ONLY" != true ]]; then
+    [[ -n "$SHA" ]] || fail "$ENV_NAME runs no release yet"
+    [[ -f "$RELEASE_DIR/docker-compose.deploy.yml" ]] || fail "the release $SHA is not on this host"
+    [[ -f "$ENV_DIR/.env" ]] || fail "$ENV_DIR/.env is missing"
+    [[ -n "$DB_IMAGE" ]] || fail "no database image in $RELEASE_DIR/docker-compose.deploy.yml"
+    PGPASSWORD=$(sed -n 's/^POSTGRES_PASSWORD=//p' "$ENV_DIR/.env" | tail -n 1)
+    export PGPASSWORD  # passed by name (docker run -e PGPASSWORD), never on a command line
+fi
 
-mkdir -p "$ENV_DIR/.restic-cache"
-RESTIC_MOUNTS=(-v "$ENV_DIR:/src:ro")
+# The cache of restic: the environment's own, or a temporary one before the environment exists.
+if [[ -d "$ENV_DIR" ]]; then
+    RESTIC_CACHE="$ENV_DIR/.restic-cache"
+    mkdir -p "$RESTIC_CACHE"
+else
+    RESTIC_CACHE=$(mktemp -d)
+    CLEANUPS+=("rm -rf '$RESTIC_CACHE'")
+fi
+RESTIC_MOUNTS=()
+[[ -d "$ENV_DIR" ]] && RESTIC_MOUNTS=(-v "$ENV_DIR:/src:ro")
+# A repository in a local folder (an export handed over) is mounted at its own path.
+REPOSITORY_MOUNT=()
+LOCAL_REPOSITORY=$(sed -n 's/^RESTIC_REPOSITORY=//p' "$BACKUP_ENV" | tail -n 1 | tr -d '\r')
+LOCAL_REPOSITORY=${LOCAL_REPOSITORY#local:}  # restic's own spelling of a folder
+if [[ "$LOCAL_REPOSITORY" == /* ]]; then
+    [[ -d "$LOCAL_REPOSITORY" ]] \
+        || fail_with "$EXIT_UNREADABLE" "the repository $LOCAL_REPOSITORY is not a folder on this host"
+    REPOSITORY_MOUNT=(-v "$LOCAL_REPOSITORY:$LOCAL_REPOSITORY")
+fi
 restic() {
     docker run --rm -i "${TOOL_LIMITS[@]}" --env-file "$BACKUP_ENV" --hostname "$PROJECT" \
-        -v "$ENV_DIR/.restic-cache:/root/.cache/restic" "${RESTIC_MOUNTS[@]}" \
+        -v "$RESTIC_CACHE:/root/.cache/restic" "${REPOSITORY_MOUNT[@]}" "${RESTIC_MOUNTS[@]}" \
         "$RESTIC_IMAGE" "$@"
 }
 
@@ -129,7 +171,7 @@ ensure_repository() {
 SNAPSHOTS_JSON=""
 load_snapshots() {
     SNAPSHOTS_JSON=$(restic snapshots --json --host "$SOURCE_PROJECT") \
-        || fail "the repository cannot be reached"
+        || fail_with "$EXIT_UNREADABLE" "the repository cannot be read (unreachable, or a wrong password)"
 }
 
 # Runs from the snapshots: python3 reads SNAPSHOTS_JSON from stdin. A kind with the prefix
@@ -209,9 +251,8 @@ local_dump() {
 
 # The newest complete run that is not a safety run, or the named one (a safety run too):
 # "<db> <files> <config> <run>".
-select_run() {
+select_run() {  # after load_snapshots, in this shell (its failure is exit code 5)
     local wanted=${1:-}
-    load_snapshots
     python3 -c "$RUNS_PY"'
 wanted = sys.argv[1]
 chosen = [r for r in complete if r == wanted] if wanted else [
@@ -227,7 +268,8 @@ print(ids["db"], ids["files"], ids["config"], run)
 do_verify() {
     BACKUP_LOCK_WAIT=${BACKUP_LOCK_WAIT:-3600} lock_host  # within the unit's 3 hours
     local ids status=0
-    ids=$(select_run) || fail "the repository holds no complete backup run yet"
+    load_snapshots
+    ids=$(select_run) || fail_with "$EXIT_NO_RUN" "the repository holds no complete backup run yet"
     read -r db_id files_id _ run <<< "$ids"
     local scratch="$PROJECT-verify"
     CLEANUPS+=("docker rm -f '$scratch-db' > /dev/null 2>&1" \
@@ -275,17 +317,28 @@ do_verify() {
 # and invites the chairman, but nobody has signed up yet) holds none, so a restore fills it.
 target_has_data() {
     local users
+    # query_to_xml runs the count only when the table exists: a plain subquery would be planned,
+    # and fail, on a database without the table (one not migrated yet).
     users=$(pg psql -qtAh db -U app -d app -c "SELECT CASE WHEN to_regclass('core_users') IS NULL \
-THEN 0 ELSE (SELECT count(*) FROM core_users) END") \
+THEN 0 ELSE (xpath('/row/c/text()', query_to_xml('SELECT count(*) AS c FROM core_users', false, \
+true, '')))[1]::text::int END") \
         || fail "the target database cannot be read; nothing was changed"
     [[ "${users//[[:space:]]/}" != "0" ]] && return 0
     [[ -n "$(find "$ENV_DIR/files/blobs" -mindepth 1 -print -quit 2> /dev/null)" ]]
 }
 
-merge_env() {  # $1 the backup's .env: its keys win, the target's other keys stay, its db password
-    local backup=$1 merged="$ENV_DIR/.env.restored"
-    awk -F= -v keep=POSTGRES_PASSWORD '
+# The secrets of the application itself, which its data depends on (signed sessions, keyed hashes
+# of codes and links): the only keys a backup hands to another owner (export, restore
+# --app-secrets-only; task 016 of the operator). Everything else is the server's own.
+APP_SECRETS="JWT_SECRET_KEY AUTH_HASH_SECRET NOTIFICATIONS_HASH_SECRET"
+
+# $1 the backup's .env: its keys win, the target's other keys stay, its db password always; with
+# $2 (a list of names) only those keys of the backup are taken.
+merge_env() {
+    local backup=$1 only=${2:-} merged="$ENV_DIR/.env.restored"
+    awk -F= -v keep=POSTGRES_PASSWORD -v only=" $only " '
         FILENAME == ARGV[1] {
+            if (only != "  " && index(only, " " $1 " ") == 0) next
             if ($1 != keep && $0 ~ /=/) { if (!($1 in value)) order[++n] = $1; value[$1] = $0 }
             next
         }
@@ -299,10 +352,11 @@ merge_env() {  # $1 the backup's .env: its keys win, the target's other keys sta
 }
 
 do_restore() {
-    local replace=false wanted=""
+    local replace=false wanted="" only=""
     while [[ $# -gt 0 ]]; do
         case $1 in
             --replace-data) replace=true; shift ;;
+            --app-secrets-only) only=$APP_SECRETS; shift ;;  # install.sh --restore
             --from)  # the snapshots of another environment of the same repository
                 [[ "${2:-}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || usage
                 SOURCE_PROJECT="aap-$2"; shift 2 ;;
@@ -313,7 +367,9 @@ do_restore() {
     BACKUP_LOCK_WAIT=600 lock_host
     require_database
     local ids
-    ids=$(select_run "$wanted") || fail "no complete backup run ${wanted:+named $wanted }to restore"
+    load_snapshots
+    ids=$(select_run "$wanted") \
+        || fail_with "$EXIT_NO_RUN" "no complete backup run ${wanted:+named $wanted }to restore"
     read -r db_id files_id config_id run <<< "$ids"
     if target_has_data; then
         if [[ "$replace" != true ]]; then
@@ -348,7 +404,7 @@ do_restore() {
     restic restore "$config_id" --target /restore --include /src > /dev/null \
         || fail "the config restore failed"
     RESTIC_MOUNTS=(-v "$ENV_DIR:/src:ro")
-    if [[ -f "$scratch/src/.env" ]]; then merge_env "$scratch/src/.env"; fi
+    if [[ -f "$scratch/src/.env" ]]; then merge_env "$scratch/src/.env" "$only"; fi
     # The installation id travels with the files marker; the settings take it over, the rest of
     # them (host name, IP) belongs to this server.
     local instance_id
@@ -365,6 +421,230 @@ do_restore() {
             || fail "the restored installation did not start"
     fi
     log "done"
+}
+
+# The migration head of a run, from its dump (pg_restore of the database image writes the rows of
+# alembic_version as text); empty without a database image or when the dump has none. pg_restore
+# stops reading once it has the table, so the container drains the rest of the dump, and the head
+# comes from the output, never from the status of the pipe.
+migrations_head() {  # $1: the db snapshot
+    [[ -n "$DB_IMAGE" ]] || return 0
+    { restic dump "$1" /db.dump || true; } \
+        | docker run --rm -i "${TOOL_LIMITS[@]}" --network none --entrypoint sh "$DB_IMAGE" \
+            -c 'pg_restore -f - --data-only -t alembic_version 2> /dev/null; cat > /dev/null' \
+        | awk '/^COPY .*alembic_version/ { copy = 1; next }
+               copy && /^\\\./ { copy = 0 }
+               copy && head == "" { head = $0 }
+               END { print head }' || true
+}
+
+do_inspect() {
+    local wanted=""
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --from)
+                [[ "${2:-}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || usage
+                SOURCE_PROJECT="aap-$2"; shift 2 ;;
+            -*) usage ;;
+            *) wanted=$1; shift ;;
+        esac
+    done
+    load_snapshots
+    local ids db_id config_id run head country
+    ids=$(select_run "$wanted") \
+        || fail_with "$EXIT_NO_RUN" "no complete backup run ${wanted:+named $wanted }in the repository"
+    read -r db_id _ config_id run <<< "$ids"
+    head=$(migrations_head "$db_id")
+    # The country of the installation (a plain setting, EXPORT_SETTINGS), when the run has it.
+    country=$(restic dump "$config_id" /src/settings.env 2> /dev/null \
+        | sed -n 's/^COUNTRY=\([A-Z][A-Z]\)$/\1/p' | tail -n 1) || country=""
+    python3 -c '
+import json, sys
+print(json.dumps({"schema": "backup-inspect/1", "run": sys.argv[1],
+                  "migrations_head": sys.argv[2] or None, "country": sys.argv[3] or None}))
+' "$run" "$head" "$country"
+}
+
+# A clean copy of one run for its owner (task 016 of the operator: an association that leaves the
+# hosting): a new restic repository in <dir> with a new password, the database, the files and a
+# config of only the application's secrets (APP_SECRETS) and the plain settings EXPORT_SETTINGS.
+# It only reads this environment's repository, so the storage key of the backups is enough, and
+# needs neither the stack nor the database. Its snapshots carry the host name aap-site, the name of
+# an association's own installation, so install.sh --restore needs no --from.
+EXPORT_SETTINGS="COUNTRY"
+EXPORT_HOST=aap-site
+SAFE_PATH='^/[A-Za-z0-9._/-]+$'  # the paths of an export: no quotes, spaces or globs
+
+# What an export made, removed by on_exit unless it finished (EXPORT_KEPT).
+EXPORT_TARGET="" EXPORT_PASSWORD="" EXPORT_SCRATCH="" EXPORT_SRC=""
+EXPORT_MADE_TARGET=false EXPORT_MADE_PASSWORD=false EXPORT_MADE_PARENT="" EXPORT_KEPT=false
+export_cleanup() {
+    [[ -z "$EXPORT_SCRATCH" ]] || rm -rf "$EXPORT_SCRATCH"
+    [[ "$EXPORT_KEPT" != true ]] || return 0
+    [[ "$EXPORT_MADE_PASSWORD" != true ]] || rm -f "$EXPORT_PASSWORD"
+    [[ -n "$EXPORT_TARGET" && -d "$EXPORT_TARGET" ]] || return 0
+    if [[ "$EXPORT_MADE_TARGET" == true ]]; then
+        rm -rf "$EXPORT_TARGET"
+    else
+        find "$EXPORT_TARGET" -mindepth 1 -delete
+    fi
+    [[ -z "$EXPORT_MADE_PARENT" ]] || rmdir "$EXPORT_MADE_PARENT" 2> /dev/null || true
+}
+
+exported() {  # restic on the export's repository; EXPORT_SRC (if set) mounted at /src
+    local src_mount=()
+    [[ -n "$EXPORT_SRC" ]] && src_mount=(-v "$EXPORT_SRC:/src:ro")
+    docker run --rm -i "${TOOL_LIMITS[@]}" --hostname "$EXPORT_HOST" \
+        -e RESTIC_REPOSITORY=/export -e RESTIC_PASSWORD_FILE=/password \
+        -v "$EXPORT_TARGET:/export" -v "$EXPORT_PASSWORD:/password:ro" \
+        -v "$RESTIC_CACHE:/root/.cache/restic" "${src_mount[@]}" "$RESTIC_IMAGE" "$@"
+}
+
+restore_size() {  # $1: a snapshot -> its size restored, in bytes
+    restic stats --json --mode restore-size "$1" \
+        | python3 -c 'import json, sys; print(json.load(sys.stdin)["total_size"])'
+}
+
+# The listed keys of a KEY=VALUE file into another; prints the names it found.
+keep_keys() {  # <from> <to> <names>
+    local name found=""
+    : > "$2"
+    for name in $3; do
+        if grep -q "^$name=" "$1" 2> /dev/null; then
+            grep "^$name=" "$1" | tail -n 1 >> "$2"
+            found+="$name "
+        fi
+    done
+    printf '%s' "$found"
+}
+
+# Only the application's secrets and the plain settings of a run's config, as the config snapshot
+# of the export; sets CARRIED_ENV and CARRIED_SETTINGS.
+CARRIED_ENV="" CARRIED_SETTINGS=""
+export_config() {  # $1: the config snapshot, $2: the run
+    install -d -m 700 "$EXPORT_SCRATCH/config" "$EXPORT_SCRATCH/clean"
+    RESTIC_MOUNTS=(-v "$EXPORT_SCRATCH/config:/restore")
+    restic restore "$1" --target /restore --include /src > /dev/null \
+        || fail "the config could not be read"
+    local old_umask
+    old_umask=$(umask)
+    umask 077  # the secrets stay private in the export too
+    CARRIED_ENV=$(keep_keys "$EXPORT_SCRATCH/config/src/.env" "$EXPORT_SCRATCH/clean/.env" \
+        "$APP_SECRETS")
+    umask "$old_umask"
+    local config=(/src/.env)
+    if [[ -f "$EXPORT_SCRATCH/config/src/settings.env" ]]; then
+        CARRIED_SETTINGS=$(keep_keys "$EXPORT_SCRATCH/config/src/settings.env" \
+            "$EXPORT_SCRATCH/clean/settings.env" "$EXPORT_SETTINGS")
+        chmod 644 "$EXPORT_SCRATCH/clean/settings.env"
+        config+=(/src/settings.env)
+    fi
+    rm -rf "$EXPORT_SCRATCH/config"
+    # Last: its presence marks the run complete, as in a backup.
+    EXPORT_SRC="$EXPORT_SCRATCH/clean" exported backup "${config[@]}" --host "$EXPORT_HOST" \
+        --tag config --tag "$2" --quiet || fail "the config could not be exported"
+    rm -rf "$EXPORT_SCRATCH/clean"
+}
+
+do_export() {
+    local json=false wanted=""
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --to) EXPORT_TARGET=${2:-}; shift 2 || usage ;;
+            --password-file) EXPORT_PASSWORD=${2:-}; shift 2 || usage ;;
+            --json) json=true; shift ;;
+            -*) usage ;;
+            *) wanted=$1; shift ;;
+        esac
+    done
+    [[ "$EXPORT_TARGET" =~ $SAFE_PATH && "$EXPORT_PASSWORD" =~ $SAFE_PATH ]] || usage
+    # One spelling of each path (no trailing slash, no . or //), so the checks below hold.
+    EXPORT_TARGET=$(realpath -m -- "$EXPORT_TARGET")
+    EXPORT_PASSWORD=$(realpath -m -- "$EXPORT_PASSWORD")
+    # The password never travels with the folder it opens.
+    [[ "$EXPORT_PASSWORD/" != "$EXPORT_TARGET/"* ]] || usage
+    [[ ! -L "$EXPORT_TARGET" ]] || fail_with "$EXIT_TARGET_EXISTS" "$EXPORT_TARGET is a link"
+    if [[ -e "$EXPORT_TARGET" && ! -d "$EXPORT_TARGET" ]] \
+        || [[ -n "$(find "$EXPORT_TARGET" -mindepth 1 -print -quit 2> /dev/null)" ]]; then
+        fail_with "$EXIT_TARGET_EXISTS" "$EXPORT_TARGET exists and is not an empty folder"
+    fi
+    [[ ! -e "$EXPORT_PASSWORD" ]] || fail_with "$EXIT_TARGET_EXISTS" "$EXPORT_PASSWORD exists"
+    load_snapshots
+    local ids db_id files_id config_id run
+    ids=$(select_run "$wanted") \
+        || fail_with "$EXIT_NO_RUN" "no complete backup run ${wanted:+named $wanted }to export"
+    read -r db_id files_id config_id run <<< "$ids"
+
+    local db_bytes files_bytes parent free needed
+    db_bytes=$(restore_size "$db_id") || fail "the size of $run cannot be read"
+    files_bytes=$(restore_size "$files_id") || fail "the size of $run cannot be read"
+    parent=$(dirname "$EXPORT_TARGET")
+    CLEANUPS+=(export_cleanup)
+    if [[ ! -d "$parent" ]]; then
+        install -d -m 700 "$parent" || fail "the folder $parent cannot be made"
+        EXPORT_MADE_PARENT=$parent  # removed again on failure, when it is empty
+    fi
+    # The files pass through a temporary folder next to the target, so they count twice.
+    free=$(df --output=avail -B1 "$parent" | tail -n 1 | tr -d '[:space:]')
+    needed=$(( (db_bytes + 2 * files_bytes) * 11 / 10 ))
+    (( free >= needed )) || fail_with "$EXIT_NO_SPACE" \
+        "not enough free space in $parent: $needed bytes needed, $free free"
+
+    # From here on a failure removes what the export made.
+    [[ -e "$EXPORT_TARGET" ]] || EXPORT_MADE_TARGET=true
+    install -d -m 700 "$EXPORT_TARGET"
+    ( umask 077; set -o noclobber; head -c 32 /dev/urandom | base64 | tr -d '/+=\n' \
+        > "$EXPORT_PASSWORD" ) || fail "$EXPORT_PASSWORD could not be written"
+    EXPORT_MADE_PASSWORD=true
+    EXPORT_SCRATCH=$(mktemp -d "$parent/.aap-export.XXXXXX")
+    log "a new repository in $EXPORT_TARGET"
+    exported init > /dev/null || fail "the new repository could not be created"
+    log "the database of $run"
+    restic dump "$db_id" /db.dump \
+        | exported backup --stdin --stdin-filename db.dump --host "$EXPORT_HOST" \
+            --tag db --tag "$run" --quiet || fail "the database could not be exported"
+    log "the files of $run"
+    install -d -m 700 "$EXPORT_SCRATCH/files"
+    RESTIC_MOUNTS=(-v "$EXPORT_SCRATCH/files:/restore")
+    restic restore "$files_id" --target /restore --include /src/files > /dev/null \
+        || fail "the files could not be read"
+    local paths=(/src/files/blobs)
+    [[ -e "$EXPORT_SCRATCH/files/src/files/INSTANCE" ]] && paths+=(/src/files/INSTANCE)
+    mkdir -p "$EXPORT_SCRATCH/files/src/files/blobs"
+    EXPORT_SRC="$EXPORT_SCRATCH/files/src" exported backup "${paths[@]}" --host "$EXPORT_HOST" \
+        --tag files --tag "$run" --quiet || fail "the files could not be exported"
+    rm -rf "$EXPORT_SCRATCH/files"
+    log "the application's secrets and the plain settings of $run"
+    export_config "$config_id" "$run"
+
+    local head snapshots
+    head=$(migrations_head "$db_id")
+    snapshots=$(exported snapshots --json) || fail "the new repository cannot be read"
+    python3 -c '
+import json, sys
+snaps = json.loads(sys.argv[1])
+ids = {}
+for snap in snaps:
+    for tag in snap.get("tags") or []:
+        if tag in ("db", "files", "config"):
+            ids[tag] = snap["short_id"]
+db_bytes, files_bytes = int(sys.argv[4]), int(sys.argv[5])
+report = {
+    "schema": "backup-export/1", "run": sys.argv[2], "repository": sys.argv[3],
+    "snapshots": ids,
+    "sizes": {"db_bytes": db_bytes, "files_bytes": files_bytes,
+              "total_bytes": db_bytes + files_bytes},
+    "carried": {"env": sys.argv[6].split(), "settings": sys.argv[7].split()},
+    "migrations_head": sys.argv[8] or None,
+}
+if sys.argv[9] == "true":
+    print(json.dumps(report))
+else:
+    print("exported %s to %s (%d bytes); the password is in the file you named"
+          % (report["run"], report["repository"], db_bytes + files_bytes))
+' "$snapshots" "$run" "$EXPORT_TARGET" "$db_bytes" "$files_bytes" "$CARRIED_ENV" \
+        "$CARRIED_SETTINGS" "$head" "$json" || fail "the report could not be written"
+    EXPORT_KEPT=true
 }
 
 do_status() {
@@ -406,6 +686,8 @@ case $COMMAND in
     backup) [[ $# -eq 0 ]] || usage; do_backup ;;
     verify) [[ $# -eq 0 ]] || usage; do_verify ;;
     restore) do_restore "$@" ;;
+    inspect) do_inspect "$@" ;;
+    export) do_export "$@" ;;
     status) [[ $# -eq 0 ]] || usage; do_status ;;
     prune) [[ $# -eq 0 ]] || usage; do_prune ;;
 esac

@@ -134,7 +134,8 @@ the invitation by e-mail.
 - **Which version runs:** the last line of `/opt/aap/install.log` that says `deploy ok`, or
   `cat /opt/aap/releases/$(cat /opt/aap/site/current_sha)/VERSION`.
 - **Where things are:** everything lives in `/opt/aap`. `/opt/aap/install.log` records what the
-  installer and the updates did; it holds no passwords, no e-mail addresses and no links.
+  installer and the updates did; it holds no passwords, no e-mail addresses and no links. After a
+  move from a backup, `/opt/aap/restore.log` (readable by root only) holds the restore's output.
 - **Start over** (deletes all data of the site): `bash /opt/aap/bin/uninstall.sh --delete-data`.
 
 ## Without questions
@@ -151,3 +152,32 @@ bash install.sh --yes --host kyhistu.example.ee --mode real \
 
 `bash install.sh --help` lists every option. The SMTP password is read from a file (or typed),
 never taken from the command line, so it never lands in the shell history.
+
+## Moving to this server: from a backup or from a hosting
+
+A fresh server can take over an existing association, with all its data, in one command: after a
+server was lost (from your own backup), or when you leave a hosting (from the export the hosting
+hands you: a folder and its password). Put the backup's settings in a file only root can read
+(`chmod 600`). For an export, the folder and its password:
+
+```
+RESTIC_REPOSITORY=/root/export
+RESTIC_PASSWORD=<the password>
+```
+
+For your own backups, the four lines of your `backup.env` (above): the `s3:https://...` address,
+its password and the two lines of the storage key.
+
+then, on the new server:
+
+```sh
+bash install.sh --restore --backup-env /root/backup.env
+```
+
+It checks the backup before it installs anything, then asks for the site's name and the e-mail
+settings, like an install, and nothing about the building or the chairman: they come from the
+backup. Everyone signs in as before. Point the site's name at the new server afterwards. The
+version installed is never older than the backup (give a newer one with `--version` if asked).
+`--backup-run <run>` takes another run than the newest. The file with the password is copied
+for the run only; delete it afterwards and set up your own backups (above). Exit codes and the
+details: docs/CONTRACT.md section 7.

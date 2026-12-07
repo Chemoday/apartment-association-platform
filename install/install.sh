@@ -8,6 +8,12 @@
 # Three phases: prepare without questions (checks, Docker, the release and its image), the
 # questions (or their flags), then the install on its own. Re-running keeps every secret and all
 # data. The install log never holds a secret, an e-mail address, a link or the building's address.
+#
+# --restore installs on a fresh server an association whose data comes from a backup (its own, or
+# the export its hosting handed over): the same data, files and installation id, with this
+# server's host name (docs/CONTRACT.md section 7). Exit codes: 0 done, 1 failed, 2 usage, 3 the
+# backup cannot be read, 4 no complete run in it (or not the named one), 5 the release is too old
+# (older than the backup, or from before --restore), 6 this server already has an installation.
 set -euo pipefail
 # Files this script writes without an explicit mode (edge/.env, the apt source) stay private to
 # root even under a loose umask; secrets get 077 on their own.
@@ -48,6 +54,14 @@ say() { printf '%s\n' "$*"; }
 step() { printf '\n==> %s\n' "$*"; }
 # The log gets only the first word of the reason (host, smtp, ...), never the rest of the message.
 die() { printf 'install: %s\n' "$*" >&2; log_line "stopped ${1%%[: ]*}"; exit 1; }
+die_code() { local code=$1; shift; printf 'install: %s\n' "$*" >&2; log_line "stopped ${1%%[: ]*}"; exit "$code"; }
+EXIT_BACKUP_UNREADABLE=3
+EXIT_BACKUP_NO_RUN=4
+EXIT_RELEASE_TOO_OLD=5
+EXIT_ALREADY_INSTALLED=6
+# The codes of the release's aap-backup that --restore turns into its own (docs/CONTRACT.md 6).
+BACKUP_USAGE=2 BACKUP_UNREADABLE=5 BACKUP_NO_RUN=6
+RELEASE_UNKNOWN_REVISION=3  # python -m src.app.backup knows-revision
 
 # One line per step. Callers pass only step names, outcomes and commit ids: never a secret, an
 # e-mail address, a link or an address (docs/DEPLOYMENT.md, "The install log and the screen").
@@ -82,6 +96,15 @@ Usage: bash install.sh [--yes] [options]
   --smtp-password-file <f>  a file holding the SMTP password (never pass it on the command line)
   --no-smtp                 no e-mail (or remove it on a re-run)
   --tls-internal            Caddy's own certificates, only for tests without public DNS
+  --restore                 a fresh server takes over an association from a backup (its data,
+                            files and installation id); no building or chairman questions
+  --backup-env <file|->     with --restore: KEY=VALUE lines of restic (RESTIC_REPOSITORY, a
+                            folder or a storage URL; RESTIC_PASSWORD; the storage keys); - reads
+                            them from standard input (with --yes). Never on the command line
+  --backup-run <run>        with --restore: this run, e.g. run-20261207T060000Z (default: the
+                            newest complete one)
+  --backup-from <env>       with --restore: the environment the backup was made of (default:
+                            site, which is also what an export holds)
   --help                    this text
 EOF
 }
@@ -98,6 +121,8 @@ A_MODE=""
 A_ADDRESS="" A_BUILDING_CODE="" A_NAME="" A_REGISTRY_CODE="" A_COUNTRY=""
 A_CHAIRMAN="" A_INVITE=false
 A_SMTP_HOST="" A_SMTP_PORT="" A_SMTP_USER="" A_SMTP_FROM="" A_SMTP_PASSWORD_FILE="" A_NO_SMTP=false
+A_RESTORE=false A_BACKUP_ENV="" A_BACKUP_RUN="" A_BACKUP_FROM=""
+BACKUP_ENV_FILE="" BACKUP_RUN="" BACKUP_HEAD="" BACKUP_COUNTRY="" WORK_DIR=""
 A_TLS_INTERNAL=false
 
 parse_args() {
@@ -128,6 +153,10 @@ parse_args() {
                 exit 2 ;;
             --no-smtp) A_NO_SMTP=true; shift ;;
             --tls-internal) A_TLS_INTERNAL=true; shift ;;
+            --restore) A_RESTORE=true; shift ;;
+            --backup-env) A_BACKUP_ENV=${2:?--backup-env needs a file or -}; shift 2 ;;
+            --backup-run) A_BACKUP_RUN=${2:?--backup-run needs a run}; shift 2 ;;
+            --backup-from) A_BACKUP_FROM=${2:?--backup-from needs an environment}; shift 2 ;;
             --help|-h) usage; exit 0 ;;
             *) say "install: unknown option $1 (see --help)" >&2; exit 2 ;;
         esac
@@ -142,6 +171,32 @@ parse_args() {
     fi
     if [[ -n "$A_VERSION" && -n "$REF" ]]; then
         say "install: give --version or --ref, not both" >&2
+        exit 2
+    fi
+    check_restore_args
+}
+
+# --restore takes the association from the backup: nothing about the building or the chairman.
+check_restore_args() {
+    if ! $A_RESTORE; then
+        if [[ -n "$A_BACKUP_ENV$A_BACKUP_RUN$A_BACKUP_FROM" ]]; then
+            say "install: --backup-env, --backup-run and --backup-from go with --restore" >&2
+            exit 2
+        fi
+        return 0
+    fi
+    local problem=""
+    [[ -n "$A_BACKUP_ENV" ]] || problem="--restore needs --backup-env"
+    [[ -z "$A_MODE" || "$A_MODE" == real ]] || problem="--restore installs the real installation, not a demo"
+    [[ -z "$A_ADDRESS$A_BUILDING_CODE$A_NAME$A_REGISTRY_CODE$A_CHAIRMAN" ]] && ! $A_INVITE \
+        || problem="--restore takes the building and the people from the backup"
+    [[ "$A_BACKUP_ENV" != - ]] || $YES || problem="--backup-env - reads standard input: give --yes"
+    [[ -z "$A_BACKUP_RUN" || "$A_BACKUP_RUN" =~ ^run-[0-9]{8}T[0-9]{6}Z$ ]] \
+        || problem="--backup-run looks like run-20261207T060000Z"
+    [[ -z "$A_BACKUP_FROM" || "$A_BACKUP_FROM" =~ ^[a-z][a-z0-9-]{0,31}$ ]] \
+        || problem="--backup-from must be an environment name"
+    if [[ -n "$problem" ]]; then
+        say "install: $problem" >&2
         exit 2
     fi
 }
@@ -241,6 +296,7 @@ ensure_packages() {
     command -v curl > /dev/null || missing+=(curl)
     command -v openssl > /dev/null || missing+=(openssl)
     command -v flock > /dev/null || missing+=(util-linux)
+    command -v python3 > /dev/null || missing+=(python3)  # aap-backup and --restore read JSON
     [[ -d /etc/ssl/certs ]] || missing+=(ca-certificates)
     [[ ${#missing[@]} -eq 0 ]] && return 0
     say "installing ${missing[*]}"
@@ -688,8 +744,13 @@ confirm() {
     say "  version    $(describe_release "$REF" "$VERSION")"
     say "  site       https://$SITE_HOST"
     say "  mode       $MODE"
+    if $A_RESTORE; then
+        say "  restore    $BACKUP_RUN of the backup (its data, files and installation id)"
+    fi
     if [[ "$MODE" == real ]]; then
-        if $BUILDING_KNOWN; then
+        if $A_RESTORE; then
+            :
+        elif $BUILDING_KNOWN; then
             say "  building   kept as it is"
         else
             say "  building   $ASSOCIATION_NAME, $BUILDING_ADDRESS"
@@ -1010,11 +1071,120 @@ finish() {
     say "  The log: $LOG_FILE"
 }
 
+# The option, else the previous install's, else the backup's (--restore), else Estonia.
+default_country() {
+    local country=${A_COUNTRY:-${P_COUNTRY:-${BACKUP_COUNTRY:-EE}}}
+    printf '%s\n' "${country^^}"
+}
+
+# --- Restore (--restore) -------------------------------------------------------------------------
+
+# Only into a fresh server: a re-run or an update keeps its data and never restores over it.
+prepare_restore() {
+    RUN_KIND=restore
+    [[ ! -f "$SETTINGS_FILE" ]] || die_code "$EXIT_ALREADY_INSTALLED" "restore: this server already has an installation; --restore needs a fresh server"
+    stage_backup_env
+}
+
+# The backup's restic settings, copied once into a private folder that goes away with this run;
+# never into the installation, so the hosting's storage stays the hosting's.
+stage_backup_env() {
+    WORK_DIR=$(mktemp -d)
+    chmod 700 "$WORK_DIR"
+    trap 'rm -rf "$WORK_DIR"' EXIT
+    BACKUP_ENV_FILE="$WORK_DIR/backup.env"
+    # A file written on another system may end its lines with CR: restic would take it literally.
+    if [[ "$A_BACKUP_ENV" == - ]]; then
+        (umask 077; tr -d '\r' > "$BACKUP_ENV_FILE")
+    else
+        [[ -f "$A_BACKUP_ENV" && -r "$A_BACKUP_ENV" ]] || die "restore: cannot read $A_BACKUP_ENV"
+        (umask 077; tr -d '\r' < "$A_BACKUP_ENV" > "$BACKUP_ENV_FILE")
+    fi
+    grep -q '^RESTIC_REPOSITORY=.' "$BACKUP_ENV_FILE" && grep -q '^RESTIC_PASSWORD=.' "$BACKUP_ENV_FILE" \
+        || die_code "$EXIT_BACKUP_UNREADABLE" "restore: the backup settings need RESTIC_REPOSITORY and RESTIC_PASSWORD"
+    printf 'AAP_ROOT=%s\nIMAGE=%s\n' "$AAP_ROOT" "$IMAGE" > "$WORK_DIR/aap.conf"
+}
+
+# The release's own backup script, on this run's settings.
+backup_tool() {  # <command> [arguments]
+    AAP_CONF="$WORK_DIR/aap.conf" AAP_BACKUP_ENV="$BACKUP_ENV_FILE" AAP_BACKUP_RELEASE="$REF" \
+        bash "$AAP_ROOT/releases/$REF/deploy/host/aap-backup.sh" "$ENV_NAME" "$@"
+}
+
+# Before anything is installed: the run, its migration head and country; the release must know
+# the head (a database newer than its code would run on an old release, docs/DEPLOYMENT.md
+# "Rollback").
+inspect_backup() {
+    local output status=0 from=()
+    [[ -n "$A_BACKUP_FROM" ]] && from=(--from "$A_BACKUP_FROM")
+    output=$(backup_tool inspect "${from[@]}" ${A_BACKUP_RUN:+"$A_BACKUP_RUN"} 2> "$WORK_DIR/inspect.log") \
+        || status=$?
+    case $status in
+        0) ;;
+        "$BACKUP_UNREADABLE") die_code "$EXIT_BACKUP_UNREADABLE" "restore: the backup cannot be read (the repository is not reachable, or the password is wrong)" ;;
+        "$BACKUP_NO_RUN") die_code "$EXIT_BACKUP_NO_RUN" "restore: the backup holds no complete run${A_BACKUP_RUN:+ named $A_BACKUP_RUN}" ;;
+        "$BACKUP_USAGE") die_code "$EXIT_RELEASE_TOO_OLD" "restore: $(describe_release "$REF" "$VERSION") cannot restore (it predates --restore); install a newer version (--version)" ;;
+        *) tail -n 5 "$WORK_DIR/inspect.log" >&2; die "restore: the backup could not be inspected" ;;
+    esac
+    read -r BACKUP_RUN BACKUP_HEAD BACKUP_COUNTRY < <(python3 -c '
+import json, sys
+report = json.loads(sys.stdin.read())
+print(report["run"], report.get("migrations_head") or "-", report.get("country") or "-")
+' <<< "$output") || die "restore: the backup's report cannot be read"
+    [[ "$BACKUP_HEAD" != - ]] || die "restore: the migration head of $BACKUP_RUN cannot be read"
+    [[ "$BACKUP_COUNTRY" != - ]] || BACKUP_COUNTRY=""
+    status=0
+    docker run --rm --entrypoint python "$IMAGE:$REF" -m src.app.backup knows-revision "$BACKUP_HEAD" \
+        > /dev/null 2>&1 || status=$?
+    case $status in
+        0) ;;
+        "$RELEASE_UNKNOWN_REVISION") die_code "$EXIT_RELEASE_TOO_OLD" "restore: $(describe_release "$REF" "$VERSION") is older than the backup $BACKUP_RUN (its migration $BACKUP_HEAD); install a newer version (--version)" ;;
+        *) die "restore: the release could not check the backup's migration" ;;
+    esac
+    log_line "backup ok run=$BACKUP_RUN head=$BACKUP_HEAD"
+}
+
+# After the empty installation runs: its data, files and installation id from the backup, and of
+# the backup's secrets only the application's own (aap-backup restore --app-secrets-only).
+# Its output stays next to install.log, readable by root only: the steps, the deploy and the
+# tools' errors (an error of pg_restore may quote a value of the data).
+RESTORE_LOG="$AAP_ROOT/restore.log"
+restore_backup() {
+    local status=0 from=()
+    : > "$RESTORE_LOG"
+    chmod 600 "$RESTORE_LOG"
+    [[ -n "$A_BACKUP_FROM" ]] && from=(--from "$A_BACKUP_FROM")
+    say "restoring $BACKUP_RUN (the database, the files and the installation id)"
+    AAP_CONF="$AAP_ROOT/aap.conf" AAP_BACKUP_ENV="$BACKUP_ENV_FILE" \
+        bash "$AAP_ROOT/releases/$REF/deploy/host/aap-backup.sh" "$ENV_NAME" restore \
+        --app-secrets-only "${from[@]}" "$BACKUP_RUN" > "$RESTORE_LOG" 2>&1 || status=$?
+    case $status in
+        0) ;;
+        "$BACKUP_UNREADABLE") die_code "$EXIT_BACKUP_UNREADABLE" "restore: the backup cannot be read any more" ;;
+        "$BACKUP_NO_RUN") die_code "$EXIT_BACKUP_NO_RUN" "restore: the run $BACKUP_RUN is no longer in the backup" ;;
+        *) tail -n 15 "$RESTORE_LOG" >&2; die "restore: the restore failed (all of it in $RESTORE_LOG); the server holds an empty installation (bash $AAP_ROOT/bin/uninstall.sh --delete-data, then try again)" ;;
+    esac
+    log_line "restore ok run=$BACKUP_RUN"
+}
+
+restore_finish() {
+    step "Done"
+    say "Done: https://$SITE_HOST ($(describe_release "$REF" "$VERSION")), the association of the backup $BACKUP_RUN"
+    say ""
+    say "Everyone signs in as before: accounts, apartments, readings, posts and files came with it."
+    say "Next steps:"
+    say "  1. Point the site's name at this server, if it moved (the old address stops working)."
+    [[ -n "$SMTP_HOST" ]] || say "  2. Set the e-mail (run bash $AAP_ROOT/bin/install.sh again): without it no one gets a sign-in link or a notification."
+    say "  3. Backups of this server: docs/DEPLOYMENT.md \"Backups\" (the backup you restored from stays where it was)."
+    say "  The log: $LOG_FILE"
+}
+
 main() {
     parse_args "$@"
     step "Preparing the server (no questions yet)"
     check_server
     load_previous
+    $A_RESTORE && prepare_restore
     log_line "start"
     check_ports
     ensure_packages
@@ -1024,17 +1194,19 @@ main() {
     fetch_release
     VERSION=$(release_version "$REF")
     pull_image
+    $A_RESTORE && inspect_backup
     detect_public_ip
 
     step "Questions"
     ask_host
-    ask_mode
-    COUNTRY=${A_COUNTRY:-${P_COUNTRY:-EE}}
-    COUNTRY=${COUNTRY^^}
+    if $A_RESTORE; then MODE=real; else ask_mode; fi
+    COUNTRY=$(default_country)
     BUILDING_KNOWN=true ASSOCIATION_NAME="" BUILDING_ADDRESS="" REGISTRY_CODE=""
     CHAIRMAN_EMAIL="" INVITE=false SMTP_HOST="" SMTP_PORT="" SMTP_USERNAME="" SMTP_FROM=""
     SMTP_PASSWORD_NEW=""
-    if [[ "$MODE" == real ]]; then
+    if $A_RESTORE; then
+        ask_smtp
+    elif [[ "$MODE" == real ]]; then
         ask_building
         ask_chairman
         ask_smtp
@@ -1053,6 +1225,12 @@ main() {
     say "starting the site (a few minutes on the first run)"
     deploy_release
     install_bin
+    if $A_RESTORE; then
+        restore_backup
+        log_line "done"
+        restore_finish
+        return 0
+    fi
     create_building
     write_building_template
     invite_chairman
