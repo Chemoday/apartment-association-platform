@@ -23,12 +23,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import Settings
 from src.core.database import DbSession
 from src.core.exceptions import DomainError
+from src.core.months import UtcMonth
 from src.modules.ai.models import AiUsageMonth, AiUserUsage
 from src.modules.ai.policies import day_start, hour_start, month_start, wait_for
 from src.modules.ai.schemas import AiLimits, QuotaReason
 from src.plugins.registry import AiProviderError, AiUsage, Capability, PluginRegistry
 
-__all__ = ["AiGate", "ai_unavailable", "get_ai_gate", "is_ai_unavailable"]
+__all__ = [
+    "AiGate",
+    "ai_unavailable",
+    "get_ai_gate",
+    "is_ai_unavailable",
+    "translation_usage",
+]
 
 logger = structlog.get_logger(__name__)
 _meter = metrics.get_meter(__name__)
@@ -219,3 +226,16 @@ def get_ai_gate(request: Request, session: DbSession) -> AiGate:
     """FastAPI dependency: the gate over the request's session and the app's semaphore."""
     state = request.app.state
     return AiGate(session, state.plugin_registry, state.settings, state.ai_semaphore)
+
+
+async def translation_usage(session: AsyncSession, month: UtcMonth) -> dict[str, int]:
+    """Characters charged to translation and calls to the provider in the month (stats/1)."""
+    row = (
+        await session.execute(
+            select(AiUsageMonth.units, AiUsageMonth.calls).where(
+                AiUsageMonth.capability == Capability.TRANSLATION.value,
+                AiUsageMonth.month == month.first_day,
+            )
+        )
+    ).first()
+    return {"characters": int(row.units) if row else 0, "calls": int(row.calls) if row else 0}

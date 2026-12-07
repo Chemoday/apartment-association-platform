@@ -10,6 +10,7 @@ from src.modules.property.service.end_requests import EndRequestService
 from src.modules.property.service.memberships import LastChairmanError, MembershipService
 from src.modules.property.service.people import PeopleService
 from src.modules.property.service.profile import ProfileService
+from src.modules.property.service.stats import account_counts
 
 __all__ = [
     "AudienceService",
@@ -22,6 +23,7 @@ __all__ = [
     "PeopleService",
     "ProfileService",
     "UNKNOWN_AUTHOR_BADGE",
+    "account_counts",
     "get_building_service",
     "get_profile_service",
 ]

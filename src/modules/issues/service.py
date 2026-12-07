@@ -27,7 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
+from src.core.months import UtcMonth
 from src.core.translatable import TranslatableText
+from src.core.usage import rows_in_month
 from src.modules.building_settings.service import BuildingSettings
 from src.modules.files.schemas import FileDTO, FilePurpose, PhotoVariant
 from src.modules.files.service import (
@@ -958,3 +960,8 @@ def get_issues_service(
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> IssuesService:
     return IssuesService(session, outbox, get_file_store_factory(request)(session))
+
+
+async def usage_counts(session: AsyncSession, month: UtcMonth) -> dict[str, int]:
+    """The issues reported in the month, for stats/1 (a count, never who)."""
+    return {"issues_reported": await rows_in_month(session, Issue.created_at, month)}

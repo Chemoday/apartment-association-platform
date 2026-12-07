@@ -40,6 +40,9 @@ REFRESH_COOKIE_PATH = "/api/v1/auth"
 CSRF_HEADER = "X-Requested-With"
 # Expired or revoked sessions are kept this long for the sessions list, then deleted.
 SESSION_RETENTION = timedelta(days=7)
+# stats/1 `active_last_7_days`: accounts with a session used this recently. An ended session is
+# deleted SESSION_RETENTION after it ends, so the kept sessions answer for at most that long.
+ACTIVE_WINDOW = timedelta(days=7)
 EMAIL_PLUGIN = "common.email_smtp"
 
 # Sign-in links (docs/API.md 7): valid this long, and the silent limits on asking for them.

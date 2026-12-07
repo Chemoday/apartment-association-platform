@@ -428,7 +428,7 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
 
 ---
 
-## 6. Core infrastructure (`src/core`): durable domain events, the installation marker and the write probe
+## 6. Core infrastructure (`src/core`): durable domain events, the installation marker, the write probe and the usage counters
 
 *`src/core/` holds no domain models, but it owns these infrastructure tables: the persistent part of the event outbox (docs/BACKEND_CONVENTIONS.md 2.B) and the installation marker (epic E13, task R1). Their models live in `src/core/` and are listed in `src/app/models_registry.py`.*
 
@@ -471,6 +471,22 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
 | :--- | :--- | :--- | :--- |
 | `id` | `SMALLINT` | `PK, CHECK (id = 1)` | Always 1; the migration inserts the row, and the probe puts it back if it is missing |
 | `checked_at` | `TIMESTAMPTZ` | `NOT NULL` | The time of the last successful write probe |
+
+### Table: `core_usage_months` (task stats/1; migration 044)
+*(Counters per UTC month of what the installation keeps no rows of, for the statistics `stats/1` (docs/API.md section 17): e-mails, which leave no row of their own on every path, and chat messages, which live 2 hours. Counts only: no address, no text, no user.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `counter` | `VARCHAR(32)` | `PK, CHECK IN ('EMAIL_SENT', 'EMAIL_FAILED', 'CHAT_MESSAGES')` | What is counted; a new counter changes the check in its own migration |
+| `month` | `DATE` | `PK, CHECK (day 1)` | The first day of the UTC month |
+| `value` | `BIGINT` | `NOT NULL, CHECK >= 0` | The count so far |
+
+- `EMAIL_SENT` and `EMAIL_FAILED` are added by the e-mail channel itself after each attempt
+  (`PluginRegistry.count_email`), so every path counts: notifications, sign-in links,
+  invitations, test e-mails. The count is written by a task of its own in a short transaction,
+  after the attempt and outside it: a failure or a slow database is logged and never fails or
+  delays the e-mail.
+- `CHAT_MESSAGES` is added in the transaction that stores the message.
+- **Retention:** none; one row per counter and month.
 
 ---
 

@@ -8,7 +8,9 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.months import UtcMonth
 from src.core.security import DEMO_USER_HEADER
+from src.core.usage import UsageCounter, usage_of_month
 from src.modules.building_settings.models import BuildingSettingRecord
 from src.modules.chat.models import ChatMessage
 from src.modules.chat.purge import PURGE_LOCK_KEY, purge_tick
@@ -199,6 +201,19 @@ async def test_the_text_is_one_to_five_hundred_characters(
         MESSAGES, json={"body": "hi", "pinned": True}, headers=as_user(world.owner_14)
     )
     assert unknown.status_code == 422
+
+
+async def test_each_message_counts_for_the_statistics_without_its_author(
+    api_client: AsyncClient, world: IssueWorld, db_session: AsyncSession
+) -> None:
+    """stats/1 counts chat messages per month (they live 2 hours); a refused one does not count."""
+    await turn(api_client, world, on=True)
+    assert (await post(api_client, world.owner_14)).status_code == 201
+    assert (await post(api_client, world.tenant_2, "Me too")).status_code == 201
+    assert (await post(api_client, world.owner_14, "x" * 501)).status_code == 422
+
+    month = UtcMonth.of(datetime.now(UTC))
+    assert (await usage_of_month(db_session, month))[UsageCounter.CHAT_MESSAGES] == 2
 
 
 async def test_ten_messages_a_minute_per_person(api_client: AsyncClient, world: IssueWorld) -> None:

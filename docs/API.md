@@ -3941,3 +3941,85 @@ session. Design: docs/epics/E17_OPERATIONS_READINESS.md, H3 and H4.
   `DATABASE_ERROR`, `FILES_NOT_WRITABLE`, `SMTP_AUTH_FAILED`, `SMTP_UNAVAILABLE`,
   `SMTP_NOT_SUPPORTED`. Never an exception text, an address or a host name.
 - Technical fields only: no names, e-mail addresses, counts of people or texts.
+
+## 17. Statistics of an installation (`src/app/stats`), task stats/1
+An operator command, not an endpoint: `uv run python -m src.app.stats [--json]` (in a container:
+`docker exec aap-<env>-backend-1 python -m src.app.stats --json`). For the operator of the
+installation: its costs, how far it is within a hosting package, and whether its features are
+used. Nothing faces a network. Computed on each run from a few counting queries and a walk of the
+files directory; reading it a few times an hour costs nothing worth noting.
+
+- **Output and exit codes** (docs/CONTRACT.md section 5): 0 with the numbers; 12 without a
+  database connection; 5 on an unexpected error. Without `--json` the same numbers as text for a
+  person. With `--json` the `result` of the `operator-command/1` line is the object below, whose
+  own `schema` is `stats/1`.
+- **Counts, never people.** Every value is a number or a period: no name, e-mail address,
+  apartment number, text or id. Counts that concern people (accounts, actions) are given exactly,
+  with no threshold (owner decision of 2026-12-07); they tell whether the site is used, not who
+  uses it. Nothing is recorded per person for them: they are counted from what the installation
+  already keeps.
+
+```json
+{
+  "schema": "stats/1",
+  "computed_at": "2026-12-07T10:15:00Z",
+  "database": {"bytes": 48234496},
+  "files": {"bytes": 10485760, "count": 412},
+  "accounts": {
+    "users": 38, "chairmen": 1, "board": 2, "accountants": 1, "active_last_7_days": 21,
+    "apartments": 24, "apartments_with_members": 17, "open_invitations": 3
+  },
+  "limits": {"translation_characters_per_month": 300000},
+  "last_24_hours": {"outbox_published": 57, "outbox_failed": 0},
+  "months": [
+    {
+      "month": "2026-12",
+      "email": {"sent": 120, "failed": 3},
+      "translation": {"characters": 84210, "calls": 310},
+      "usage": {
+        "readings_submitted": 61, "issues_reported": 4, "comments": 12,
+        "official_notices": 2, "emergency_alerts": 0, "forum_topics": 3, "board_topics": 1,
+        "apartment_threads": 2, "chat_messages": 40, "polls_opened": 1, "ballots_cast": 15,
+        "documents_added": 1, "files_added": 9, "maintenance_log_entries": 3
+      }
+    },
+    {"month": "2026-11", "email": {"sent": 0, "failed": 0}, "...": "the same fields"}
+  ]
+}
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `computed_at` | When the numbers were computed (UTC) |
+| `database.bytes` | The size of the installation's database (`pg_database_size`) |
+| `files.bytes` | Every byte under `FILES_DIR` on disk: originals, their variants (previews) and unfinished uploads |
+| `files.count` | Stored files not deleted (one file with all its variants counts once) |
+| `accounts.users` | Active accounts, of any role |
+| `accounts.chairmen`, `board`, `accountants` | Active accounts with that building role (the rest are residents) |
+| `accounts.active_last_7_days` | Accounts with a sign-in session used in the last 7 days. Counted from the sessions kept for security, which are deleted a week after they end, so 7 days is the longest window they answer for |
+| `accounts.apartments` | Objects of kind `APARTMENT` (not parking spaces or garages) |
+| `accounts.apartments_with_members` | Apartments with at least one current member who has an active account |
+| `accounts.open_invitations` | Invitations not accepted and not expired |
+| `limits.translation_characters_per_month` | The setting `AI_TRANSLATION_CHARS_PER_MONTH`; `null` without a limit |
+| `last_24_hours.outbox_published`, `outbox_failed` | Domain events published, and given up after their last attempt, in the last 24 hours |
+| `months` | The current UTC month, then the previous one, so that the last hours of a month are not lost between two reads |
+| `month` | The UTC month, `YYYY-MM`; every count of the object is for the whole month, from its first instant to its last |
+| `email.sent`, `email.failed` | E-mails the mail server accepted, and attempts that failed (a refusal, an unreachable server, a timeout). Every e-mail counts: notifications, sign-in links, invitations and test e-mails. A retried e-mail counts one failure per failed attempt |
+| `translation.characters`, `calls` | Characters charged to the AI translation, and calls to the provider (module `ai`) |
+| `usage.readings_submitted` | Meter readings entered by residents, corrections included |
+| `usage.issues_reported` | Issues reported |
+| `usage.comments` | Comments on posts of any kind |
+| `usage.official_notices`, `emergency_alerts`, `forum_topics`, `board_topics`, `apartment_threads` | Posts of that kind |
+| `usage.chat_messages` | Messages of the building chat. The chat keeps a message 2 hours, so this one is a counter kept per month, not a count of rows |
+| `usage.polls_opened` | Polls opened |
+| `usage.ballots_cast` | Ballots cast (a changed ballot counts once) |
+| `usage.documents_added` | Documents of the association added |
+| `usage.files_added` | Files uploaded (photos and documents) |
+| `usage.maintenance_log_entries` | Entries of the maintenance log |
+
+- A count of rows counts what was added in the month and is still a row of the database. A post,
+  document or file deleted later stays a row (marked deleted) and still counts as added; only a
+  row the installation has removed for good, such as a purged file, no longer counts. The
+  counters (`email`, `chat_messages`, `translation`) count every event.
+- A field is never removed within `stats/1`; new fields may be added (docs/CONTRACT.md,
+  "Stability").

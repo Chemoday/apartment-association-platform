@@ -12,6 +12,7 @@ from src.modules.meters.service.estimates import ReadingEstimateService
 from src.modules.meters.service.history import ReadingHistoryService
 from src.modules.meters.service.matrix import ReadingMatrixService
 from src.modules.meters.service.periods import ReadingPeriodService
+from src.modules.meters.service.stats import usage_counts
 from src.modules.meters.service.submission import ReadingSubmissionService
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "get_reading_matrix_service",
     "get_reading_period_service",
     "get_reading_submission_service",
+    "usage_counts",
 ]
 
 

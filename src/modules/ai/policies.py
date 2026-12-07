@@ -3,6 +3,7 @@
 import math
 from datetime import UTC, date, datetime, timedelta
 
+from src.core.months import UtcMonth
 from src.modules.ai.schemas import QuotaReason
 
 
@@ -15,17 +16,12 @@ def day_start(now: datetime) -> datetime:
 
 
 def month_start(now: datetime) -> date:
-    return now.astimezone(UTC).date().replace(day=1)
+    """The UTC month of the quota: the same month as every count of stats/1."""
+    return UtcMonth.of(now).first_day
 
 
 def next_month_start(now: datetime) -> datetime:
-    first = month_start(now)
-    following = (
-        date(first.year + 1, 1, 1)
-        if first.month == 12
-        else first.replace(day=28) + timedelta(days=4)
-    )
-    return datetime.combine(following.replace(day=1), datetime.min.time(), tzinfo=UTC)
+    return UtcMonth.of(now).end
 
 
 def seconds_until(moment: datetime, now: datetime) -> int:

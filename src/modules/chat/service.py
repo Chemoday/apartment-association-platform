@@ -2,7 +2,8 @@
 
 Who takes part comes from the caller (memberships, building role), badges from AuthorBadgeService,
 the switch from the core building settings. No events, no notifications, and the text of a
-message never goes into a log line or an error.
+message never goes into a log line or an error. Each message adds 1 to the monthly counter of
+stats/1 (`core_usage_months`).
 """
 
 import uuid
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession
 from src.core.exceptions import DomainError
+from src.core.usage import UsageCounter, add_usage
 from src.modules.building_settings.service import BuildingSettings
 from src.modules.chat.models import ChatMessage
 from src.modules.chat.policies import (
@@ -167,6 +169,8 @@ class ChatService:
         )
         self.session.add(message)
         await self.session.flush()
+        # Messages live 2 hours, so stats/1 counts them per month here (a count, never who).
+        await add_usage(self.session, UsageCounter.CHAT_MESSAGES, now=now)
         (view,) = await self._views(user, [message])
         return view
 

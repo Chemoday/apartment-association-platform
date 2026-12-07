@@ -13,7 +13,9 @@ from typing import Literal
 from fastapi import Depends
 from sqlalchemy import (
     ColumnElement,
+    String,
     and_,
+    cast,
     exists,
     false,
     func,
@@ -27,7 +29,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
 from src.core.exceptions import DomainError, not_found
+from src.core.months import UtcMonth
 from src.core.translatable import TranslatableText
+from src.core.usage import rows_in_month
 from src.modules.communication.events import (
     ApartmentMessagePosted,
     CommentHidden,
@@ -1051,3 +1055,27 @@ def get_communication_service(
     outbox: EventOutbox = Depends(get_event_outbox),
 ) -> CommunicationService:
     return CommunicationService(session, outbox)
+
+
+# The name of each kind of post in stats/1 (docs/API.md section 17).
+USAGE_POST_KINDS = {
+    PostType.OFFICIAL_NOTICE: "official_notices",
+    PostType.EMERGENCY: "emergency_alerts",
+    PostType.FORUM_TOPIC: "forum_topics",
+    PostType.BOARD_TOPIC: "board_topics",
+    PostType.APARTMENT_THREAD: "apartment_threads",
+}
+
+
+async def usage_counts(session: AsyncSession, month: UtcMonth) -> dict[str, int]:
+    """Posts of each kind and comments written in the month, for stats/1 (never who)."""
+    post_type = cast(Post.post_type, String)  # as text: a kind of a newer release must not fail
+    rows = await session.execute(
+        select(post_type, func.count(Post.id))
+        .where(Post.created_at >= month.start, Post.created_at < month.end)
+        .group_by(post_type)
+    )
+    by_kind = {value: int(count) for value, count in rows.all()}
+    counts = {name: by_kind.get(kind.value, 0) for kind, name in USAGE_POST_KINDS.items()}
+    counts["comments"] = await rows_in_month(session, Comment.created_at, month)
+    return counts

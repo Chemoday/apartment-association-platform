@@ -827,3 +827,28 @@ Table: docs/SCHEMA.md section 16. API: docs/API.md section 15.
   `pg_try_advisory_xact_lock`) deletes rows older than `AI_TRANSLATION_CACHE_DAYS`.
 - **Privacy:** only the translatable fields are sent; never names, badges, apartments or the user
   id. No text or translation in logs, spans or errors.
+
+## 19. The statistics of an installation (`src/app/stats/`), task stats/1
+
+- **Where:** the assembly layer, because the numbers come from many modules. `src/app/stats`
+  asks each module through its public service for its own counts: `usage_counts` of a UTC month
+  (meters, issues, communication, governance, documents, files, maintenance), `account_counts`
+  (property and auth), `translation_usage` (ai) and `stored_file_count` (files); and the core for
+  the database size, `outbox_counts` and the counters of `core_usage_months`. No module reads
+  another's tables, and two modules never name the same field. The operator command is
+  `python -m src.app.stats` (docs/API.md section 17, docs/CONTRACT.md section 5).
+- **One UTC month:** `UtcMonth` of `src/core/months.py` (a pure value, no database) is the month
+  of every count, and the AI quota's month is taken from it too, so `ai_usage_months` and the
+  statistics never disagree.
+- **Counters where no row stays:** an e-mail is counted by the e-mail channel itself. After the
+  plugins load, the app and the operator commands call `PluginRegistry.count_email` with a
+  counter of `src/core/usage.py`, and the registry then hands out the e-mail channel wrapped, so
+  every sender (notifications, auth) is counted without knowing it. The count runs as a task of
+  its own after the attempt, never inside the send: a slow database cannot turn an e-mail the
+  server accepted into a timeout of the sender. At most 100 counts wait at once; beyond that a
+  count is dropped and logged, so a stalled database never piles up tasks. An operator command
+  waits for its counts (`PluginRegistry.counted`) before it ends, and the app at shutdown for at
+  most 5 seconds, before it closes the database. A chat message adds to its counter in the
+  transaction that stores it.
+- **Privacy:** counts only. A module's count returns named integers and nothing else; a test
+  checks that the output carries no id, address or text.

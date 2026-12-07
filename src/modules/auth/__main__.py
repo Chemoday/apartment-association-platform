@@ -17,7 +17,7 @@ It sends one test e-mail to every active chairman of the building, and to nobody
 
 import argparse
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TextIO
 
 from pydantic import TypeAdapter, ValidationError
@@ -35,6 +35,7 @@ from src.core.cli import (
 )
 from src.core.config import Settings, get_settings
 from src.core.domain_events import SessionFactory
+from src.core.usage import EmailCounter
 from src.modules.auth.invitations import InvitationService
 from src.modules.auth.mail import AuthMail, mail_allowed, send_auth_email, send_queued_mail
 from src.modules.auth.policies import validate_auth_settings
@@ -170,26 +171,38 @@ def main(
     except Exception:
         return settings_failed(args.command, json_output=args.json)
     factory, database = database_of(session_factory)
+    plugins.count_email(EmailCounter(lambda: factory))  # stats/1 counts these e-mails too
+
+    async def with_counts(work: Awaitable[int]) -> int:
+        """The command, then the counts of its e-mails, which the loop's end would cancel."""
+        try:
+            return await work
+        finally:
+            await plugins.counted()
 
     if args.command == "test-mail":
         return run(
             "test-mail",
-            lambda: test_mail(factory, settings, plugins, out=sys.stdout, json_output=args.json),
+            lambda: with_counts(
+                test_mail(factory, settings, plugins, out=sys.stdout, json_output=args.json)
+            ),
             json_output=args.json,
             database=database,
         )
     email = _read_email(args.email, stdin or sys.stdin)
     return run(
         "create-chairman",
-        lambda: create_chairman(
-            factory,
-            settings,
-            plugins,
-            email=email,
-            force=args.force,
-            print_link=args.print_link,
-            out=sys.stdout,
-            json_output=args.json,
+        lambda: with_counts(
+            create_chairman(
+                factory,
+                settings,
+                plugins,
+                email=email,
+                force=args.force,
+                print_link=args.print_link,
+                out=sys.stdout,
+                json_output=args.json,
+            )
         ),
         json_output=args.json,
         database=database,
