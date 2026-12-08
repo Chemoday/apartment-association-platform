@@ -196,3 +196,22 @@ test('resolveRoutePageTitle and applyRouteA11yMetadata localize document.title a
     assert.ok(t('network.offlineTitle').length > 3)
   }
 })
+
+test('resolveRoutePageTitle uses neutral platform name before sign-in and avoids Dashboard flash (#075)', () => {
+  const t = (key: string, params?: Record<string, any>) =>
+    i18n.global.t(key, params || {}, { locale: 'en' })
+
+  const loginTitle = resolveRoutePageTitle({ name: 'login', meta: { public: true } }, t, '')
+  assert.equal(loginTitle.documentTitle.includes('Sõpruse'), false)
+  assert.ok(loginTitle.documentTitle.includes('Apartment Association Portal'))
+
+  const unresolved = resolveRoutePageTitle({ name: undefined, meta: {} }, t, '')
+  assert.equal(unresolved.documentTitle.includes('Dashboard'), false)
+  assert.equal(unresolved.documentTitle, 'Apartment Association Portal')
+
+  const publicWithStaleBuilding = applyRouteA11yMetadata(
+    { name: 'login-link', meta: { public: true } },
+    { t, buildingName: 'KÜ Test 5' },
+  )
+  assert.equal(publicWithStaleBuilding.documentTitle.includes('KÜ Test 5'), false)
+})

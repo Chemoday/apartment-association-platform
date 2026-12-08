@@ -1,5 +1,6 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import type { ApartmentConsumptionSeries } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { useBuildingConsumption } from '@/composables/useBuildingConsumption.js'
@@ -7,20 +8,22 @@ import { getResourceChartStyle } from '@/utils/consumption.js'
 import { formatPeriodLabel } from '@/utils/dates.js'
 import ConsumptionChart from '@/components/domain/ConsumptionChart.vue'
 
-const props = defineProps({
-  knownApartmentsCount: {
-    type: [Number, null],
-    default: null,
+const props = withDefaults(
+  defineProps<{
+    knownApartmentsCount?: number | null
+  }>(),
+  {
+    knownApartmentsCount: null,
   },
-})
+)
 
 const session = useSessionStore()
 const { canViewMatrix } = useRole()
-const selectedMonths = ref(12)
+const selectedMonths = ref<12 | 24>(12)
 
 const { data, loading, error, load, reset } = useBuildingConsumption()
 
-function fetchBuildingConsumption({ preserveDataOnReload = false } = {}) {
+function fetchBuildingConsumption({ preserveDataOnReload = false }: { preserveDataOnReload?: boolean } = {}) {
   if (!session.actingUserId || !canViewMatrix.value) {
     reset()
     return
@@ -33,29 +36,29 @@ onMounted(() => {
 })
 
 watch(
-  () => [session.actingUserId, session.sessionRevision, session.buildingRole, selectedMonths.value],
+  () => [session.actingUserId, session.sessionRevision, session.buildingRole, selectedMonths.value] as const,
   ([_uid, _rev, _role, newMonths], [_oldUid, _oldRev, _oldRole, oldMonths]) => {
     const onlyMonthsChanged = newMonths !== oldMonths
     fetchBuildingConsumption({ preserveDataOnReload: onlyMonthsChanged })
   },
 )
 
-function selectMonths(monthsCount) {
+function selectMonths(monthsCount: 12 | 24) {
   if (!canViewMatrix.value || selectedMonths.value === monthsCount) return
   selectedMonths.value = monthsCount
 }
 
-function unitLabel(unit) {
+function unitLabel(unit: string): string {
   const translated = session.t(`units.${unit}`)
   return translated === `units.${unit}` ? unit : translated
 }
 
-function resourceLabel(resourceType) {
+function resourceLabel(resourceType: string): string {
   const translated = session.t(`resources.${resourceType}`)
   return translated === `resources.${resourceType}` ? resourceType : translated
 }
 
-function inProgressBadgeText(count) {
+function inProgressBadgeText(count: number): string {
   const n = Math.max(0, Math.trunc(Number(count) || 0))
   const lang = session.lang || 'en'
   if (lang === 'ru') {
@@ -117,6 +120,10 @@ const tables = computed(() => {
     }
   })
 })
+
+const chartSeries = computed(
+  () => (data.value?.resources || []) as unknown as ApartmentConsumptionSeries[],
+)
 </script>
 
 <template>
@@ -143,7 +150,7 @@ const tables = computed(() => {
   <div v-else data-testid="building-consumption-tab" class="space-y-space-lg">
     <ConsumptionChart
       :periods="data?.periods || []"
-      :series="data?.resources || []"
+      :series="chartSeries"
       :loading="loading"
       :error="error"
       :months="selectedMonths"

@@ -1,33 +1,34 @@
-<script setup>
+<script setup lang="ts">
 import { useSessionStore } from '@/stores/session.js'
+import type { PostView } from '@/api/schema.js'
 import PostListItem from './PostListItem.vue'
 import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import BaseEmptyState from '@/components/base/BaseEmptyState.vue'
 
-defineProps({
-  posts: {
-    type: Array,
-    default: () => [],
+withDefaults(
+  defineProps<{
+    posts?: PostView[]
+    selectedPostId?: string | null
+    loading?: boolean
+    moderatingPostId?: string | null
+    moderationDisabled?: boolean
+  }>(),
+  {
+    posts: () => [],
+    selectedPostId: null,
+    loading: false,
+    moderatingPostId: null,
+    moderationDisabled: false,
   },
-  selectedPostId: {
-    type: String,
-    default: null,
-  },
-  loading: {
-    type: Boolean,
-    default: false,
-  },
-  moderatingPostId: {
-    type: String,
-    default: null,
-  },
-  moderationDisabled: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
-const emit = defineEmits(['select', 'open-detail', 'delete-post', 'hide-post', 'unhide-post'])
+const emit = defineEmits<{
+  select: [post: PostView]
+  'open-detail': [post: PostView]
+  'delete-post': [post: PostView]
+  'hide-post': [post: PostView]
+  'unhide-post': [post: PostView]
+}>()
 const session = useSessionStore()
 </script>
 

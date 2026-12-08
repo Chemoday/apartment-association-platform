@@ -1,6 +1,7 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
+import type { PostView } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useEntityTranslation } from '@/composables/useTranslation.js'
 import { formatDate } from '@/utils/dates.js'
@@ -9,12 +10,9 @@ import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import PostOriginBadge from '@/components/domain/PostOriginBadge.vue'
 import TranslateButton from '@/components/domain/TranslateButton.vue'
 
-const props = defineProps({
-  notice: {
-    type: Object,
-    required: true,
-  },
-})
+const props = defineProps<{
+  notice: PostView
+}>()
 
 const router = useRouter()
 const session = useSessionStore()
@@ -37,54 +35,46 @@ const displayBody = computed(
 
 <template>
   <article
-    class="p-space-md rounded-lg bg-surface-container-low/60 hover:bg-surface-container-low transition-colors border border-surface-container"
+    data-testid="dashboard-editorial-notice"
+    class="py-space-md first:pt-1 last:pb-1 space-y-2"
   >
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-space-xs mb-space-xs">
-      <div class="flex items-center gap-2 flex-wrap">
-        <AuthorBadge :badge="notice.author_badge" :is-mine="notice.is_mine" />
-        <PostOriginBadge
-          :origin="notice.origin"
-          post-type="OFFICIAL_NOTICE"
-        />
-        <span class="text-xs text-on-surface-variant">•</span>
-        <span class="font-label-md text-label-md text-on-surface-variant">
-          {{ formatDate(notice.created_at, session.lang) }}
-        </span>
+    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-variant">
+      <div class="flex flex-wrap items-center gap-2">
+        <PostOriginBadge :origin="notice.origin" post-type="OFFICIAL_NOTICE" />
+        <span aria-hidden="true">·</span>
+        <span>{{ formatDate(notice.created_at, session.lang) }}</span>
+        <span aria-hidden="true">·</span>
+        <span>{{ formatTargetScopeLabel(notice, session.t) }}</span>
       </div>
-      <span
-        v-if="!notice.comments_enabled"
-        class="font-label-md text-[11px] text-on-surface-variant flex items-center gap-1"
-      >
-        <span class="material-symbols-outlined text-[14px]">comments_disabled</span>
-        {{ session.t('dashboard.notices.officialNoticeBadge') }}
-      </span>
+      <AuthorBadge :badge="notice.author_badge" :is-mine="notice.is_mine" />
     </div>
 
-    <h3
-      class="font-headline-md text-headline-md font-bold text-on-surface mb-space-xs cursor-pointer hover:text-secondary transition-colors"
-      @click="router.push(`/forum/${notice.id}`)"
-    >
-      {{ displayTitle }}
+    <h3 class="text-base sm:text-lg font-bold text-on-surface leading-snug">
+      <button
+        type="button"
+        class="text-left hover:text-primary transition-colors cursor-pointer"
+        @click="router.push(`/forum/${notice.id}`)"
+      >
+        {{ displayTitle }}
+      </button>
     </h3>
 
-    <p class="font-body-md text-body-md text-on-surface-variant mb-space-sm leading-relaxed whitespace-pre-line">
+    <p
+      v-if="displayBody"
+      class="text-sm text-on-surface-variant leading-relaxed line-clamp-3 whitespace-pre-line"
+    >
       {{ displayBody }}
     </p>
 
-    <div class="flex flex-wrap items-center justify-between gap-space-sm pt-space-xs">
-      <div class="flex flex-wrap items-center gap-2">
-        <span class="text-xs text-on-surface-variant">
-          {{ formatTargetScopeLabel(notice, session.t) }}
-        </span>
-        <TranslateButton :controller="noticeTranslation" variant="compact" />
-      </div>
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+      <TranslateButton :controller="noticeTranslation" variant="compact" />
       <button
         type="button"
-        class="font-label-md text-label-md text-primary font-semibold hover:underline flex items-center gap-1"
+        class="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline cursor-pointer"
         @click="router.push(`/forum/${notice.id}`)"
       >
         <span>{{ session.t('dashboard.notices.readNotice') }}</span>
-        <span class="material-symbols-outlined text-[14px]">arrow_forward</span>
+        <span class="material-symbols-outlined text-[14px]" aria-hidden="true">arrow_forward</span>
       </button>
     </div>
   </article>

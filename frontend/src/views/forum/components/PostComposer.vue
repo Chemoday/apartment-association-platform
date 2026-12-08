@@ -1,9 +1,19 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { createPost } from '@/api/endpoints/communication.js'
 import { listApartments } from '@/api/endpoints/property.js'
+import type {
+  ApartmentListResponse,
+  AuthorBadgeDTO,
+  ObjectKind,
+  PostCategory,
+  PostCreateRequest,
+  PostView,
+  TargetScope,
+} from '@/api/schema.js'
 import { localizeError } from '@/locales/index.js'
 import {
   getAllowedForumTopicTargets,
@@ -14,31 +24,39 @@ import BaseModal from '@/components/base/BaseModal.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
-import TargetScopePicker from '@/components/domain/TargetScopePicker.vue'
+import TargetScopePicker, { type TargetScopeModel } from '@/components/domain/TargetScopePicker.vue'
 
-const props = defineProps({
-  open: {
-    type: Boolean,
-    default: false,
+type ComposerPostType = 'FORUM_TOPIC' | 'OFFICIAL_NOTICE' | 'EMERGENCY'
+type ApartmentListItem = ApartmentListResponse['apartments'][number]
+
+const props = withDefaults(
+  defineProps<{
+    open?: boolean
+  }>(),
+  {
+    open: false,
   },
-})
+)
 
-const emit = defineEmits(['close', 'created'])
+const emit = defineEmits<{
+  close: []
+  created: [post: PostView]
+}>()
 const session = useSessionStore()
 const { canPublishOfficial, buildingRole } = useRole()
 
-const postType = ref('FORUM_TOPIC')
-const category = ref('GENERAL')
+const postType = ref<ComposerPostType>('FORUM_TOPIC')
+const category = ref<PostCategory>('GENERAL')
 const title = ref('')
 const body = ref('')
 const commentsEnabled = ref(true)
 const submitting = ref(false)
 const errorMsg = ref('')
 const targetError = ref('')
-const apartments = ref([])
-const selectedAuthorApartmentId = ref(null)
+const apartments = ref<ApartmentListItem[]>([])
+const selectedAuthorApartmentId = ref<string | null>(null)
 
-const targetModel = ref({
+const targetModel = ref<TargetScopeModel>({
   target_scope: 'ALL_BUILDING',
   target_entrance: null,
   target_apartment_ids: null,
@@ -53,14 +71,14 @@ const forumTopicTargets = computed(() =>
   }),
 )
 
-const pickerAllowedScopes = computed(() => {
+const pickerAllowedScopes = computed<TargetScope[]>(() => {
   if (postType.value === 'OFFICIAL_NOTICE' || postType.value === 'EMERGENCY') {
     return ['ALL_BUILDING', 'ALL_OBJECTS', 'KINDS', 'ENTRANCE', 'APARTMENT_LIST']
   }
   return forumTopicTargets.value.allowedScopes
 })
 
-const pickerAvailableKinds = computed(() => {
+const pickerAvailableKinds = computed<ObjectKind[]>(() => {
   if (postType.value === 'OFFICIAL_NOTICE' || postType.value === 'EMERGENCY') {
     return session.availableObjectKinds || ['APARTMENT']
   }
@@ -96,20 +114,21 @@ function resetTargetToDefault() {
 }
 
 watch(
-  () => [props.open, postType.value, pickerAllowedScopes.value, pickerAvailableKinds.value],
+  () => [props.open, postType.value, pickerAllowedScopes.value, pickerAvailableKinds.value] as const,
   ([isOpen]) => {
     if (!isOpen) return
-    const curScope = targetModel.value.target_scope || 'ALL_BUILDING'
+    const curScope: TargetScope = targetModel.value.target_scope || 'ALL_BUILDING'
     if (!pickerAllowedScopes.value.includes(curScope)) {
       resetTargetToDefault()
     } else if (curScope === 'KINDS') {
       const validKinds = (targetModel.value.target_kinds || []).filter((k) =>
         pickerAvailableKinds.value.includes(k),
       )
-      if (validKinds.length === 0 && pickerAvailableKinds.value.length > 0) {
+      const firstKind = pickerAvailableKinds.value[0]
+      if (validKinds.length === 0 && firstKind) {
         targetModel.value = {
           ...targetModel.value,
-          target_kinds: [pickerAvailableKinds.value[0]],
+          target_kinds: [firstKind],
         }
       }
     }
@@ -118,7 +137,7 @@ watch(
 )
 
 const availableEntrances = computed(() => {
-  const set = new Set([1, 2])
+  const set = new Set<number>([1, 2])
   for (const a of apartments.value) {
     if (typeof a.entrance === 'number' && !Number.isNaN(a.entrance)) {
       set.add(a.entrance)
@@ -128,7 +147,7 @@ const availableEntrances = computed(() => {
 })
 
 watch(
-  () => [props.open, canPublishOfficial.value],
+  () => [props.open, canPublishOfficial.value] as const,
   async ([isOpen, isBoard]) => {
     if (isOpen && isBoard && apartments.value.length === 0) {
       try {
@@ -144,8 +163,8 @@ watch(
   { immediate: true },
 )
 
-const availableTypes = computed(() => {
-  const list = [
+const availableTypes = computed<Array<{ value: ComposerPostType; label: string; icon: string }>>(() => {
+  const list: Array<{ value: ComposerPostType; label: string; icon: string }> = [
     {
       value: 'FORUM_TOPIC',
       label: session.t('forum.composer.typeForumTopic'),
@@ -167,7 +186,7 @@ const availableTypes = computed(() => {
   return list
 })
 
-const categories = computed(() => [
+const categories = computed<Array<{ value: PostCategory; label: string }>>(() => [
   { value: 'GENERAL', label: session.t('forum.filterGeneral') },
   { value: 'MAINTENANCE', label: session.t('forum.filterMaintenance') },
   { value: 'WATER_SHUTOFF', label: session.t('forum.waterShutoffCategory') },
@@ -195,12 +214,12 @@ watch(
     selectedAuthorApartmentId.value =
       activeId && mems.some((m) => m.apartment_id === activeId)
         ? activeId
-        : mems[0].apartment_id
+        : (mems[0]?.apartment_id ?? null)
   },
   { immediate: true },
 )
 
-const previewBadge = computed(() => {
+const previewBadge = computed<AuthorBadgeDTO>(() => {
   const chosen = eligibleAuthorMemberships.value.find(
     (m) => m.apartment_id === selectedAuthorApartmentId.value,
   )
@@ -226,8 +245,8 @@ async function handleSubmit() {
     return
   }
 
-  const scope = targetModel.value.target_scope || 'ALL_BUILDING'
-  const payload = {
+  const scope: TargetScope = targetModel.value.target_scope || 'ALL_BUILDING'
+  const payload: PostCreateRequest = {
     post_type: postType.value,
     category: category.value,
     title: title.value.trim(),
@@ -282,8 +301,9 @@ async function handleSubmit() {
     emit('created', created)
     emit('close')
   } catch (err) {
-    const code = err?.errorCode || (err?.status === 403 ? 'FORBIDDEN' : null)
-    errorMsg.value = localizeError(code, err?.payload, session.lang)
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || (apiErr.status === 403 ? 'FORBIDDEN' : '')
+    errorMsg.value = localizeError(code, apiErr.payload ?? undefined, session.lang)
   } finally {
     submitting.value = false
   }

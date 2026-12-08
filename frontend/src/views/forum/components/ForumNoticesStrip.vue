@@ -1,26 +1,27 @@
-<script setup>
+<script setup lang="ts">
 import { useSessionStore } from '@/stores/session.js'
+import type { PostView } from '@/api/schema.js'
 import { formatDateTime } from '@/utils/dates.js'
 import BaseChip from '@/components/base/BaseChip.vue'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import PostOriginBadge from '@/components/domain/PostOriginBadge.vue'
 
-defineProps({
-  notices: {
-    type: Array,
-    required: true,
+withDefaults(
+  defineProps<{
+    notices: PostView[]
+    collapsed: boolean
+    selectedPostId?: string
+  }>(),
+  {
+    selectedPostId: '',
   },
-  collapsed: {
-    type: Boolean,
-    required: true,
-  },
-  selectedPostId: {
-    type: String,
-    default: '',
-  },
-})
+)
 
-const emit = defineEmits(['toggle-collapse', 'select', 'open-detail'])
+const emit = defineEmits<{
+  'toggle-collapse': []
+  select: [notice: PostView]
+  'open-detail': [notice: PostView]
+}>()
 
 const session = useSessionStore()
 </script>
@@ -90,7 +91,7 @@ const session = useSessionStore()
           <div>
             <div class="flex items-center justify-between gap-2 mb-1.5">
               <div class="flex items-center gap-1.5 flex-wrap">
-                <BaseChip tone="primary">
+                <BaseChip tone="neutral">
                   <span class="material-symbols-outlined text-[13px] mr-0.5">campaign</span>
                   <span>{{ session.t('forum.officialNoticeBadge') }}</span>
                 </BaseChip>

@@ -4,6 +4,7 @@
  * `src/server/apiMiddleware.ts`.
  */
 
+export * from './buildingPassportDemo.js'
 export * from './property.js'
 export * from './meters.js'
 export * from './communication.js'

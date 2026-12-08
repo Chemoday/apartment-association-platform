@@ -63,4 +63,10 @@ export const queryKeys = {
   translations: {
     state: () => 'translations:state',
   },
+  auth: {
+    endRequests: (status = 'PENDING') => `auth:end-requests:${status}`,
+    apartmentMemberships: (apartmentId: string) => `auth:apartment-memberships:${apartmentId}`,
+    membershipLog: (apartmentId = 'all') => `auth:membership-log:${apartmentId}`,
+    pendingCorrections: () => 'auth:membership-log-corrections',
+  },
 } as const

@@ -1,9 +1,11 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import type { OccurrenceState, PeriodUnit, TaskView } from '@/api/schema.js'
 import { listMaintenanceTasks } from '@/api/endpoints/maintenance.js'
+import type { ListMaintenanceTasksParams } from '@/api/endpoints/maintenance.js'
 import { formatDate } from '@/utils/dates.js'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 
@@ -11,12 +13,12 @@ const router = useRouter()
 const session = useSessionStore()
 const { canManageMaintenance } = useRole()
 
-const tasks = ref([])
+const tasks = ref<TaskView[]>([])
 const loading = ref(true)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 
-const activeTab = ref('ACTIVE') // 'ACTIVE' | 'OVERDUE' | 'ARCHIVED'
-const stateFilter = ref('') // '' | 'UPCOMING' | 'DUE' | 'OVERDUE' | 'PAUSED'
+const activeTab = ref<'ACTIVE' | 'OVERDUE' | 'ARCHIVED'>('ACTIVE')
+const stateFilter = ref<'' | OccurrenceState>('')
 
 const filteredTasks = computed(() => {
   return tasks.value
@@ -26,7 +28,7 @@ const countOverdue = computed(() => {
   return tasks.value.filter((t) => t.current?.state === 'OVERDUE').length
 })
 
-function stateBadgeClass(state) {
+function stateBadgeClass(state: OccurrenceState | string | undefined) {
   if (state === 'OVERDUE') {
     return 'bg-error-container text-on-error-container border-error/30'
   }
@@ -39,7 +41,7 @@ function stateBadgeClass(state) {
   return 'bg-secondary-container/60 text-secondary border-secondary/30'
 }
 
-function formatRhythm(unit, count) {
+function formatRhythm(unit: PeriodUnit | string, count: number) {
   const c = Number(count) || 1
   if (unit === 'DAY') {
     return c === 1 ? session.t('maintenance.rhythm.everyDay') : session.t('maintenance.rhythm.everyDays', { count: c })
@@ -59,7 +61,7 @@ async function fetchTasks() {
   loadError.value = null
 
   try {
-    const params = {}
+    const params: ListMaintenanceTasksParams = {}
     if (activeTab.value === 'ARCHIVED') {
       params.status = 'ARCHIVED'
     } else if (activeTab.value === 'OVERDUE') {

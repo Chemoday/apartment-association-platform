@@ -176,39 +176,41 @@ export const useSessionStore = defineStore('session', () => {
     )
   })
 
-  // Building metadata derived from GET /api/v1/property/building
-  const buildingName = computed<string>(() => building.value?.name || 'KÜ Sõpruse 12')
-  const buildingRegistryCode = computed<string>(
-    () => building.value?.registry_code || '80123456',
-  )
-  const buildingAddress = computed<string>(
-    () => building.value?.address || 'Sõpruse pst 12, Kristiine, Tallinn',
-  )
+  const isDemoMode = computed<boolean>(() => demoUsers.value.length > 0)
+
+  // Building metadata derived from GET /api/v1/property/building (no invented fallbacks, #075)
+  const buildingName = computed<string>(() => building.value?.name || '')
+  const buildingRegistryCode = computed<string>(() => building.value?.registry_code || '')
+  const buildingAddress = computed<string>(() => building.value?.address || '')
   const knownBuildingApartmentsCount = computed<number | null>(() => {
     const raw =
       building.value?.apartment_count ??
       building.value?.apartments_count ??
       building.value?.total_apartments ??
       null
+    if (raw === null || raw === undefined) return null
     const count = Number(raw)
-    return Number.isInteger(count) && count > 0 ? count : null
+    return Number.isInteger(count) && count >= 0 ? count : null
   })
   const buildingApartmentsCount = computed<number>(
-    () => knownBuildingApartmentsCount.value ?? 36,
+    () => knownBuildingApartmentsCount.value ?? 0,
   )
-  const buildingEntrancesCount = computed<number>(
-    () =>
+  const buildingEntrancesCount = computed<number | null>(() => {
+    const raw =
       building.value?.entrance_count ??
       building.value?.entrances_count ??
       building.value?.total_entrances ??
-      2,
-  )
+      null
+    if (raw === null || raw === undefined) return null
+    const count = Number(raw)
+    return Number.isInteger(count) && count >= 0 ? count : null
+  })
   const buildingHeatedArea = computed<string>(
     () =>
       building.value?.heated_area_m2 ??
       building.value?.heated_area ??
       building.value?.total_area_m2 ??
-      '329.20',
+      '',
   )
   const objectCounts = computed<Record<'APARTMENT' | 'PARKING' | 'GARAGE', number>>(() => {
     const raw = building.value?.object_counts
@@ -756,6 +758,7 @@ export const useSessionStore = defineStore('session', () => {
     buildingError,
     authMode,
     isSignedIn,
+    isDemoMode,
     sessionEndedReason,
     actingUserId,
     activeUserId,

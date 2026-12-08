@@ -1,32 +1,60 @@
-<script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  PollResults as PollResultsData,
+  PollStatus,
+  PollView,
+  QuestionView,
+} from '@/api/schema.js'
 import { getPollResults } from '@/api/endpoints/governance.js'
 import { formatPollValue } from '@/utils/pollValidation.js'
+import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 
-const props = defineProps({
-  pollId: {
-    type: String,
-    required: true,
+interface PollTranslationMaps {
+  questionTextById: Map<string, string>
+  optionValueById: Map<string, string>
+}
+
+const props = withDefaults(
+  defineProps<{
+    pollId: string
+    poll?: PollView | null
+    translationMaps?: PollTranslationMaps | null
+  }>(),
+  {
+    poll: null,
+    translationMaps: null,
   },
-  poll: {
-    type: Object,
-    default: null,
-  },
-  translationMaps: {
-    type: Object,
-    default: null,
-  },
-})
+)
 
 const session = useSessionStore()
 
-const results = ref(null)
+const results = ref<PollResultsData | null>(null)
 const loading = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const notFound = ref(false)
-const unavailableStatus = ref(null) // 'OPEN' | 'DRAFT' | 'CANCELLED' | null
+const unavailableStatus = ref<PollStatus | string | null>(null)
+
+const myVotedOptionsByQuestion = computed(() => {
+  const map = new Map<string, Set<string>>()
+  for (const ballot of props.poll?.my_ballots || []) {
+    for (const ans of ballot.answers || []) {
+      if (!Array.isArray(ans.option_ids) || !ans.option_ids.length) continue
+      let set = map.get(ans.question_id)
+      if (!set) {
+        set = new Set<string>()
+        map.set(ans.question_id, set)
+      }
+      for (const optId of ans.option_ids) {
+        set.add(optId)
+      }
+    }
+  }
+  return map
+})
 
 const participationPercent = computed(() => {
   const part = results.value?.participation
@@ -55,11 +83,16 @@ const enrichedQuestions = computed(() => {
   const byId = new Map(pollQuestions.map((q) => [q.id, q]))
 
   return (results.value.questions || []).map((qr, idx) => {
-    const qMeta = byId.get(qr.question_id) || pollQuestions[idx] || {}
+    const qMeta: Partial<QuestionView> = byId.get(qr.question_id) || pollQuestions[idx] || {}
     const valueType = qMeta.value_type || 'TEXT'
     const answerMode =
       qMeta.answer_mode || (Array.isArray(qr.options) ? 'SINGLE_CHOICE' : 'OWN_VALUE')
     const optionMap = new Map((qMeta.options || []).map((o) => [o.id, o]))
+    const myVotedSet = myVotedOptionsByQuestion.value.get(qr.question_id)
+
+    const maxOptCount = Array.isArray(qr.options)
+      ? Math.max(0, ...qr.options.map((o) => o.count || 0))
+      : 0
 
     const optionsWithLabels = Array.isArray(qr.options)
       ? qr.options.map((optRes, oIdx) => {
@@ -73,6 +106,8 @@ const enrichedQuestions = computed(() => {
             pct,
             barWidth: Math.min(100, pct),
             label: formatPollValue(rawVal, valueType, session.lang) || rawVal,
+            isLeading: maxOptCount > 0 && optRes.count === maxOptCount,
+            isMyVote: Boolean(myVotedSet?.has(optRes.option_id)),
           }
         })
       : null
@@ -106,27 +141,48 @@ const enrichedQuestions = computed(() => {
 })
 
 let fetchResultsSeq = 0
+let resultsController: AbortController | null = null
+let isUnmounted = false
+
+function abortResultsRequest() {
+  if (resultsController) {
+    try {
+      resultsController.abort()
+    } catch {
+      /* ignore */
+    }
+    resultsController = null
+  }
+}
 
 async function fetchResults() {
-  if (!props.pollId) return
+  if (!props.pollId || isUnmounted) return
   const seq = ++fetchResultsSeq
+  abortResultsRequest()
+  const ctrl = new AbortController()
+  resultsController = ctrl
+
   loading.value = true
   loadError.value = null
   notFound.value = false
   unavailableStatus.value = null
 
   try {
-    const data = await getPollResults(props.pollId)
-    if (seq !== fetchResultsSeq) return
+    const data = await getPollResults(props.pollId, { signal: ctrl.signal })
+    if (isUnmounted || seq !== fetchResultsSeq) return
     results.value = data
   } catch (err) {
-    if (seq !== fetchResultsSeq) return
-    const code = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 404 || code === 'POLL_NOT_FOUND') {
+    if (isUnmounted || seq !== fetchResultsSeq) return
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.name === 'AbortError' || apiErr.errorCode === 'REQUEST_ABORTED') return
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 404 || code === 'POLL_NOT_FOUND') {
       notFound.value = true
       results.value = null
-    } else if (err?.status === 409 || code === 'RESULTS_NOT_AVAILABLE') {
-      unavailableStatus.value = err?.payload?.status || props.poll?.status || 'OPEN'
+    } else if (apiErr.status === 409 || code === 'RESULTS_NOT_AVAILABLE') {
+      const payloadStatus =
+        typeof apiErr.payload?.status === 'string' ? apiErr.payload.status : null
+      unavailableStatus.value = payloadStatus || props.poll?.status || 'OPEN'
       results.value = null
     } else {
       loadError.value = err
@@ -134,6 +190,7 @@ async function fetchResults() {
   } finally {
     if (seq === fetchResultsSeq) {
       loading.value = false
+      if (resultsController === ctrl) resultsController = null
     }
   }
 }
@@ -159,6 +216,12 @@ watch(
 onMounted(() => {
   fetchResults()
 })
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+  fetchResultsSeq += 1
+  abortResultsRequest()
+})
 </script>
 
 <template>
@@ -170,10 +233,10 @@ onMounted(() => {
     <div
       v-if="notFound"
       data-testid="poll-results-not-found"
-      class="rounded-2xl border border-surface-container bg-surface-container-lowest p-8 text-center"
+      class="rounded-[var(--radius-card)] border border-outline-variant/45 bg-surface-container-lowest p-8 text-center shadow-card"
     >
       <span class="material-symbols-outlined text-3xl text-on-surface-variant">block</span>
-      <h2 class="mt-2 text-base font-semibold text-on-surface">
+      <h2 class="mt-2 font-headline-md text-base font-semibold text-on-surface">
         {{ session.t('polls.notFoundTitle') }}
       </h2>
       <p class="mt-1 text-sm text-on-surface-variant">
@@ -185,10 +248,10 @@ onMounted(() => {
     <div
       v-else-if="unavailableStatus"
       data-testid="poll-results-unavailable"
-      class="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-900 dark:text-amber-200"
+      class="rounded-[var(--radius-card)] border border-[var(--color-warning-border)] bg-[var(--color-warning-container)] p-5 text-sm text-[var(--color-on-warning-container)]"
     >
       <div class="flex items-start gap-3">
-        <span class="material-symbols-outlined text-[22px] text-amber-700 dark:text-amber-400">
+        <span class="material-symbols-outlined text-[22px] text-[var(--color-warning)] shrink-0">
           hourglass_top
         </span>
         <div>
@@ -213,9 +276,9 @@ onMounted(() => {
     <!-- Loading -->
     <div
       v-else-if="loading && !results"
-      class="rounded-2xl border border-surface-container bg-surface-container-lowest p-8 text-center text-sm text-on-surface-variant"
+      class="rounded-[var(--radius-card)] border border-outline-variant/45 bg-surface-container-lowest p-6 shadow-card"
     >
-      {{ session.t('polls.results.loading') }}
+      <BaseSkeleton :lines="3" />
     </div>
 
     <!-- Results Content -->
@@ -224,9 +287,9 @@ onMounted(() => {
       <div
         v-if="results.status === 'OPEN'"
         data-testid="poll-results-live-banner"
-        class="flex items-start gap-3 rounded-2xl border border-primary/30 bg-primary-container/15 px-4 py-3.5 text-sm text-on-surface"
+        class="flex items-start gap-3 rounded-[var(--radius-card)] border border-primary/30 bg-primary-fixed/40 px-4 py-3.5 text-sm text-on-surface"
       >
-        <span class="material-symbols-outlined text-[20px] text-primary">
+        <span class="material-symbols-outlined text-[20px] text-primary shrink-0">
           insights
         </span>
         <div>
@@ -242,7 +305,7 @@ onMounted(() => {
       <!-- Participation Card -->
       <div
         data-testid="poll-results-participation"
-        class="rounded-2xl border border-surface-container bg-surface-container-lowest p-5"
+        class="rounded-[var(--radius-card)] border border-outline-variant/45 bg-surface-container-lowest p-5 shadow-card"
       >
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <div>
@@ -258,7 +321,14 @@ onMounted(() => {
           </span>
         </div>
 
-        <div class="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-surface-container-high">
+        <div
+          role="progressbar"
+          :aria-valuenow="participationPercent"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-label="session.t('polls.results.participationHeading')"
+          class="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-surface-container-high"
+        >
           <div
             class="h-full rounded-full bg-primary transition-all duration-300"
             :style="{ width: `${participationPercent}%` }"
@@ -272,13 +342,13 @@ onMounted(() => {
           v-for="q in enrichedQuestions"
           :key="q.question_id"
           :data-testid="`poll-result-question-${q.question_id}`"
-          class="rounded-2xl border border-surface-container bg-surface-container-lowest p-5"
+          class="rounded-[var(--radius-card)] border border-outline-variant/45 bg-surface-container-lowest p-5 shadow-card"
         >
-          <div class="flex flex-wrap items-start justify-between gap-2 border-b border-surface-container pb-3">
+          <div class="flex flex-wrap items-start justify-between gap-2 border-b border-outline-variant/35 pb-3">
             <h3 class="text-sm font-semibold text-on-surface">
               {{ q.index }}. {{ props.translationMaps?.questionTextById?.get(q.question_id) ?? q.text }}
             </h3>
-            <span class="rounded-md bg-surface-container-low px-2.5 py-0.5 font-mono text-xs font-medium text-on-surface-variant">
+            <span class="rounded-[var(--radius-control)] bg-surface-container-low px-2.5 py-0.5 font-mono text-xs font-medium text-on-surface-variant">
               {{ session.t('polls.results.questionAnsweredCount', { count: q.answered }) }}
             </span>
           </div>
@@ -289,19 +359,36 @@ onMounted(() => {
               v-for="opt in q.options"
               :key="opt.option_id"
               :data-testid="`poll-result-option-${opt.option_id}`"
-              class="space-y-1.5"
+              class="space-y-1.5 rounded-[var(--radius-control)] p-2 -mx-2 transition-colors"
+              :class="opt.isMyVote ? 'bg-primary-fixed/30' : ''"
             >
-              <div class="flex items-baseline justify-between gap-3 text-sm">
-                <span class="font-medium text-on-surface">
-                  {{ props.translationMaps?.optionValueById?.get(opt.option_id) ?? opt.label }}
-                </span>
+              <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                <div class="flex flex-wrap items-center gap-2 min-w-0">
+                  <span class="font-medium text-on-surface">
+                    {{ props.translationMaps?.optionValueById?.get(opt.option_id) ?? opt.label }}
+                  </span>
+                  <span
+                    v-if="opt.isMyVote"
+                    :data-testid="`poll-result-my-vote-${opt.option_id}`"
+                    class="inline-flex items-center gap-1 rounded-md bg-primary-fixed px-2 py-0.5 text-[10px] font-bold text-on-primary-fixed"
+                  >
+                    {{ session.t('polls.results.yourVoteBadge') }}
+                  </span>
+                </div>
                 <span class="shrink-0 font-mono text-xs font-semibold text-on-surface-variant">
                   {{ opt.count }} ({{ opt.pct }}%)
                 </span>
               </div>
-              <div class="h-2 w-full overflow-hidden rounded-full bg-surface-container-high">
+              <div
+                role="progressbar"
+                :aria-valuenow="opt.pct"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                class="h-2 w-full overflow-hidden rounded-full bg-surface-container-high"
+              >
                 <div
-                  class="h-full rounded-full bg-primary transition-all duration-300"
+                  class="h-full rounded-full transition-all duration-300"
+                  :class="opt.isLeading ? 'bg-primary' : 'bg-primary/50'"
                   :style="{ width: `${opt.barWidth}%` }"
                 />
               </div>
@@ -318,7 +405,7 @@ onMounted(() => {
               data-testid="poll-result-number-stats"
               class="grid grid-cols-1 gap-3 sm:grid-cols-3"
             >
-              <div class="rounded-xl border border-surface-container bg-surface-container-low p-3.5">
+              <div class="rounded-[var(--radius-control)] border border-outline-variant/40 bg-surface-container-low p-3.5">
                 <dt class="text-xs font-medium text-on-surface-variant">
                   {{ session.t('polls.results.numberMin') }}
                 </dt>
@@ -327,7 +414,7 @@ onMounted(() => {
                 </dd>
               </div>
 
-              <div class="rounded-xl border border-surface-container bg-surface-container-low p-3.5">
+              <div class="rounded-[var(--radius-control)] border border-outline-variant/40 bg-surface-container-low p-3.5">
                 <dt class="text-xs font-medium text-on-surface-variant">
                   {{ session.t('polls.results.numberAverage') }}
                 </dt>
@@ -336,7 +423,7 @@ onMounted(() => {
                 </dd>
               </div>
 
-              <div class="rounded-xl border border-surface-container bg-surface-container-low p-3.5">
+              <div class="rounded-[var(--radius-control)] border border-outline-variant/40 bg-surface-container-low p-3.5">
                 <dt class="text-xs font-medium text-on-surface-variant">
                   {{ session.t('polls.results.numberMax') }}
                 </dt>
@@ -374,7 +461,13 @@ onMounted(() => {
                     {{ item.count }} ({{ item.pct }}%)
                   </span>
                 </div>
-                <div class="h-2 w-full overflow-hidden rounded-full bg-surface-container-high">
+                <div
+                  role="progressbar"
+                  :aria-valuenow="item.pct"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  class="h-2 w-full overflow-hidden rounded-full bg-surface-container-high"
+                >
                   <div
                     class="h-full rounded-full bg-primary transition-all duration-300"
                     :style="{ width: `${item.barWidth}%` }"
@@ -402,7 +495,7 @@ onMounted(() => {
                 <li
                   v-for="(item, tIdx) in q.texts"
                   :key="tIdx"
-                  class="flex items-start justify-between gap-3 rounded-xl border border-surface-container bg-surface-container-low/70 px-3.5 py-2.5 text-sm"
+                  class="flex items-start justify-between gap-3 rounded-[var(--radius-control)] border border-outline-variant/40 bg-surface-container-low/70 px-3.5 py-2.5 text-sm"
                 >
                   <span class="whitespace-pre-line text-on-surface">
                     {{ item.value }}
@@ -417,13 +510,14 @@ onMounted(() => {
               </p>
             </template>
 
-            <p
+            <div
               v-else
               data-testid="poll-result-texts-hidden-note"
-              class="text-xs text-on-surface-variant"
+              class="flex items-center gap-2 rounded-[var(--radius-control)] border border-outline-variant/40 bg-surface-container-low/60 px-3.5 py-2.5 text-xs text-on-surface-variant"
             >
-              {{ session.t('polls.results.textBoardOnlyNote') }}
-            </p>
+              <span class="material-symbols-outlined text-[16px] shrink-0">lock</span>
+              <span>{{ session.t('polls.results.textBoardOnlyNote') }}</span>
+            </div>
           </div>
         </div>
       </div>

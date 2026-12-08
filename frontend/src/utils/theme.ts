@@ -74,6 +74,13 @@ export interface CreateThemeTokensInput {
   onError?: string
   errorContainer?: string
   onErrorContainer?: string
+  warning?: string
+  warningContainer?: string
+  onWarningContainer?: string
+  warningBorder?: string
+  success?: string
+  successContainer?: string
+  onSuccessContainer?: string
 }
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
@@ -176,7 +183,15 @@ function createTokens({
   onError = '#ffffff',
   errorContainer = '#fce8e6',
   onErrorContainer = '#831b15',
+  warning,
+  warningContainer,
+  onWarningContainer,
+  warningBorder,
+  success,
+  successContainer,
+  onSuccessContainer,
 }: CreateThemeTokensInput): Record<string, string> {
+  const isDarkSurface = getLuminance(surface) < 0.2
   const resolvedTertiary = tertiary || secondary
   const resolvedTertiaryContainer = tertiaryContainer || secondaryContainer
   const resolvedOnTertiaryContainer = onTertiaryContainer || onSecondaryContainer
@@ -213,6 +228,13 @@ function createTokens({
     '--color-on-error': onError,
     '--color-error-container': errorContainer,
     '--color-on-error-container': onErrorContainer,
+    '--color-warning': warning || (isDarkSurface ? '#f2b84b' : '#9a5b08'),
+    '--color-warning-container': warningContainer || (isDarkSurface ? '#453210' : '#fef3d6'),
+    '--color-on-warning-container': onWarningContainer || (isDarkSurface ? '#f7d688' : '#5c3404'),
+    '--color-warning-border': warningBorder || (isDarkSurface ? '#7a581c' : '#e5c37a'),
+    '--color-success': success || (isDarkSurface ? '#5cb892' : '#1b6b45'),
+    '--color-success-container': successContainer || (isDarkSurface ? '#183a2b' : '#dcf3e6'),
+    '--color-on-success-container': onSuccessContainer || (isDarkSurface ? '#b5e6cc' : '#11472d'),
     '--color-primary-fixed': primaryFixed,
     '--color-primary-fixed-dim': primaryFixedDim || primaryFixed,
     '--color-on-primary-fixed': onPrimaryFixed || onSurface,

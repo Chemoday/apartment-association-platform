@@ -1,58 +1,50 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue'
+import type { ObjectKind, PeriodStatus } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { formatPeriodLabel } from '@/utils/dates.js'
 import { objectKindPluralLabel } from '@/utils/objectName.js'
 import StatusChip from '@/components/domain/StatusChip.vue'
 
-const props = defineProps({
-  periodCode: {
-    type: String,
-    required: true,
+const props = withDefaults(
+  defineProps<{
+    periodCode: string
+    periodStatus?: PeriodStatus | ''
+    periods?: string[]
+    selectedKind?: '' | ObjectKind
+    availableKinds?: ObjectKind[]
+    missingCount?: number
+    busyAction?: string
+    loading?: boolean
+    csvSupported?: boolean
+  }>(),
+  {
+    periodStatus: '',
+    periods: () => [],
+    selectedKind: '',
+    availableKinds: () => [],
+    missingCount: 0,
+    busyAction: '',
+    loading: false,
+    csvSupported: true,
   },
-  periodStatus: {
-    type: String,
-    default: '',
-  },
-  periods: {
-    type: Array,
-    default: () => [],
-  },
-  selectedKind: {
-    type: String,
-    default: '',
-  },
-  availableKinds: {
-    type: Array,
-    default: () => [],
-  },
-  missingCount: {
-    type: Number,
-    default: 0,
-  },
-  busyAction: {
-    type: String,
-    default: '',
-  },
-  loading: {
-    type: Boolean,
-    default: false,
-  },
-  csvSupported: {
-    type: Boolean,
-    default: true,
-  },
-})
+)
 
-defineEmits(['change-period', 'change-kind', 'change-status', 'estimate-missing', 'export-csv'])
+const emit = defineEmits<{
+  'change-period': [code: string]
+  'change-kind': [kind: '' | ObjectKind]
+  'change-status': [status: PeriodStatus]
+  'estimate-missing': []
+  'export-csv': []
+}>()
 
 const session = useSessionStore()
 const { canManagePeriods, canViewMatrix } = useRole()
 
 // Period status transitions: OPEN_FOR_RESIDENTS <-> REVIEW_BY_BOARD <-> LOCKED, one step at a time
 // Fail-closed: never emit status transitions while period metadata is loading or unknown.
-const allowedNextStatuses = computed(() => {
+const allowedNextStatuses = computed<Array<{ status: PeriodStatus; label: string }>>(() => {
   if (props.loading || !props.periodStatus) return []
   switch (props.periodStatus) {
     case 'OPEN_FOR_RESIDENTS':
@@ -68,6 +60,20 @@ const allowedNextStatuses = computed(() => {
       return []
   }
 })
+
+function onPeriodChange(event: Event) {
+  const target = event.target as HTMLSelectElement | null
+  if (target) {
+    emit('change-period', target.value)
+  }
+}
+
+function onKindChange(event: Event) {
+  const target = event.target as HTMLSelectElement | null
+  if (target) {
+    emit('change-kind', target.value as '' | ObjectKind)
+  }
+}
 </script>
 
 <template>
@@ -83,7 +89,7 @@ const allowedNextStatuses = computed(() => {
           :value="periodCode"
           :disabled="Boolean(busyAction) || periods.length === 0"
           class="h-9 px-3 rounded-lg bg-surface-container-low text-on-surface font-label-md text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-50"
-          @change="$emit('change-period', $event.target.value)"
+          @change="onPeriodChange"
         >
           <option v-for="code in periods" :key="code" :value="code">
             {{ formatPeriodLabel(code, session.lang) }} ({{ code }})
@@ -102,7 +108,7 @@ const allowedNextStatuses = computed(() => {
           :value="selectedKind"
           :disabled="Boolean(busyAction)"
           class="h-9 px-3 rounded-lg bg-surface-container-low text-on-surface font-label-md text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-50"
-          @change="$emit('change-kind', $event.target.value)"
+          @change="onKindChange"
         >
           <option value="">{{ session.t('periodToolbar.allKinds') }}</option>
           <option v-for="k in availableKinds" :key="k" :value="k">

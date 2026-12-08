@@ -1,5 +1,16 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type {
+  DashboardMeter,
+  MasterMeterRow,
+  MatrixMeter,
+  PeriodStatus,
+  ReadingResponse,
+  ReadingSubmitRequest,
+  ReadingSummary,
+  ValidationErrorItem,
+} from '@/api/schema.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { submitReading } from '@/api/endpoints/meters.js'
 import {
   compareMeterValues,
@@ -13,12 +24,14 @@ import {
   prepareReadingSubmission,
   resetAnomalyOnEdit,
   transitionOnReadingError,
+  type AnomalyFlowState,
 } from '@/utils/anomalyFlow.js'
 import { formatDate, formatMonthName } from '@/utils/dates.js'
 import {
   getFinalWarningMonths,
   resolveResidentFormContext,
   resolveStartPreviousValueSubmission,
+  type NextSubmissionMeterLike,
 } from '@/utils/nextSubmission.js'
 import { localizeError } from '@/locales/index.js'
 import { useSessionStore } from '@/stores/session.js'
@@ -28,51 +41,90 @@ import BaseModal from '@/components/base/BaseModal.vue'
 import StatusChip from '@/components/domain/StatusChip.vue'
 import MeterCardAnomalyModal from './MeterCardAnomalyModal.vue'
 
-const props = defineProps({
-  meter: {
-    type: Object, // DashboardMeter or MasterMeterRow or MatrixMeter
-    required: true,
-  },
-  periodCode: {
-    type: String,
-    required: true,
-  },
-  periodStatus: {
-    type: String,
-    default: 'OPEN_FOR_RESIDENTS',
-  },
-  canSubmit: {
-    type: Boolean,
-    default: true,
-  },
-  useNextSubmission: {
-    type: Boolean,
-    default: false,
-  },
-  preservedDraft: {
-    type: String,
-    default: null,
-  },
-  preservedBillPreviousDraft: {
-    type: Object, // { value: string, touched?: boolean } | null
-    default: null,
-  },
-})
+type MeterCardMeter = DashboardMeter | MasterMeterRow | MatrixMeter
 
-const emit = defineEmits(['saved', 'open-history', 'draft-change', 'wrong-period'])
+interface BillPreviousDraft {
+  value: string
+  touched?: boolean
+}
+
+interface BillPreviousPatch {
+  include: boolean
+  value?: string | null
+}
+
+interface LocalSavedBaseline {
+  meterId: string
+  periodCode: string
+  readingId: string | null
+  initialBillPreviousValue: string
+  hasPrefilledBillPrevious: boolean
+}
+
+interface FinalConfirmPending {
+  value: string
+  confirmationLevel: number
+  billPreviousPatch: BillPreviousPatch | null
+}
+
+interface DraftChangePayload {
+  meterId: string
+  value: string
+  delta: string | null
+}
+
+interface WrongPeriodPayload {
+  meterId: string
+  targetPeriodCode: string | null
+  draftValue: string
+  billPreviousValue: string
+  billPreviousTouched: boolean
+}
+
+const props = withDefaults(
+  defineProps<{
+    meter: MeterCardMeter
+    periodCode: string
+    periodStatus?: PeriodStatus | ''
+    canSubmit?: boolean
+    useNextSubmission?: boolean
+    preservedDraft?: string | null
+    preservedBillPreviousDraft?: BillPreviousDraft | null
+  }>(),
+  {
+    periodStatus: 'OPEN_FOR_RESIDENTS',
+    canSubmit: true,
+    useNextSubmission: false,
+    preservedDraft: null,
+    preservedBillPreviousDraft: null,
+  },
+)
+
+const emit = defineEmits<{
+  saved: [reading: ReadingResponse]
+  'open-history': [readingId: string, label: string]
+  'draft-change': [payload: DraftChangePayload]
+  'wrong-period': [payload: WrongPeriodPayload]
+}>()
 
 const session = useSessionStore()
 const { canSubmitAnyMeter } = useRole()
 
-const formCtx = computed(() => resolveResidentFormContext(props.meter, props.useNextSubmission))
+const formCtx = computed(() =>
+  resolveResidentFormContext(props.meter as unknown as NextSubmissionMeterLike, props.useNextSubmission),
+)
 const effectivePeriodCode = computed(() => formCtx.value.periodCode || props.periodCode)
 const effectiveNeedsStart = computed(() => formCtx.value.needsStart)
 const effectivePreviousValue = computed(() => formCtx.value.previousValue)
 const effectiveAverageDelta = computed(() => formCtx.value.averageDelta)
-const effectiveReading = computed(() => formCtx.value.reading)
+const effectiveReading = computed<ReadingSummary | null>(
+  () => (formCtx.value.reading as ReadingSummary | null) ?? null,
+)
 const readingOrigin = computed(() => effectiveReading.value?.previous_origin || null)
+const previousDelta = computed(() => ('previous_delta' in props.meter ? props.meter.previous_delta : null))
 
 const normalizedSerialNumber = computed(() => {
+  if (!('serial_number' in props.meter)) return ''
   if (props.meter.serial_number === null || props.meter.serial_number === undefined) return ''
   return String(props.meter.serial_number).trim()
 })
@@ -87,12 +139,12 @@ const billPreviousInput = ref(
 )
 const billPreviousTouched = ref(Boolean(props.preservedBillPreviousDraft?.touched))
 const billPreviousError = ref('')
-const pendingBillPreviousPatch = ref(null) // { include: boolean, value?: string | null } | null
-const localSavedBaseline = ref(null) // { meterId, periodCode, initialBillPreviousValue, hasPrefilledBillPrevious } | null
+const pendingBillPreviousPatch = ref<BillPreviousPatch | null>(null)
+const localSavedBaseline = ref<LocalSavedBaseline | null>(null)
 const reason = ref('')
 const submitting = ref(false)
-const flow = ref(createAnomalyFlowState())
-const finalConfirmPending = ref(null) // { value: string, confirmationLevel: number, billPreviousPatch: any } | null
+const flow = ref<AnomalyFlowState>(createAnomalyFlowState())
+const finalConfirmPending = ref<FinalConfirmPending | null>(null)
 
 let isUnmounted = false
 let submitSeq = 0
@@ -125,7 +177,7 @@ watch(
     props.preservedDraft,
     props.preservedBillPreviousDraft,
     effectiveReading.value?.value,
-  ],
+  ] as const,
   ([newMeterId, newPeriod, newUserId, draft, billDraft, newVal], oldTuple) => {
     const prevMeterId = oldTuple?.[0]
     const prevPeriod = oldTuple?.[1]
@@ -178,12 +230,12 @@ watch(
     const local = localSavedBaseline.value
     const serverCaughtUpToLocalSave =
       Boolean(local) &&
-      local.meterId === props.meter.meter_id &&
-      local.periodCode === effectivePeriodCode.value &&
-      Boolean(local.readingId) &&
-      effectiveReading.value?.reading_id === local.readingId &&
-      formCtx.value.initialBillPreviousValue === local.initialBillPreviousValue &&
-      formCtx.value.hasPrefilledBillPrevious === local.hasPrefilledBillPrevious
+      local?.meterId === props.meter.meter_id &&
+      local?.periodCode === effectivePeriodCode.value &&
+      Boolean(local?.readingId) &&
+      effectiveReading.value?.reading_id === local?.readingId &&
+      formCtx.value.initialBillPreviousValue === local?.initialBillPreviousValue &&
+      formCtx.value.hasPrefilledBillPrevious === local?.hasPrefilledBillPrevious
 
     if (serverCaughtUpToLocalSave) {
       localSavedBaseline.value = null
@@ -230,7 +282,7 @@ const finalWarningMonths = computed(() =>
 )
 
 const resourceLabel = computed(() => {
-  switch (props.meter.resource_type) {
+  switch (props.meter.resource_type as string) {
     case 'COLD_WATER':
       return session.t('readings.meterCard.coldWater')
     case 'HOT_WATER':
@@ -350,7 +402,8 @@ const errorMessage = computed(() => {
   if (flow.value.fieldError === 'VALIDATION_ERROR') {
     return localizeError('VALIDATION_ERROR', {}, session.lang)
   }
-  const rawPrev = flow.value.apiError?.payload?.previous_value
+  const apiErr = asApiErrorLike(flow.value.apiError)
+  const rawPrev = apiErr.payload?.previous_value
   const formattedServerPrev =
     rawPrev !== undefined && rawPrev !== null
       ? String(rawPrev).includes(' ')
@@ -367,7 +420,7 @@ const errorMessage = computed(() => {
   return localizeError(
     flow.value.fieldError,
     {
-      ...flow.value.apiError?.payload,
+      ...(apiErr.payload ?? {}),
       ...(fallbackPrev !== undefined ? { previous_value: fallbackPrev } : {}),
     },
     session.lang,
@@ -392,7 +445,7 @@ const meterStatus = computed(() => {
   return 'SUBMITTED'
 })
 
-function updateInputValue(nextVal) {
+function updateInputValue(nextVal: string) {
   input.value = nextVal
   // Editing the input while a popup is open cancels it; the next submit starts again at level 0
   if (flow.value.anomaly || flow.value.fieldError) {
@@ -409,12 +462,14 @@ function updateInputValue(nextVal) {
   })
 }
 
-function handleInputEdit(event) {
-  updateInputValue(event.target.value)
+function handleInputEdit(event: Event) {
+  const target = event.target as HTMLInputElement | null
+  updateInputValue(target?.value ?? '')
 }
 
-function handleBillPreviousEdit(event) {
-  billPreviousInput.value = event.target.value
+function handleBillPreviousEdit(event: Event) {
+  const target = event.target as HTMLInputElement | null
+  billPreviousInput.value = target?.value ?? ''
   billPreviousTouched.value = true
   billPreviousError.value = ''
   pendingBillPreviousPatch.value = null
@@ -431,8 +486,9 @@ function handleBillPreviousEdit(event) {
   })
 }
 
-function handleReasonInput(event) {
-  reason.value = event?.target?.value ?? ''
+function handleReasonInput(event: Event) {
+  const target = event.target as HTMLInputElement | null
+  reason.value = target?.value ?? ''
   if (flow.value.fieldError === 'REASON_REQUIRED') {
     flow.value = resetAnomalyOnEdit(flow.value)
   }
@@ -450,7 +506,7 @@ function applyPreviousReading() {
   updateInputValue(effectivePreviousValue.value)
 }
 
-function stepReadingByTenths(stepTenths) {
+function stepReadingByTenths(stepTenths: number) {
   if (isInputDisabled.value || submitting.value) return
   const fallbackBase =
     (effectiveNeedsStart.value ? null : effectivePreviousValue.value) ||
@@ -460,7 +516,11 @@ function stepReadingByTenths(stepTenths) {
   updateInputValue(nextVal)
 }
 
-async function performSubmit(value, confirmationLevel, billPreviousPatch = null) {
+async function performSubmit(
+  value: string,
+  confirmationLevel: number,
+  billPreviousPatch: BillPreviousPatch | null = null,
+) {
   const seq = ++submitSeq
   const submittedMeterId = props.meter.meter_id
   const submittedPeriodCode = effectivePeriodCode.value
@@ -479,7 +539,7 @@ async function performSubmit(value, confirmationLevel, billPreviousPatch = null)
 
   submitting.value = true
   try {
-    const payload = {
+    const payload: ReadingSubmitRequest = {
       meter_id: submittedMeterId,
       period_code: submittedPeriodCode,
       value,
@@ -487,7 +547,7 @@ async function performSubmit(value, confirmationLevel, billPreviousPatch = null)
       reason: reason.value.trim() || null,
     }
     if (submittedNeedsStart && billPreviousPatch?.include) {
-      payload.previous_value = billPreviousPatch.value
+      payload.previous_value = billPreviousPatch.value ?? null
     }
     const savedReading = await submitReading(payload)
     if (isStale()) return
@@ -533,14 +593,19 @@ async function performSubmit(value, confirmationLevel, billPreviousPatch = null)
     emit('saved', savedReading)
   } catch (error) {
     if (isStale()) return
+    const apiErr = asApiErrorLike(error)
 
-    if (error?.errorCode === 'WRONG_PERIOD') {
+    if (apiErr.errorCode === 'WRONG_PERIOD') {
       flow.value = createAnomalyFlowState()
       finalConfirmPending.value = null
       pendingBillPreviousPatch.value = null
+      const targetPeriodCode =
+        typeof apiErr.payload?.target_period_code === 'string'
+          ? apiErr.payload.target_period_code
+          : null
       emit('wrong-period', {
         meterId: submittedMeterId,
-        targetPeriodCode: error.payload?.target_period_code || null,
+        targetPeriodCode,
         draftValue: submittedDraftValue,
         billPreviousValue: submittedBillPreviousValue,
         billPreviousTouched: submittedBillPreviousTouched,
@@ -548,11 +613,11 @@ async function performSubmit(value, confirmationLevel, billPreviousPatch = null)
       return
     }
 
-    if (error?.errorCode === 'VALIDATION_ERROR') {
-      const fieldErrs = Array.isArray(error.fieldErrors)
-        ? error.fieldErrors
-        : Array.isArray(error.payload?.errors)
-          ? error.payload.errors
+    if (apiErr.errorCode === 'VALIDATION_ERROR') {
+      const fieldErrs: ValidationErrorItem[] = Array.isArray(apiErr.fieldErrors)
+        ? apiErr.fieldErrors
+        : Array.isArray(apiErr.payload?.errors)
+          ? apiErr.payload.errors
           : []
       const locFields = new Set(
         fieldErrs.map((e) => (Array.isArray(e?.loc) ? String(e.loc[e.loc.length - 1] ?? '') : '')),
@@ -593,7 +658,7 @@ async function submit(level = 0) {
 
   const prep = prepareReadingSubmission(flow.value, input.value, level)
   flow.value = prep.nextState
-  if (!prep.ok) {
+  if (!prep.ok || prep.value === undefined || prep.confirmationLevel === undefined) {
     pendingBillPreviousPatch.value = null
     return
   }
@@ -656,22 +721,32 @@ function handleCancelAnomaly() {
   pendingBillPreviousPatch.value = null
 }
 
-function handleEnter(e) {
+function handleEnter(e: KeyboardEvent) {
   submit(0)
   if (typeof document !== 'undefined') {
     const allInputs = Array.from(
-      document.querySelectorAll('input[id^="meter-input-"]:not([disabled])'),
+      document.querySelectorAll<HTMLInputElement>('input[id^="meter-input-"]:not([disabled])'),
     )
-    const currentIndex = allInputs.indexOf(e.target)
-    if (currentIndex >= 0 && currentIndex < allInputs.length - 1) {
-      allInputs[currentIndex + 1].focus()
-      allInputs[currentIndex + 1].select()
+    const target = e.target as HTMLInputElement | null
+    const currentIndex = target ? allInputs.indexOf(target) : -1
+    const nextInput = currentIndex >= 0 ? allInputs[currentIndex + 1] : undefined
+    if (nextInput) {
+      nextInput.focus()
+      nextInput.select()
     }
   }
 }
 
+function hasUnsavedDraft(): boolean {
+  if (isInputDisabled.value) return false
+  const normalized = normalizeMeterInput(input.value)
+  if (normalized === null) return false
+  return !effectiveReading.value || effectiveReading.value.value !== normalized
+}
+
 defineExpose({
   submit,
+  hasUnsavedDraft,
 })
 </script>
 
@@ -711,7 +786,7 @@ defineExpose({
         class="flex flex-wrap items-center justify-between gap-1.5 py-1.5 px-2.5 mb-1.5 rounded-md text-xs"
         :class="
           formCtx.isFinal
-            ? 'bg-amber-100/90 text-amber-950 dark:bg-amber-950/50 dark:text-amber-200 border border-amber-300/70'
+            ? 'bg-[var(--color-warning-container)] text-[var(--color-on-warning-container)] border border-[var(--color-warning-border)]'
             : 'bg-surface-container text-on-surface'
         "
       >
@@ -720,7 +795,7 @@ defineExpose({
           <span>{{ session.t('readings.meterCard.readingForMonth', { month: targetMonthTitle }) }}</span>
           <span
             v-if="formCtx.isFinal"
-            class="px-1.5 py-0.5 rounded bg-amber-200/90 dark:bg-amber-900 text-amber-950 dark:text-amber-100 text-[10px] font-bold uppercase tracking-wider"
+            class="px-1.5 py-0.5 rounded bg-[var(--color-warning)]/15 text-[var(--color-on-warning-container)] text-[10px] font-bold uppercase tracking-wider"
           >
             {{ session.t('readings.meterCard.lateFinalBadge') }}
           </span>
@@ -732,7 +807,7 @@ defineExpose({
 
       <p
         v-if="useNextSubmission && formCtx.hasForm && formCtx.isFinal"
-        class="text-[11px] text-amber-900 dark:text-amber-200 mb-1.5 leading-snug"
+        class="text-[11px] text-[var(--color-on-warning-container)] mb-1.5 leading-snug"
       >
         {{ session.t('readings.meterCard.finalWarningBody', finalWarningMonths) }}
       </p>
@@ -784,12 +859,12 @@ defineExpose({
       </div>
 
       <div
-        v-if="meter.previous_delta || effectiveAverageDelta"
+        v-if="previousDelta || effectiveAverageDelta"
         class="flex flex-wrap items-center justify-between gap-2 pb-1 text-[11px] text-on-surface-variant border-b border-surface-container/60"
       >
-        <span v-if="meter.previous_delta" class="font-mono tabular-nums">
+        <span v-if="previousDelta" class="font-mono tabular-nums">
           {{ session.t('readings.meterCard.lastMonth') }}
-          <strong class="text-on-surface">+{{ meter.previous_delta }} {{ displayUnit }}</strong>
+          <strong class="text-on-surface">+{{ previousDelta }} {{ displayUnit }}</strong>
         </span>
         <span v-if="effectiveAverageDelta" class="font-mono tabular-nums">
           {{ session.t('readings.meterCard.threeMoAvg') }}
@@ -831,10 +906,10 @@ defineExpose({
             class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold inline-flex items-center gap-1 transition-all"
             :class="
               liveDelta.startsWith('-')
-                ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+                ? 'bg-error-container text-on-error-container'
                 : isSameAsPrevious
                   ? 'bg-surface-container-high text-on-surface-variant'
-                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                  : 'bg-[var(--color-success-container)] text-[var(--color-on-success-container)]'
             "
           >
             <span>{{ isSameAsPrevious ? '0.000' : formatSignedDelta(liveDelta) }}</span>
@@ -1089,7 +1164,7 @@ defineExpose({
       @close="cancelFinalSubmission"
     >
       <template #icon>
-        <div class="w-9 h-9 rounded-lg bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200 flex items-center justify-center shrink-0">
+        <div class="w-9 h-9 rounded-lg bg-[var(--color-warning-container)] text-[var(--color-on-warning-container)] flex items-center justify-center shrink-0">
           <span class="material-symbols-outlined text-[20px]">event_busy</span>
         </div>
       </template>

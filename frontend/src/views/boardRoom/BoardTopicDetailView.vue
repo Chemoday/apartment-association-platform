@@ -1,8 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { deletePost, editComment, editPost, getPost } from '@/api/endpoints/communication.js'
+import type { CommentView, PostDetail, PostEditRequest } from '@/api/schema.js'
 import { formatDateTime } from '@/utils/dates.js'
 import { localizeError } from '@/locales/index.js'
 import {
@@ -24,7 +26,7 @@ const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 
-const post = ref(null)
+const post = ref<PostDetail | null>(null)
 const postTranslation = useEntityTranslation({
   entityType: 'POST',
   entityId: () => post.value?.id,
@@ -38,7 +40,7 @@ const displayPostBody = computed(
   () => postTranslation.translatedFields.value?.body ?? post.value?.body ?? '',
 )
 const loading = ref(false)
-const error = ref(null)
+const error = ref<unknown>(null)
 
 // Delete confirmation state (available to CHAIRMAN and every BOARD member)
 const confirmingDelete = ref(false)
@@ -47,14 +49,14 @@ const deleteError = ref('')
 
 // #027 Edit state
 const nowMs = ref(Date.now())
-const closedEditPostIds = ref(new Set())
-const closedEditCommentIds = ref(new Set())
+const closedEditPostIds = ref<Set<string>>(new Set())
+const closedEditCommentIds = ref<Set<string>>(new Set())
 const editModalOpen = ref(false)
 const savingPostEdit = ref(false)
 const editModalError = ref('')
 const postEditBannerError = ref('')
-const editingCommentId = ref(null)
-const savingEditCommentId = ref(null)
+const editingCommentId = ref<string | null>(null)
+const savingEditCommentId = ref<string | null>(null)
 const editCommentError = ref('')
 const commentEditBannerError = ref('')
 
@@ -62,9 +64,10 @@ const isBoardOrChairman = computed(() =>
   ['CHAIRMAN', 'BOARD'].includes(session.me?.building_role || ''),
 )
 
-const isNotFoundError = computed(
-  () => error.value?.errorCode === 'POST_NOT_FOUND' || error.value?.status === 404,
-)
+const isNotFoundError = computed(() => {
+  const apiErr = asApiErrorLike(error.value)
+  return apiErr.errorCode === 'POST_NOT_FOUND' || apiErr.status === 404
+})
 
 const isMutating = computed(() =>
   Boolean(deleting.value || savingPostEdit.value || savingEditCommentId.value),
@@ -78,7 +81,7 @@ const canEditThisPost = computed(() =>
 
 let loadTopicSeq = 0
 let editSeq = 0
-let editExpiryTimer = null
+let editExpiryTimer: ReturnType<typeof setTimeout> | null = null
 
 function scheduleEditExpiryTimer() {
   if (editExpiryTimer) {
@@ -99,7 +102,12 @@ function refreshNowClock() {
   scheduleEditExpiryTimer()
 }
 
-function isSameSessionSnapshot(postId, userId, role, rev) {
+function isSameSessionSnapshot(
+  postId: string,
+  userId: string,
+  role: string | undefined,
+  rev: number,
+) {
   return (
     String(route.params.postId || '') === postId &&
     session.actingUserId === userId &&
@@ -158,7 +166,8 @@ async function handleConfirmDelete() {
     await deletePost(post.value.id)
     router.push({ name: 'board-room' })
   } catch (err) {
-    deleteError.value = localizeError(err.errorCode, err.payload, session.lang)
+    const apiErr = asApiErrorLike(err)
+    deleteError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     deleting.value = false
   }
 }
@@ -178,7 +187,7 @@ function closeEditPostModal() {
   editModalError.value = ''
 }
 
-async function handleConfirmPostEdit(payload) {
+async function handleConfirmPostEdit(payload: PostEditRequest) {
   const targetPostId = post.value?.id
   if (!targetPostId || isMutating.value) return
   const seq = ++editSeq
@@ -207,21 +216,34 @@ async function handleConfirmPostEdit(payload) {
     ) {
       return
     }
-    if (err?.errorCode === 'EDIT_WINDOW_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'EDIT_WINDOW_CLOSED') {
       const next = new Set(closedEditPostIds.value)
       next.add(targetPostId)
       closedEditPostIds.value = next
       editModalOpen.value = false
-      postEditBannerError.value = localizeError(err.errorCode, err.payload, session.lang)
-    } else if (err?.errorCode === 'POST_NOT_EDITABLE') {
+      postEditBannerError.value = localizeError(
+        apiErr.errorCode,
+        apiErr.payload ?? undefined,
+        session.lang,
+      )
+    } else if (apiErr.errorCode === 'POST_NOT_EDITABLE') {
       editModalOpen.value = false
-      postEditBannerError.value = localizeError(err.errorCode, err.payload, session.lang)
+      postEditBannerError.value = localizeError(
+        apiErr.errorCode,
+        apiErr.payload ?? undefined,
+        session.lang,
+      )
       await loadTopic({ silent: true })
-    } else if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+    } else if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
       editModalOpen.value = false
       await loadTopic({ silent: true })
     } else {
-      editModalError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      editModalError.value = localizeError(
+        apiErr.errorCode || '',
+        apiErr.payload ?? undefined,
+        session.lang,
+      )
     }
   } finally {
     if (seq === editSeq) {
@@ -230,7 +252,7 @@ async function handleConfirmPostEdit(payload) {
   }
 }
 
-function handleStartEditComment(comment) {
+function handleStartEditComment(comment: CommentView) {
   if (!comment?.id || isMutating.value) return
   editingCommentId.value = comment.id
   editCommentError.value = ''
@@ -243,7 +265,13 @@ function handleCancelEditComment() {
   editCommentError.value = ''
 }
 
-async function handleSaveEditComment({ comment, body }) {
+async function handleSaveEditComment({
+  comment,
+  body,
+}: {
+  comment: CommentView
+  body: string
+}) {
   const targetPostId = post.value?.id
   if (!targetPostId || !comment?.id || isMutating.value) return
   const seq = ++editSeq
@@ -272,25 +300,38 @@ async function handleSaveEditComment({ comment, body }) {
     ) {
       return
     }
-    if (err?.errorCode === 'EDIT_WINDOW_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'EDIT_WINDOW_CLOSED') {
       const next = new Set(closedEditCommentIds.value)
       next.add(comment.id)
       closedEditCommentIds.value = next
       editingCommentId.value = null
-      commentEditBannerError.value = localizeError(err.errorCode, err.payload, session.lang)
+      commentEditBannerError.value = localizeError(
+        apiErr.errorCode,
+        apiErr.payload ?? undefined,
+        session.lang,
+      )
     } else if (
-      err?.errorCode === 'COMMENT_NOT_EDITABLE' ||
-      (err?.status === 404 && err?.errorCode === 'COMMENT_NOT_FOUND')
+      apiErr.errorCode === 'COMMENT_NOT_EDITABLE' ||
+      (apiErr.status === 404 && apiErr.errorCode === 'COMMENT_NOT_FOUND')
     ) {
       editingCommentId.value = null
       editCommentError.value = ''
-      commentEditBannerError.value = localizeError(err.errorCode, err.payload, session.lang)
+      commentEditBannerError.value = localizeError(
+        apiErr.errorCode,
+        apiErr.payload ?? undefined,
+        session.lang,
+      )
       await loadTopic({ silent: true })
-    } else if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+    } else if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
       editingCommentId.value = null
       await loadTopic({ silent: true })
     } else {
-      editCommentError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      editCommentError.value = localizeError(
+        apiErr.errorCode || '',
+        apiErr.payload ?? undefined,
+        session.lang,
+      )
     }
   } finally {
     if (seq === editSeq) {

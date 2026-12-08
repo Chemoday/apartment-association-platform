@@ -1,6 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
+import { asApiErrorLike } from '@/api/client.js'
+import type { CategoryUsage, FileUsage, SettingView, SettingsUpdate } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { getSettings, updateSettings } from '@/api/endpoints/settings.js'
@@ -20,6 +22,7 @@ import {
   computeSettingsDiff,
   extractSettingFieldErrors,
   isDisablingChatSetting,
+  type SettingDraftValue,
 } from '@/utils/associationSettings.js'
 import BaseModal from '@/components/base/BaseModal.vue'
 import BaseConfirmDialog from '@/components/base/BaseConfirmDialog.vue'
@@ -27,35 +30,45 @@ import ErrorCard from '@/components/domain/ErrorCard.vue'
 import BuildingRegisterCard from './components/BuildingRegisterCard.vue'
 import { useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard.js'
 
+interface SettingFieldError {
+  type: string
+  message: string
+}
+
+interface BuildingRegisterCardHandle {
+  scrollIntoViewIfHash?: () => void
+  isDirty?: boolean
+}
+
 const route = useRoute()
 const session = useSessionStore()
 const { isChairman, canViewAssociationSettings } = useRole()
 
-const settings = ref([])
-const draftValues = ref({})
-const draftResets = ref({})
+const settings = ref<SettingView[]>([])
+const draftValues = ref<Record<string, SettingDraftValue>>({})
+const draftResets = ref<Record<string, boolean>>({})
 const loading = ref(false)
 const saving = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const saveErrorBanner = ref('')
 const saveSuccessBanner = ref('')
-const fieldErrorMap = ref({})
+const fieldErrorMap = ref<Record<string, SettingFieldError>>({})
 const confirmDisableChatOpen = ref(false)
-const pendingConfirmedDiff = ref(null)
-const errorBannerRef = ref(null)
+const pendingConfirmedDiff = ref<SettingsUpdate['values'] | null>(null)
+const errorBannerRef = ref<HTMLElement | null>(null)
 
-const storageUsage = ref(null)
+const storageUsage = ref<FileUsage | null>(null)
 const storageLoading = ref(false)
-const storageError = ref(null)
-const storageSectionRef = ref(null)
-const registerCardRef = ref(null)
+const storageError = ref<unknown>(null)
+const storageSectionRef = ref<HTMLElement | null>(null)
+const registerCardRef = ref<BuildingRegisterCardHandle | null>(null)
 
 let requestSeq = 0
 let saveSeq = 0
 let storageSeq = 0
-let getAbortController = null
-let saveAbortController = null
-let storageAbortController = null
+let getAbortController: AbortController | null = null
+let saveAbortController: AbortController | null = null
+let storageAbortController: AbortController | null = null
 
 const groupedSettings = computed(() => groupSettingsByPrefix(settings.value))
 
@@ -91,7 +104,7 @@ const storageBadgeClass = computed(() => {
   return 'bg-primary-fixed/50 text-primary'
 })
 
-function resolveStorageCategoryLabel(categoryName) {
+function resolveStorageCategoryLabel(categoryName: string): string {
   const known = resolveStorageCategoryKey(categoryName)
   if (known) {
     return session.t(`associationSettings.storage.categories.${known}`)
@@ -99,32 +112,32 @@ function resolveStorageCategoryLabel(categoryName) {
   return String(categoryName || '')
 }
 
-function computeCategoryPercent(cat) {
+function computeCategoryPercent(cat: CategoryUsage | null | undefined): number {
   const used = Number(cat?.used_bytes || 0)
   const limit = Number(cat?.limit_bytes || 0)
   if (!Number.isFinite(limit) || limit <= 0) return 0
   return clampUsedPercent(Math.floor((used * 100) / limit))
 }
 
-function resolveGroupTitle(prefix) {
+function resolveGroupTitle(prefix: string): string {
   const key = `associationSettings.groups.${prefix}`
   const translated = session.t(key)
   return translated === key ? prefix : translated
 }
 
-function resolveSettingLabel(settingKey) {
+function resolveSettingLabel(settingKey: string): string {
   const key = `associationSettings.items.${settingKey}.label`
   const translated = session.t(key)
   return translated === key ? settingKey : translated
 }
 
-function resolveSettingHelp(settingKey) {
+function resolveSettingHelp(settingKey: string): string {
   const key = `associationSettings.items.${settingKey}.help`
   const translated = session.t(key)
   return translated === key ? '' : translated
 }
 
-function formatDefaultDisplay(setting) {
+function formatDefaultDisplay(setting: SettingView): string {
   if (setting.type === 'BOOLEAN') {
     return setting.default
       ? session.t('associationSettings.booleanOn')
@@ -133,25 +146,25 @@ function formatDefaultDisplay(setting) {
   return String(setting.default)
 }
 
-function isSettingModifiedInDraft(setting) {
+function isSettingModifiedInDraft(setting: SettingView): boolean {
   return Object.prototype.hasOwnProperty.call(pendingDiff.value, setting.key)
 }
 
-function canResetSetting(setting) {
+function canResetSetting(setting: SettingView): boolean {
   if (!isChairman.value) return false
   if (draftResets.value[setting.key]) return false
   return !setting.is_default || isSettingModifiedInDraft(setting)
 }
 
-function handleIntegerInput(setting, event) {
+function handleIntegerInput(setting: SettingView, event: Event) {
   if (!isChairman.value) return
-  const raw = event.target.value
+  const raw = (event.target as HTMLInputElement | null)?.value ?? ''
   draftResets.value = { ...draftResets.value, [setting.key]: false }
   draftValues.value = { ...draftValues.value, [setting.key]: raw }
   clearFieldError(setting.key)
 }
 
-function handleBooleanToggle(setting) {
+function handleBooleanToggle(setting: SettingView) {
   if (!isChairman.value) return
   const currentVal = Boolean(draftValues.value[setting.key])
   draftResets.value = { ...draftResets.value, [setting.key]: false }
@@ -159,7 +172,7 @@ function handleBooleanToggle(setting) {
   clearFieldError(setting.key)
 }
 
-function markResetToDefault(setting) {
+function markResetToDefault(setting: SettingView) {
   if (!isChairman.value) return
   clearFieldError(setting.key)
   if (!setting.is_default) {
@@ -171,14 +184,14 @@ function markResetToDefault(setting) {
   }
 }
 
-function undoResetToDefault(setting) {
+function undoResetToDefault(setting: SettingView) {
   if (!isChairman.value) return
   clearFieldError(setting.key)
   draftResets.value = { ...draftResets.value, [setting.key]: false }
   draftValues.value = { ...draftValues.value, [setting.key]: setting.value }
 }
 
-function clearFieldError(settingKey) {
+function clearFieldError(settingKey: string) {
   if (fieldErrorMap.value[settingKey]) {
     const next = { ...fieldErrorMap.value }
     delete next[settingKey]
@@ -188,7 +201,7 @@ function clearFieldError(settingKey) {
   saveSuccessBanner.value = ''
 }
 
-function resolveFieldErrorMessage(setting) {
+function resolveFieldErrorMessage(setting: SettingView): string {
   const err = fieldErrorMap.value[setting.key]
   if (!err) return ''
   if (setting.type === 'INTEGER') {
@@ -206,7 +219,7 @@ function resolveFieldErrorMessage(setting) {
   return session.t('associationSettings.fieldInvalidGeneric')
 }
 
-function applyLoadedSettings(loadedList) {
+function applyLoadedSettings(loadedList: SettingView[] | null | undefined) {
   settings.value = Array.isArray(loadedList) ? loadedList : []
   const initial = buildInitialDraftState(settings.value)
   draftValues.value = initial.values
@@ -248,8 +261,9 @@ async function fetchStorageUsage() {
     storageUsage.value = res
     scrollToStorageHashIfNeeded()
     nextTick(() => registerCardRef.value?.scrollIntoViewIfHash?.())
-  } catch (err) {
-    if (seq !== storageSeq || err?.name === 'AbortError' || err?.errorCode === 'REQUEST_ABORTED') {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    if (seq !== storageSeq || apiErr.name === 'AbortError' || apiErr.errorCode === 'REQUEST_ABORTED') {
       return
     }
     storageError.value = err
@@ -302,12 +316,13 @@ async function fetchSettings() {
     if (seq !== requestSeq || session.activeUserId !== expectedUserId) return
     applyLoadedSettings(res?.settings || [])
     nextTick(() => registerCardRef.value?.scrollIntoViewIfHash?.())
-  } catch (err) {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
     if (
       seq !== requestSeq ||
       session.activeUserId !== expectedUserId ||
-      err?.name === 'AbortError' ||
-      err?.errorCode === 'REQUEST_ABORTED'
+      apiErr.name === 'AbortError' ||
+      apiErr.errorCode === 'REQUEST_ABORTED'
     ) {
       return
     }
@@ -333,7 +348,7 @@ function discardChanges() {
   pendingConfirmedDiff.value = null
 }
 
-async function executeSave(diff) {
+async function executeSave(diff: SettingsUpdate['values']): Promise<boolean> {
   if (!isChairman.value || !canViewAssociationSettings.value || saving.value) return false
   if (!diff || Object.keys(diff).length === 0) return false
 
@@ -373,23 +388,24 @@ async function executeSave(diff) {
     }
     saveSuccessBanner.value = session.t('associationSettings.savedBanner')
     return true
-  } catch (err) {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
     if (
       mySaveSeq !== saveSeq ||
       myRequestSeq !== requestSeq ||
       session.activeUserId !== expectedUserId ||
       !isChairman.value ||
       !canViewAssociationSettings.value ||
-      err?.name === 'AbortError' ||
-      err?.errorCode === 'REQUEST_ABORTED'
+      apiErr.name === 'AbortError' ||
+      apiErr.errorCode === 'REQUEST_ABORTED'
     ) {
       return false
     }
-    if (err?.status === 422 || err?.errorCode === 'VALIDATION_ERROR') {
+    if (apiErr.status === 422 || apiErr.errorCode === 'VALIDATION_ERROR') {
       fieldErrorMap.value = extractSettingFieldErrors(err)
       saveErrorBanner.value = session.t('associationSettings.validationBanner')
     } else {
-      saveErrorBanner.value = localizeError(err, {}, session.locale)
+      saveErrorBanner.value = localizeError(apiErr, {}, session.locale)
     }
     return false
   } finally {
@@ -572,8 +588,7 @@ onBeforeUnmount(() => {
     <!-- Load Error State -->
     <ErrorCard
       v-else-if="loadError"
-      :message="localizeError(loadError, {}, session.locale)"
-      :trace-id="loadError?.traceId || ''"
+      :error="loadError"
       @retry="fetchSettings"
     />
 

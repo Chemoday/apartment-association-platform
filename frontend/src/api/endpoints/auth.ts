@@ -2,18 +2,31 @@ import { apiRequest } from '../client.js'
 import type {
   AcceptResponse,
   BuildingRole,
+  CorrectionStatus,
+  CorrectionView,
+  CorrectionsResponse,
+  EndReason,
+  EndRequestStatus,
+  EndRequestView,
+  EndRequestsResponse,
   MagicLinkAccepted,
+  MembershipLogResponse,
+  ObjectMembersResponse,
+  OwnEndReason,
+  OwnEndResponse,
   PasswordLoginRequest,
   PasswordRemove,
   PasswordStatus,
   PasswordUpdate,
   PeopleResponse,
   RegistrationRequest,
+  RestoreResponse,
   RoleUpdate,
   RoleUpdateResponse,
   SessionResponse,
   SessionView,
   SignInResponse,
+  UndoResponse,
 } from '../schema.js'
 
 /**
@@ -40,8 +53,11 @@ export function logout(): Promise<null> {
 /**
  * List the caller's active sessions, newest first.
  */
-export function listSessions(): Promise<SessionView[]> {
-  return apiRequest<SessionView[]>('/auth/sessions')
+export function listSessions(options: { signal?: AbortSignal } = {}): Promise<SessionView[]> {
+  return apiRequest<SessionView[]>(
+    '/auth/sessions',
+    options.signal ? { signal: options.signal } : {},
+  )
 }
 
 /**
@@ -56,6 +72,35 @@ export function endSession(sessionId: string): Promise<null> {
  */
 export function endAllSessions(): Promise<null> {
   return apiRequest<null>('/auth/sessions', { method: 'DELETE' })
+}
+
+export interface BuildRegistrationPayloadInput {
+  registrationToken: string
+  fullName: string
+  phone?: string | null
+  locale: RegistrationRequest['locale']
+  invitationKind?: string | null
+  privacyDisplayMode?: RegistrationRequest['privacy_display_mode'] | null
+}
+
+/**
+ * Build a contract-compliant RegistrationRequest body (#074).
+ * For STAFF invitations `privacy_display_mode` is omitted (never sent as `null`,
+ * because OpenAPI defines it as optional non-nullable DisplayMode).
+ */
+export function buildRegistrationPayload(
+  input: BuildRegistrationPayloadInput,
+): RegistrationRequest {
+  const payload: RegistrationRequest = {
+    registration_token: input.registrationToken,
+    full_name: input.fullName.trim(),
+    phone: input.phone?.trim() || null,
+    locale: input.locale,
+  }
+  if (input.invitationKind !== 'STAFF' && input.privacyDisplayMode) {
+    payload.privacy_display_mode = input.privacyDisplayMode
+  }
+  return payload
 }
 
 /**
@@ -96,8 +141,11 @@ export function passwordLogin(
 /**
  * Get current user's password status (GET /api/v1/auth/password).
  */
-export function getPasswordStatus(): Promise<PasswordStatus> {
-  return apiRequest<PasswordStatus>('/auth/password')
+export function getPasswordStatus(options: { signal?: AbortSignal } = {}): Promise<PasswordStatus> {
+  return apiRequest<PasswordStatus>(
+    '/auth/password',
+    options.signal ? { signal: options.signal } : {},
+  )
 }
 
 /**
@@ -184,3 +232,191 @@ export function closeAccount(userId: string): Promise<null> {
     method: 'DELETE',
   })
 }
+
+/**
+ * List active memberships of an object for proposing ending owner access (E16).
+ */
+export function listApartmentMemberships(
+  apartmentId: string,
+  options?: { signal?: AbortSignal },
+): Promise<ObjectMembersResponse> {
+  return apiRequest<ObjectMembersResponse>(
+    `/auth/apartments/${encodeURIComponent(apartmentId)}/memberships`,
+    { signal: options?.signal },
+  )
+}
+
+/**
+ * Propose ending an owner's membership (E16 four eyes).
+ */
+export function proposeEndRequest(
+  membershipId: string,
+  reasonCode: EndReason,
+): Promise<EndRequestView> {
+  return apiRequest<EndRequestView>(
+    `/auth/memberships/${encodeURIComponent(membershipId)}/end-requests`,
+    {
+      method: 'POST',
+      body: { reason_code: reasonCode },
+    },
+  )
+}
+
+/**
+ * List board end-access requests (E16).
+ */
+export function listEndRequests(params?: {
+  status?: EndRequestStatus
+  limit?: number
+  offset?: number
+  signal?: AbortSignal
+}): Promise<EndRequestsResponse> {
+  const qs = new URLSearchParams()
+  if (params?.status) qs.set('status', params.status)
+  if (typeof params?.limit === 'number') qs.set('limit', String(params.limit))
+  if (typeof params?.offset === 'number') qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return apiRequest<EndRequestsResponse>(`/auth/end-requests${suffix}`, {
+    signal: params?.signal,
+  })
+}
+
+/**
+ * Confirm a pending end-access request (E16).
+ */
+export function confirmEndRequest(requestId: string): Promise<EndRequestView> {
+  return apiRequest<EndRequestView>(
+    `/auth/end-requests/${encodeURIComponent(requestId)}/confirm`,
+    { method: 'POST' },
+  )
+}
+
+/**
+ * Reject a pending end-access request (E16).
+ */
+export function rejectEndRequest(requestId: string): Promise<EndRequestView> {
+  return apiRequest<EndRequestView>(
+    `/auth/end-requests/${encodeURIComponent(requestId)}/reject`,
+    { method: 'POST' },
+  )
+}
+
+/**
+ * Cancel a pending end-access request (proposer only, E16).
+ */
+export function cancelEndRequest(requestId: string): Promise<EndRequestView> {
+  return apiRequest<EndRequestView>(
+    `/auth/end-requests/${encodeURIComponent(requestId)}/cancel`,
+    { method: 'POST' },
+  )
+}
+
+/**
+ * List append-only membership log entries (board/chairman, E16 #078).
+ */
+export function listMembershipLog(params?: {
+  apartment_id?: string
+  limit?: number
+  offset?: number
+  signal?: AbortSignal
+}): Promise<MembershipLogResponse> {
+  const qs = new URLSearchParams()
+  if (params?.apartment_id) qs.set('apartment_id', params.apartment_id)
+  if (typeof params?.limit === 'number') qs.set('limit', String(params.limit))
+  if (typeof params?.offset === 'number') qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return apiRequest<MembershipLogResponse>(`/auth/membership-log${suffix}`, {
+    signal: params?.signal,
+  })
+}
+
+/**
+ * Restore a membership ended by someone else within 14 days (E16 #078).
+ */
+export function restoreMembership(membershipId: string): Promise<RestoreResponse> {
+  return apiRequest<RestoreResponse>(
+    `/auth/memberships/${encodeURIComponent(membershipId)}/restore`,
+    { method: 'POST' },
+  )
+}
+
+/**
+ * Correct the end reason of a membership log entry (E16 #078).
+ * Returns status CONFIRMED (200) or PENDING (202, after account erasure).
+ */
+export function createLogCorrection(
+  logId: string,
+  reasonCode: EndReason,
+): Promise<CorrectionView> {
+  return apiRequest<CorrectionView>(
+    `/auth/membership-log/${encodeURIComponent(logId)}/corrections`,
+    {
+      method: 'POST',
+      body: { reason_code: reasonCode },
+    },
+  )
+}
+
+/**
+ * List membership-log reason corrections awaiting second board confirmation (E16 #078).
+ */
+export function listPendingCorrections(params?: {
+  status?: CorrectionStatus
+  signal?: AbortSignal
+}): Promise<CorrectionsResponse> {
+  const qs = new URLSearchParams()
+  if (params?.status) qs.set('status', params.status)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return apiRequest<CorrectionsResponse>(`/auth/membership-log/corrections${suffix}`, {
+    signal: params?.signal,
+  })
+}
+
+/**
+ * Confirm a pending log correction (another board member, E16 #078).
+ */
+export function confirmLogCorrection(correctionId: string): Promise<CorrectionView> {
+  return apiRequest<CorrectionView>(
+    `/auth/membership-log/corrections/${encodeURIComponent(correctionId)}/confirm`,
+    { method: 'POST' },
+  )
+}
+
+/**
+ * Reject a pending log correction (another board member, E16 #078).
+ */
+export function rejectLogCorrection(correctionId: string): Promise<CorrectionView> {
+  return apiRequest<CorrectionView>(
+    `/auth/membership-log/corrections/${encodeURIComponent(correctionId)}/reject`,
+    { method: 'POST' },
+  )
+}
+
+/**
+ * Undo a mistaken invitation within 72 hours (inviting chairman only, E16 #078).
+ */
+export function undoInvitationMembership(membershipId: string): Promise<UndoResponse> {
+  return apiRequest<UndoResponse>(
+    `/auth/memberships/${encodeURIComponent(membershipId)}/undo-invitation`,
+    { method: 'POST' },
+  )
+}
+
+/**
+ * End one's own membership of an object ("I no longer have this object", E16 #079).
+ */
+export function endOwnMembership(
+  membershipId: string,
+  reasonCode: OwnEndReason,
+): Promise<OwnEndResponse> {
+  return apiRequest<OwnEndResponse>(
+    `/auth/me/memberships/${encodeURIComponent(membershipId)}/end`,
+    {
+      method: 'POST',
+      body: { reason_code: reasonCode },
+    },
+  )
+}
+
+
+

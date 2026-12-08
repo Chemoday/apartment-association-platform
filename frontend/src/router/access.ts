@@ -17,6 +17,7 @@ export interface SessionAccessSnapshot {
   me?: {
     building_role?: BuildingRole | string | null
     shared_access?: boolean | null
+    account_close_due_at?: string | null
     memberships?: MembershipView[] | MembershipAccessLike[] | unknown[] | null
   } | null
   memberships?: MembershipView[] | MembershipAccessLike[] | unknown[] | null
@@ -144,6 +145,15 @@ export function canAccessRoute(
 }
 
 /**
+ * True when the account has no active memberships and `account_close_due_at` is set (#079).
+ * In this 14-day pause state the user sees only the notice and their own profile.
+ */
+export function isEmptiedAccount(session?: SessionAccessSnapshot | null): boolean {
+  if (!session?.me?.account_close_due_at) return false
+  return getSessionMemberships(session).length === 0
+}
+
+/**
  * Build the Vue Router beforeEach navigation guard with injectable session getter for unit testing.
  */
 export function createAuthGuard(getSession: () => SessionAccessSnapshot | null | undefined) {
@@ -186,6 +196,11 @@ export function createAuthGuard(getSession: () => SessionAccessSnapshot | null |
         Array.isArray(session?.demoUsers) &&
         session.demoUsers.length === 0
       return { name: noDemoMode ? 'login' : 'welcome' }
+    }
+
+    // 4b. Emptied account (14-day pause): only the profile page is accessible (#079)
+    if (isEmptiedAccount(session) && to.name !== 'settings-profile') {
+      return { name: 'settings-profile', replace: true }
     }
 
     // 5. Fail-closed router-level RBAC enforcement (skip recursion on error views)

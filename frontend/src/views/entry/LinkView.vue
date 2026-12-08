@@ -1,32 +1,54 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
-import { refreshSession } from '@/api/client.js'
-import { acceptInvitation, completeRegistration, redeemLink } from '@/api/endpoints/auth.js'
+import { asApiErrorLike, refreshSession } from '@/api/client.js'
+import type { DisplayMode, InvitationPreview, Locale } from '@/api/schema.js'
+import {
+  acceptInvitation,
+  buildRegistrationPayload,
+  completeRegistration,
+  redeemLink,
+} from '@/api/endpoints/auth.js'
 import { takeLinkToken } from '@/utils/linkToken.js'
 import { formatBadgeObjectToken, objectName } from '@/utils/objectName.js'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
+
+type LinkViewState =
+  | 'ready'
+  | 'working'
+  | 'registration'
+  | 'accept_signed_in'
+  | 'accept_sign_in_first'
+  | 'invalid'
+  | 'rate_limited'
+  | 'no_link'
+  | 'unsupported'
+  | 'network_error'
 
 const router = useRouter()
 const session = useSessionStore()
 
 // Token taken once from in-memory stash; empty on reload or direct visit
-const token = ref(takeLinkToken())
+const token = ref<string>(takeLinkToken())
 const redeemedInvitationToken = ref('')
 
-// 'ready' | 'working' | 'registration' | 'accept_signed_in' | 'accept_sign_in_first' | 'invalid' | 'rate_limited' | 'no_link' | 'unsupported' | 'network_error'
-const state = ref(token.value ? 'ready' : 'no_link')
-const serverError = ref(null)
+const state = ref<LinkViewState>(token.value ? 'ready' : 'no_link')
+const serverError = ref<unknown>(null)
 const retrySeconds = ref(0)
-let retryTimer = null
+let retryTimer: number | null = null
 
 // Section 10.1 & 10.2 Invitation & Registration state (kept strictly in component memory)
-const invitation = ref(null)
+const invitation = ref<InvitationPreview | null>(null)
 const registrationToken = ref('')
 const regSubmitting = ref(false)
 const regFieldError = ref('')
-const regForm = reactive({
+const regForm = reactive<{
+  fullName: string
+  phone: string
+  locale: Locale
+  privacyMode: DisplayMode
+}>({
   fullName: '',
   phone: '',
   locale: 'et',
@@ -35,7 +57,7 @@ const regForm = reactive({
 
 const acceptSubmitting = ref(false)
 
-const privacyModes = ['APARTMENT_ONLY', 'INITIALS', 'FULL_NAME']
+const privacyModes: DisplayMode[] = ['APARTMENT_ONLY', 'INITIALS', 'FULL_NAME']
 
 const headingText = computed(() => {
   if (session.building?.name) {
@@ -64,7 +86,7 @@ const invitationHeadingText = computed(() => {
   })
 })
 
-function computeInitialsFromName(name) {
+function computeInitialsFromName(name: string): string {
   const parts = String(name || '')
     .trim()
     .split(/\s+/)
@@ -73,7 +95,7 @@ function computeInitialsFromName(name) {
   return parts.map((p) => `${p[0].toUpperCase()}.`).join(' ')
 }
 
-function getRegistrationPrivacyPreview(mode) {
+function getRegistrationPrivacyPreview(mode: DisplayMode): string {
   const apt = invitation.value?.apartment_number || '14'
   const tokenLabel = formatBadgeObjectToken(invitation.value?.apartment_kind, apt, 'Apt.')
   const typedName = regForm.fullName.trim()
@@ -95,7 +117,7 @@ const formattedRetryTime = computed(() => {
   return `${mins}:${rem}`
 })
 
-function startRetryCountdown(seconds) {
+function startRetryCountdown(seconds: number) {
   stopRetryCountdown()
   retrySeconds.value = Math.max(1, Math.ceil(Number(seconds) || 60))
   if (typeof window !== 'undefined') {
@@ -170,18 +192,19 @@ async function handleContinue() {
         state.value = 'unsupported'
         break
     }
-  } catch (err) {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
     if (
-      err?.status === 400 ||
-      err?.errorCode === 'INVALID_LINK' ||
-      err?.status === 422 ||
-      err?.errorCode === 'VALIDATION_ERROR'
+      apiErr.status === 400 ||
+      apiErr.errorCode === 'INVALID_LINK' ||
+      apiErr.status === 422 ||
+      apiErr.errorCode === 'VALIDATION_ERROR'
     ) {
       token.value = ''
       state.value = 'invalid'
-    } else if (err?.status === 429 || err?.errorCode === 'RATE_LIMITED') {
+    } else if (apiErr.status === 429 || apiErr.errorCode === 'RATE_LIMITED') {
       state.value = 'rate_limited'
-      startRetryCountdown(err.payload?.retry_after_seconds || 60)
+      startRetryCountdown(apiErr.payload?.retry_after_seconds || 60)
     } else {
       // Network error or 5xx: keep token in memory so "Try again" works
       serverError.value = err
@@ -201,22 +224,25 @@ async function handleSubmitRegistration() {
 
   regSubmitting.value = true
   try {
-    const res = await completeRegistration({
-      registration_token: registrationToken.value,
-      full_name: nameTrimmed,
-      phone: regForm.phone.trim() || null,
-      locale: regForm.locale,
-      privacy_display_mode:
-        invitation.value?.kind === 'STAFF' ? null : regForm.privacyMode,
-    })
+    const res = await completeRegistration(
+      buildRegistrationPayload({
+        registrationToken: registrationToken.value,
+        fullName: nameTrimmed,
+        phone: regForm.phone,
+        locale: regForm.locale,
+        invitationKind: invitation.value?.kind,
+        privacyDisplayMode: regForm.privacyMode,
+      }),
+    )
     if (res?.session) {
       await session.completeSignIn(res.session)
       router.replace({ name: 'dashboard' })
     }
-  } catch (err) {
-    if (err?.status === 400 || err?.errorCode === 'INVALID_LINK') {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 400 || apiErr.errorCode === 'INVALID_LINK') {
       regFieldError.value = session.t('auth.registration.expiredError')
-    } else if (err?.status === 409 || err?.errorCode === 'EMAIL_ALREADY_REGISTERED') {
+    } else if (apiErr.status === 409 || apiErr.errorCode === 'EMAIL_ALREADY_REGISTERED') {
       regFieldError.value = session.t('auth.registration.alreadyRegisteredError')
     } else {
       serverError.value = err
@@ -234,7 +260,7 @@ async function handleAcceptInvitation() {
     await acceptInvitation(redeemedInvitationToken.value || 'demo-accept')
     await session.loadMe()
     router.replace({ name: 'dashboard' })
-  } catch (err) {
+  } catch (err: unknown) {
     serverError.value = err
   } finally {
     acceptSubmitting.value = false
@@ -263,7 +289,10 @@ onBeforeUnmount(() => {
       <!-- State 1 & 2: Ready / Working -->
       <template v-if="state === 'ready' || state === 'working'">
         <div class="space-y-2">
-          <span class="text-xs font-bold uppercase tracking-widest text-primary">
+          <span
+            v-if="session.buildingName"
+            class="text-xs font-bold uppercase tracking-widest text-primary"
+          >
             {{ session.buildingName }}
           </span>
           <h1 class="font-headline-lg text-2xl font-bold text-on-surface tracking-tight">
@@ -292,11 +321,17 @@ onBeforeUnmount(() => {
       <!-- Section 10.2 / Appendix A.8 State: Registration Form (REGISTRATION_REQUIRED) -->
       <template v-else-if="state === 'registration'">
         <div class="space-y-2">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-bold uppercase tracking-widest text-primary">
+          <div v-if="session.buildingName || session.isDemoMode" class="flex items-center justify-between gap-2">
+            <span
+              v-if="session.buildingName"
+              class="text-xs font-bold uppercase tracking-widest text-primary"
+            >
               {{ session.buildingName }}
             </span>
-            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold uppercase tracking-wider">
+            <span
+              v-if="session.isDemoMode"
+              class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold uppercase tracking-wider"
+            >
               DEMO
             </span>
           </div>
@@ -431,11 +466,17 @@ onBeforeUnmount(() => {
       <!-- Section 10.1 / Appendix A.8 State: Accept Invitation (Signed In) -->
       <template v-else-if="state === 'accept_signed_in'">
         <div class="space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-bold uppercase tracking-widest text-primary">
+          <div v-if="session.buildingName || session.isDemoMode" class="flex items-center justify-between gap-2">
+            <span
+              v-if="session.buildingName"
+              class="text-xs font-bold uppercase tracking-widest text-primary"
+            >
               {{ session.buildingName }}
             </span>
-            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold uppercase tracking-wider">
+            <span
+              v-if="session.isDemoMode"
+              class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold uppercase tracking-wider"
+            >
               DEMO
             </span>
           </div>
@@ -471,11 +512,17 @@ onBeforeUnmount(() => {
       <!-- Section 10.1 / Appendix A.8 State: Accept Invitation (Not Signed In) -->
       <template v-else-if="state === 'accept_sign_in_first'">
         <div class="space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-bold uppercase tracking-widest text-primary">
+          <div v-if="session.buildingName || session.isDemoMode" class="flex items-center justify-between gap-2">
+            <span
+              v-if="session.buildingName"
+              class="text-xs font-bold uppercase tracking-widest text-primary"
+            >
               {{ session.buildingName }}
             </span>
-            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold uppercase tracking-wider">
+            <span
+              v-if="session.isDemoMode"
+              class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold uppercase tracking-wider"
+            >
               DEMO
             </span>
           </div>
@@ -496,6 +543,7 @@ onBeforeUnmount(() => {
             {{ session.t('auth.registration.signInToAcceptBtn') }}
           </button>
           <button
+            v-if="session.isDemoMode"
             type="button"
             class="w-full py-2 px-3 rounded-lg bg-surface-container-low hover:bg-surface-container text-on-surface-variant text-xs font-semibold transition-colors cursor-pointer"
             @click="state = 'accept_signed_in'"

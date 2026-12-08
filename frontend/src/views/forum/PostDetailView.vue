@@ -1,8 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import { asApiErrorLike } from '@/api/client.js'
 import {
   getPost,
   deletePost,
@@ -13,6 +14,7 @@ import {
   hideComment,
   unhideComment,
 } from '@/api/endpoints/communication.js'
+import type { CommentView, PostDetail, PostEditRequest } from '@/api/schema.js'
 import { localizeError } from '@/locales/index.js'
 import { formatDateTime } from '@/utils/dates.js'
 import { formatTargetScopeLabel } from '@/utils/objectName.js'
@@ -38,12 +40,16 @@ import TranslateButton from '@/components/domain/TranslateButton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import { useEntityTranslation } from '@/composables/useTranslation.js'
 
+type HideTarget =
+  | { type: 'post'; postId: string }
+  | { type: 'comment'; postId: string; commentId: string }
+
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 const { canDeleteForumTopic, canModerateForum } = useRole()
 
-const post = ref(null)
+const post = ref<PostDetail | null>(null)
 const postTranslation = useEntityTranslation({
   entityType: 'POST',
   entityId: () => post.value?.id,
@@ -58,26 +64,26 @@ const displayPostBody = computed(
   () => postTranslation.translatedFields.value?.body ?? post.value?.body ?? '',
 )
 const loading = ref(false)
-const error = ref(null)
+const error = ref<unknown>(null)
 const confirmingDelete = ref(false)
 const deleting = ref(false)
 const deleteError = ref('')
 const hideModalOpen = ref(false)
-const hideTarget = ref(null)
+const hideTarget = ref<HideTarget | null>(null)
 const hideModalError = ref('')
 const moderationError = ref('')
 const moderatingPost = ref(false)
-const moderatingCommentId = ref(null)
+const moderatingCommentId = ref<string | null>(null)
 
 // #027 Edit state
 const nowMs = ref(Date.now())
-const closedEditPostIds = ref(new Set())
-const closedEditCommentIds = ref(new Set())
+const closedEditPostIds = ref<Set<string>>(new Set())
+const closedEditCommentIds = ref<Set<string>>(new Set())
 const editModalOpen = ref(false)
 const savingPostEdit = ref(false)
 const editModalError = ref('')
-const editingCommentId = ref(null)
-const savingEditCommentId = ref(null)
+const editingCommentId = ref<string | null>(null)
+const savingEditCommentId = ref<string | null>(null)
 const editCommentError = ref('')
 const commentEditBannerError = ref('')
 
@@ -98,8 +104,8 @@ const canEditThisPost = computed(() =>
 )
 
 const linkCopied = ref(false)
-let copyTimer = null
-let editExpiryTimer = null
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+let editExpiryTimer: ReturnType<typeof setTimeout> | null = null
 let loadPostSeq = 0
 let moderationSeq = 0
 let editSeq = 0
@@ -123,7 +129,12 @@ function refreshNowClock() {
   scheduleEditExpiryTimer()
 }
 
-function isSameSessionSnapshot(postId, userId, role, rev) {
+function isSameSessionSnapshot(
+  postId: string,
+  userId: string,
+  role: string | undefined,
+  rev: number,
+) {
   return (
     String(route.params.postId || '') === postId &&
     session.actingUserId === userId &&
@@ -149,9 +160,9 @@ const categoryLabel = computed(() => {
   }
 })
 
-const categoryTone = computed(() => {
+const categoryTone = computed<'warning' | 'neutral'>(() => {
   if (!post.value) return 'neutral'
-  if (post.value.post_type === 'OFFICIAL_NOTICE') return 'primary'
+  if (post.value.post_type === 'OFFICIAL_NOTICE') return 'neutral'
   if (post.value.category === 'MAINTENANCE' || post.value.category === 'WATER_SHUTOFF') return 'warning'
   return 'neutral'
 })
@@ -168,7 +179,7 @@ const hiddenBannerText = computed(() =>
 )
 
 async function loadPost({ silent = false } = {}) {
-  const postId = route.params.postId
+  const postId = String(route.params.postId || '')
   if (!postId) return
   const seq = ++loadPostSeq
   const targetUserId = session.actingUserId
@@ -209,11 +220,12 @@ async function handleConfirmDelete() {
     await deletePost(post.value.id)
     router.push({ name: 'forum' })
   } catch (err) {
-    if (err?.status === 404) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 404) {
       router.push({ name: 'forum' })
       return
     }
-    deleteError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+    deleteError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
   } finally {
     deleting.value = false
   }
@@ -234,7 +246,7 @@ function closeEditPostModal() {
   editModalError.value = ''
 }
 
-async function handleConfirmPostEdit(payload) {
+async function handleConfirmPostEdit(payload: PostEditRequest) {
   const targetPostId = post.value?.id
   if (!targetPostId || isMutating.value) return
   const seq = ++editSeq
@@ -263,21 +275,22 @@ async function handleConfirmPostEdit(payload) {
     ) {
       return
     }
-    if (err?.errorCode === 'EDIT_WINDOW_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'EDIT_WINDOW_CLOSED') {
       const next = new Set(closedEditPostIds.value)
       next.add(targetPostId)
       closedEditPostIds.value = next
       editModalOpen.value = false
-      moderationError.value = localizeError(err.errorCode, err.payload, session.lang)
-    } else if (err?.errorCode === 'POST_NOT_EDITABLE') {
+      moderationError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
+    } else if (apiErr.errorCode === 'POST_NOT_EDITABLE') {
       editModalOpen.value = false
-      moderationError.value = localizeError(err.errorCode, err.payload, session.lang)
+      moderationError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
       await loadPost({ silent: true })
-    } else if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+    } else if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
       editModalOpen.value = false
       await loadPost({ silent: true })
     } else {
-      editModalError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      editModalError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     }
   } finally {
     if (seq === editSeq) {
@@ -286,7 +299,7 @@ async function handleConfirmPostEdit(payload) {
   }
 }
 
-function handleStartEditComment(comment) {
+function handleStartEditComment(comment: CommentView) {
   if (!comment?.id || isMutating.value) return
   editingCommentId.value = comment.id
   editCommentError.value = ''
@@ -299,7 +312,13 @@ function handleCancelEditComment() {
   editCommentError.value = ''
 }
 
-async function handleSaveEditComment({ comment, body }) {
+async function handleSaveEditComment({
+  comment,
+  body,
+}: {
+  comment: CommentView
+  body: string
+}) {
   const targetPostId = post.value?.id
   if (!targetPostId || !comment?.id || isMutating.value) return
   const seq = ++editSeq
@@ -328,25 +347,26 @@ async function handleSaveEditComment({ comment, body }) {
     ) {
       return
     }
-    if (err?.errorCode === 'EDIT_WINDOW_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'EDIT_WINDOW_CLOSED') {
       const next = new Set(closedEditCommentIds.value)
       next.add(comment.id)
       closedEditCommentIds.value = next
       editingCommentId.value = null
-      commentEditBannerError.value = localizeError(err.errorCode, err.payload, session.lang)
+      commentEditBannerError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     } else if (
-      err?.errorCode === 'COMMENT_NOT_EDITABLE' ||
-      (err?.status === 404 && err?.errorCode === 'COMMENT_NOT_FOUND')
+      apiErr.errorCode === 'COMMENT_NOT_EDITABLE' ||
+      (apiErr.status === 404 && apiErr.errorCode === 'COMMENT_NOT_FOUND')
     ) {
       editingCommentId.value = null
       editCommentError.value = ''
-      commentEditBannerError.value = localizeError(err.errorCode, err.payload, session.lang)
+      commentEditBannerError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
       await loadPost({ silent: true })
-    } else if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+    } else if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
       editingCommentId.value = null
       await loadPost({ silent: true })
     } else {
-      editCommentError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      editCommentError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     }
   } finally {
     if (seq === editSeq) {
@@ -365,7 +385,7 @@ function openHidePostModal() {
   hideModalOpen.value = true
 }
 
-function openHideCommentModal(comment) {
+function openHideCommentModal(comment: CommentView) {
   if (!post.value?.id || !comment?.id || isMutating.value) return
   confirmingDelete.value = false
   deleteError.value = ''
@@ -382,7 +402,7 @@ function closeHideModal() {
   hideModalError.value = ''
 }
 
-async function handleConfirmHide(reason) {
+async function handleConfirmHide(reason: string) {
   const target = hideTarget.value
   if (!target || isMutating.value) return
   const seq = ++moderationSeq
@@ -412,7 +432,8 @@ async function handleConfirmHide(reason) {
         seq === moderationSeq &&
         isSameSessionSnapshot(target.postId, targetUserId, targetRole, targetRev)
       ) {
-        hideModalError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+        const apiErr = asApiErrorLike(err)
+        hideModalError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
       }
     } finally {
       if (seq === moderationSeq) {
@@ -441,7 +462,8 @@ async function handleConfirmHide(reason) {
       seq === moderationSeq &&
       isSameSessionSnapshot(target.postId, targetUserId, targetRole, targetRev)
     ) {
-      hideModalError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      const apiErr = asApiErrorLike(err)
+      hideModalError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     }
   } finally {
     if (seq === moderationSeq) {
@@ -478,7 +500,8 @@ async function handleUnhidePost() {
       seq === moderationSeq &&
       isSameSessionSnapshot(targetPostId, targetUserId, targetRole, targetRev)
     ) {
-      moderationError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      const apiErr = asApiErrorLike(err)
+      moderationError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     }
   } finally {
     if (seq === moderationSeq) {
@@ -487,7 +510,7 @@ async function handleUnhidePost() {
   }
 }
 
-async function handleUnhideComment(comment) {
+async function handleUnhideComment(comment: CommentView) {
   const targetPostId = post.value?.id
   if (!targetPostId || !comment?.id || isMutating.value) return
   const seq = ++moderationSeq
@@ -515,7 +538,8 @@ async function handleUnhideComment(comment) {
       seq === moderationSeq &&
       isSameSessionSnapshot(targetPostId, targetUserId, targetRole, targetRev)
     ) {
-      moderationError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      const apiErr = asApiErrorLike(err)
+      moderationError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     }
   } finally {
     if (seq === moderationSeq) {

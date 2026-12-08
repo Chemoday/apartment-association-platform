@@ -1,22 +1,28 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue'
+import type { DemoUserView, ObjectKind } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { objectName } from '@/utils/objectName.js'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 
-const props = defineProps({
-  user: {
-    type: Object,
-    required: true,
-  },
-  active: {
-    type: Boolean,
-    default: false,
-  },
-})
+interface DemoCardUser extends DemoUserView {
+  apartment_kind?: ObjectKind | null
+}
 
-const emit = defineEmits(['select'])
+const props = withDefaults(
+  defineProps<{
+    user: DemoCardUser
+    active?: boolean
+  }>(),
+  {
+    active: false,
+  },
+)
+
+const emit = defineEmits<{
+  select: [userId: string]
+}>()
 const session = useSessionStore()
 
 const roleIcon = computed(() => {

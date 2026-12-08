@@ -92,6 +92,18 @@ test('localizeError translates backend error codes with parameters in all locale
     localizeError('RATE_LIMITED', { retry_after_seconds: 600 }, 'en'),
     'Too many attempts. Try again in 600 seconds.',
   )
+  assert.equal(
+    localizeError('VALIDATION_ERROR', { errors: [{ loc: ['body'], message: '' }] }, 'en'),
+    en.errors.VALIDATION_ERROR,
+  )
+  assert.equal(
+    localizeError(
+      'VALIDATION_ERROR',
+      { errors: [{ loc: ['body', 'name'], message: 'Name is required.' }] },
+      'en',
+    ),
+    'Name is required.',
+  )
 })
 
 test('every translation key in en, et, and ru compiles cleanly without vue-i18n syntax errors', () => {
@@ -477,6 +489,37 @@ test('cold lazy-loaded locale increments localeMessagesRevision, updates reactiv
   await ensureLocaleLoaded('ru')
   await session.setLang('en')
 })
+
+test('localizeError translates all Epic E16 error codes cleanly across en, et, and ru (#077)', () => {
+  const e16ErrorCodes = [
+    'ACTOR_IS_PARTY',
+    'PROPOSER_NOT_ALLOWED',
+    'END_REQUEST_NOT_FOUND',
+    'LOG_ENTRY_NOT_FOUND',
+    'FOUR_EYES_REQUIRED',
+    'END_REQUEST_PENDING',
+    'END_REQUEST_STALE',
+    'NOT_CONFIRMABLE_YET',
+    'NOT_OWNER_ACCESS',
+    'UNDO_WINDOW_PASSED',
+    'NOT_UNDOABLE',
+    'RESTORE_WINDOW_PASSED',
+    'NOT_RESTORABLE',
+    'NOT_CORRECTABLE',
+  ]
+  for (const locale of ['en', 'et', 'ru'] as const) {
+    const defaultText = i18n.global.t('errors.DEFAULT', { trace_suffix: '' }, { locale })
+    for (const code of e16ErrorCodes) {
+      const rendered = localizeError(code, {}, locale)
+      assert.ok(rendered.length > 0, `Empty translation for ${locale}.errors.${code}`)
+      assert.notEqual(rendered, defaultText, `Missing translation for ${locale}.errors.${code}`)
+      assert.ok(!rendered.includes('{date}'), `Unresolved {date} placeholder in ${locale}.${code}`)
+    }
+    const withDate = localizeError('NOT_CONFIRMABLE_YET', { date: '2026-12-18' }, locale)
+    assert.ok(withDate.includes('2026-12-18'), `Expected date in ${locale}.NOT_CONFIRMABLE_YET`)
+  }
+})
+
 
 
 

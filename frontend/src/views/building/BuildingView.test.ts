@@ -29,7 +29,7 @@ test('BuildingView renders accepted ee/1 sections, exact decimals, empty energy 
   try {
     const { setDemoUser } = await vite.ssrLoadModule('/src/api/client.js')
     const { useSessionStore } = await vite.ssrLoadModule('/src/stores/session.js')
-    const { createDemoEeBuildingFacts } = await vite.ssrLoadModule('/src/utils/buildingPassport.js')
+    const { createDemoEeBuildingFacts } = await vite.ssrLoadModule('/src/mocks/domains/buildingPassportDemo.ts')
     const { default: BuildingView } = await vite.ssrLoadModule('/src/views/building/BuildingView.vue')
 
     let fetchCount = 0
@@ -262,7 +262,7 @@ test('BuildingView renders empty state cleanly for null or unknown schema and sh
   try {
     const { setDemoUser } = await vite.ssrLoadModule('/src/api/client.js')
     const { useSessionStore } = await vite.ssrLoadModule('/src/stores/session.js')
-    const { createDemoEeBuildingFacts } = await vite.ssrLoadModule('/src/utils/buildingPassport.js')
+    const { createDemoEeBuildingFacts } = await vite.ssrLoadModule('/src/mocks/domains/buildingPassportDemo.ts')
     const { default: BuildingView } = await vite.ssrLoadModule('/src/views/building/BuildingView.vue')
 
     const pinia = createPinia()
@@ -347,7 +347,7 @@ test('DashboardBuildingCard visibility and navigation links work across roles wi
   try {
     const { setDemoUser } = await vite.ssrLoadModule('/src/api/client.js')
     const { useSessionStore } = await vite.ssrLoadModule('/src/stores/session.js')
-    const { createDemoEeBuildingFacts } = await vite.ssrLoadModule('/src/utils/buildingPassport.js')
+    const { createDemoEeBuildingFacts } = await vite.ssrLoadModule('/src/mocks/domains/buildingPassportDemo.ts')
     const { default: DashboardBuildingCard } = await vite.ssrLoadModule(
       '/src/views/dashboard/components/DashboardBuildingCard.vue',
     )

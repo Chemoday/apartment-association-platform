@@ -1,6 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { MatrixResponse, ObjectKind, PeriodDTO, PeriodStatus } from '@/api/schema.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { isAbortLikeError } from '@/composables/useApartmentConsumption.js'
@@ -12,7 +14,10 @@ import {
   listPeriods,
 } from '@/api/endpoints/meters.js'
 import { formatPeriodLabel } from '@/utils/dates.js'
-import { resolveSkippedMetersWithoutStart } from '@/utils/matrixStarts.js'
+import {
+  resolveSkippedMetersWithoutStart,
+  type SkippedMeterDescriptor,
+} from '@/utils/matrixStarts.js'
 import { objectShortName } from '@/utils/objectName.js'
 import { localizeError } from '@/locales/index.js'
 import PeriodToolbar from '@/views/readings/components/PeriodToolbar.vue'
@@ -26,30 +31,38 @@ import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import StatusChip from '@/components/domain/StatusChip.vue'
 
+type AccountingTab = 'matrix' | 'balance' | 'consumption'
+
+interface ActionBannerState {
+  tone: 'success' | 'error'
+  text: string
+  skippedItems?: SkippedMeterDescriptor[]
+}
+
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 const { canViewMatrix } = useRole()
 
-function resolveTabFromQuery(rawTab) {
+function resolveTabFromQuery(rawTab: unknown): AccountingTab {
   if (rawTab === 'consumption') return 'consumption'
   if (rawTab === 'balance') return 'balance'
   return 'matrix'
 }
 
 const periodCode = ref('')
-const selectedKind = ref('') // '' | 'APARTMENT' | 'PARKING' | 'GARAGE'
-const periodsList = ref([])
+const selectedKind = ref<'' | ObjectKind>('')
+const periodsList = ref<PeriodDTO[]>([])
 const periodsLoaded = ref(false)
 const periodCodes = computed(() => periodsList.value.map((p) => p.period_code))
-const activeTab = ref(resolveTabFromQuery(route?.query?.tab)) // 'matrix' | 'balance' | 'consumption'
-const matrix = ref(null)
+const activeTab = ref<AccountingTab>(resolveTabFromQuery(route?.query?.tab))
+const matrix = ref<MatrixResponse | null>(null)
 const loading = ref(true)
 const refreshing = ref(false)
-const error = ref(null)
+const error = ref<unknown>(null)
 
 const busyAction = ref('')
-const actionBanner = ref(null) // { tone: 'success' | 'error', text: string, skippedItems?: Array }
+const actionBanner = ref<ActionBannerState | null>(null)
 const csvSupported = ref(true)
 
 const historyReadingId = ref('')
@@ -58,8 +71,8 @@ const historyTitle = ref('')
 let isUnmounted = false
 let loadMatrixSeq = 0
 let actionSeq = 0
-let matrixController = null
-let csvController = null
+let matrixController: AbortController | null = null
+let csvController: AbortController | null = null
 let suppressPeriodWatch = false
 
 function abortMatrixRequest() {
@@ -76,7 +89,7 @@ function abortCsvRequest() {
   }
 }
 
-async function loadMatrix({ silent = false } = {}) {
+async function loadMatrix({ silent = false }: { silent?: boolean } = {}) {
   if (!session.actingUserId || !canViewMatrix.value) {
     abortMatrixRequest()
     matrix.value = null
@@ -110,9 +123,10 @@ async function loadMatrix({ silent = false } = {}) {
         }
         return
       }
-      if (!periodsList.value.some((p) => p.period_code === periodCode.value)) {
+      const firstPeriod = periodsList.value[0]
+      if (firstPeriod && !periodsList.value.some((p) => p.period_code === periodCode.value)) {
         suppressPeriodWatch = true
-        periodCode.value = periodsList.value[0].period_code
+        periodCode.value = firstPeriod.period_code
       }
     }
     if (!periodCode.value) {
@@ -172,7 +186,7 @@ watch(
   },
 )
 
-function selectTab(nextTab) {
+function selectTab(nextTab: AccountingTab) {
   if (!canViewMatrix.value) return
   activeTab.value = nextTab
   if (nextTab === 'consumption') {
@@ -195,7 +209,7 @@ watch(
     session.buildingRole,
     periodCode.value,
     selectedKind.value,
-  ],
+  ] as const,
   ([newUser, newRev, newRole], oldTuple) => {
     const oldUser = oldTuple?.[0]
     const oldRev = oldTuple?.[1]
@@ -270,7 +284,7 @@ function captureActionContext() {
   }
 }
 
-async function handleStatusChange(newStatus) {
+async function handleStatusChange(newStatus: PeriodStatus) {
   if (busyAction.value || loading.value || !period.value || !periodCode.value) return
   const ctx = captureActionContext()
   busyAction.value = 'status'
@@ -289,9 +303,10 @@ async function handleStatusChange(newStatus) {
     }
   } catch (err) {
     if (ctx.isStale()) return
+    const apiErr = asApiErrorLike(err)
     actionBanner.value = {
       tone: 'error',
-      text: localizeError(err.errorCode, err.payload, session.lang),
+      text: localizeError(apiErr.errorCode || '', apiErr.payload ?? {}, session.lang),
     }
   } finally {
     if (!isUnmounted && ctx.mySeq === actionSeq) {
@@ -300,7 +315,7 @@ async function handleStatusChange(newStatus) {
   }
 }
 
-function formatSkippedMeterLine(item) {
+function formatSkippedMeterLine(item: SkippedMeterDescriptor): string {
   if (item.apartment_number && item.resource_type) {
     const resourceKey = `resources.${item.resource_type}`
     const translated = session.t(resourceKey)
@@ -346,9 +361,10 @@ async function handleEstimateMissing() {
     }
   } catch (err) {
     if (ctx.isStale()) return
+    const apiErr = asApiErrorLike(err)
     actionBanner.value = {
       tone: 'error',
-      text: localizeError(err.errorCode, err.payload, session.lang),
+      text: localizeError(apiErr.errorCode || '', apiErr.payload ?? {}, session.lang),
     }
   } finally {
     if (!isUnmounted && ctx.mySeq === actionSeq) {
@@ -372,7 +388,7 @@ async function handleExportCsv() {
     if (ctx.isStale() || controller.signal.aborted) return
     const disposition = response.headers.get('Content-Disposition') || ''
     const match = disposition.match(/filename="?([^";]+)"?/i)
-    const filename = match ? match[1] : `readings-${ctx.reqPeriod}.csv`
+    const filename = match?.[1] || `readings-${ctx.reqPeriod}.csv`
 
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -396,12 +412,13 @@ async function handleExportCsv() {
     }
   } catch (err) {
     if (ctx.isStale() || isAbortLikeError(err, controller.signal)) return
-    if (err.errorCode === 'EXPORTER_NOT_ENABLED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'EXPORTER_NOT_ENABLED') {
       csvSupported.value = false
     }
     actionBanner.value = {
       tone: 'error',
-      text: localizeError(err.errorCode, err.payload, session.lang),
+      text: localizeError(apiErr.errorCode || '', apiErr.payload ?? {}, session.lang),
     }
   } finally {
     if (csvController === controller) {
@@ -413,7 +430,7 @@ async function handleExportCsv() {
   }
 }
 
-function openHistory(readingId, label) {
+function openHistory(readingId: string, label: string) {
   historyReadingId.value = readingId
   historyTitle.value = label
 }

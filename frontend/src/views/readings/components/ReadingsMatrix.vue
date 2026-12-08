@@ -1,5 +1,6 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import type { MatrixApartment, PeriodStatus, ReadingResponse } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { sumMeterValues } from '@/utils/meterValue.js'
@@ -9,33 +10,33 @@ import BaseEmptyState from '@/components/base/BaseEmptyState.vue'
 import ReadingsMatrixRow from './ReadingsMatrixRow.vue'
 import MeterCard from './MeterCard.vue'
 
-const props = defineProps({
-  apartments: {
-    type: Array,
-    default: () => [],
+const props = withDefaults(
+  defineProps<{
+    apartments?: MatrixApartment[]
+    periodCode: string
+    periodStatus?: PeriodStatus | ''
+  }>(),
+  {
+    apartments: () => [],
+    periodStatus: 'OPEN_FOR_RESIDENTS',
   },
-  periodCode: {
-    type: String,
-    required: true,
-  },
-  periodStatus: {
-    type: String,
-    default: 'OPEN_FOR_RESIDENTS',
-  },
-})
+)
 
-const emit = defineEmits(['open-history', 'reading-updated'])
+const emit = defineEmits<{
+  'open-history': [readingId: string, label: string]
+  'reading-updated': [reading: ReadingResponse]
+}>()
 
 const session = useSessionStore()
 const { canSubmitAnyMeter } = useRole()
 
-const entranceFilter = ref('ALL') // 'ALL' | 1 | 2
-const statusFilter = ref('ALL') // 'ALL' | 'MISSING' | 'ANOMALY_CONFIRMED'
+const entranceFilter = ref<'ALL' | number>('ALL')
+const statusFilter = ref<'ALL' | 'MISSING' | 'ANOMALY_CONFIRMED'>('ALL')
 const searchQuery = ref('')
 const currentPage = ref(1)
 const pageSize = 12
 
-const editingApartmentId = ref(null)
+const editingApartmentId = ref<string | null>(null)
 
 const editingApartment = computed(
   () => props.apartments.find((a) => a.apartment_id === editingApartmentId.value) || null,
@@ -61,7 +62,7 @@ const entrances = computed(() => {
   const set = new Set(
     props.apartments
       .map((a) => a.entrance)
-      .filter((e) => typeof e === 'number' && !Number.isNaN(e)),
+      .filter((e): e is number => typeof e === 'number' && !Number.isNaN(e)),
   )
   return Array.from(set).sort((a, b) => a - b)
 })
@@ -122,7 +123,7 @@ const summaryCounts = computed(() => {
 })
 
 const coldWaterSubtotal = computed(() => {
-  const deltas = []
+  const deltas: string[] = []
   for (const apt of props.apartments) {
     for (const m of apt.meters) {
       if (
@@ -138,7 +139,7 @@ const coldWaterSubtotal = computed(() => {
 })
 
 const hotWaterSubtotal = computed(() => {
-  const deltas = []
+  const deltas: string[] = []
   for (const apt of props.apartments) {
     for (const m of apt.meters) {
       if (
@@ -153,16 +154,16 @@ const hotWaterSubtotal = computed(() => {
   return sumMeterValues(deltas)
 })
 
-function setEntrance(val) {
+function setEntrance(val: 'ALL' | number) {
   entranceFilter.value = val
   currentPage.value = 1
 }
 
-function handleOpenEdit(apt) {
+function handleOpenEdit(apt: MatrixApartment) {
   editingApartmentId.value = apt?.apartment_id || null
 }
 
-function handleSavedInModal(reading) {
+function handleSavedInModal(reading: ReadingResponse) {
   emit('reading-updated', reading)
 }
 </script>

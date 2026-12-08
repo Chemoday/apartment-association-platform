@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
@@ -17,7 +17,7 @@ const endedBannerText = computed(() => {
   return ''
 })
 
-async function handleSelectUser(userId) {
+async function handleSelectUser(userId: string) {
   session.clearSessionEndedReason()
   await session.switchUser(userId)
   router.push({ name: 'dashboard' })
@@ -58,8 +58,8 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="space-y-2">
-      <span class="text-xs font-bold uppercase tracking-widest text-primary">
-        {{ session.buildingName }} • Tallinn
+      <span v-if="session.buildingName" class="text-xs font-bold uppercase tracking-widest text-primary">
+        {{ session.buildingName }}
       </span>
       <h1 class="text-3xl font-bold text-on-surface tracking-tight">
         {{ session.t('welcome.title') }}

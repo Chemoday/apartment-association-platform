@@ -79,7 +79,7 @@ test('two consumers share one GET /api/v1/chat poll: 60s enabled, 300s disabled'
       }
     }
 
-    // Two distinct consumers (e.g., AppNavbar + AppSidebar + DashboardCommunityPulse)
+    // Two distinct consumers (e.g., AppNavbar + AppSidebar + DashboardView)
     const navbarConsumer = useChatState()
     const sidebarConsumer = useChatState()
     const dashboardConsumer = useChatState()

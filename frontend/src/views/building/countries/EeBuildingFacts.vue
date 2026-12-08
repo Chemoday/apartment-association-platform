@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
 import { formatCalendarDate, formatDateTime } from '@/utils/dates.js'
@@ -10,23 +10,28 @@ import {
   resolveClassifiedLabel,
   resolveUnitKindLabel,
 } from '@/utils/buildingPassport.js'
+import type {
+  EEBuilding,
+  EEBuildingFacts,
+  EEEnergyCertificate,
+  EESource,
+} from '@/api/schema.js'
 
-const props = defineProps({
-  facts: {
-    type: Object,
-    required: true,
+const props = withDefaults(
+  defineProps<{
+    facts: EEBuildingFacts
+    compact?: boolean
+  }>(),
+  {
+    compact: false,
   },
-  compact: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
 const session = useSessionStore()
-const t = (key, params) => session.t(key, params)
+const t = (key: string, params?: Record<string, unknown>) => session.t(key, params)
 
-const building = computed(() => props.facts?.building || {})
-const source = computed(() => props.facts?.source || {})
+const building = computed<Partial<EEBuilding>>(() => props.facts?.building ?? {})
+const source = computed<Partial<EESource>>(() => props.facts?.source ?? {})
 const units = computed(() => (Array.isArray(props.facts?.units) ? props.facts.units : []))
 const energyCertificates = computed(() =>
   Array.isArray(props.facts?.energy_certificates) ? props.facts.energy_certificates : [],
@@ -155,7 +160,7 @@ const sourceLineText = computed(() => {
   return t('buildingPassport.sourceLine', { attribution, fetchedAt })
 })
 
-function formatCertValue(cert) {
+function formatCertValue(cert: EEEnergyCertificate) {
   if (cert?.value === null || cert?.value === undefined || typeof cert.value !== 'number') {
     return '-'
   }
@@ -163,7 +168,7 @@ function formatCertValue(cert) {
   return typeLabel ? `${cert.value} (${typeLabel})` : String(cert.value)
 }
 
-function getCertStateLabel(cert) {
+function getCertStateLabel(cert: EEEnergyCertificate) {
   return resolveClassifiedLabel(cert?.state, t)
 }
 </script>

@@ -53,25 +53,17 @@ export default [
     },
   },
   {
-    // All shared UI components (base + domain) and layouts must stay 100% strict TypeScript with no explicit `any`
-    files: ['src/components/**/*.vue', 'src/layouts/**/*.vue'],
+    // All Vue SFCs across the entire app must stay 100% strict TypeScript with no explicit `any`
+    files: ['src/**/*.vue'],
     rules: {
       'vue/block-lang': ['error', { script: { lang: 'ts' } }],
       '@typescript-eslint/no-explicit-any': 'error',
     },
   },
   {
-    // Core application layers, shared mocks, and utility modules must not use explicit `any`
-    files: [
-      'src/api/**/*.ts',
-      'src/stores/**/*.ts',
-      'src/composables/**/*.ts',
-      'src/router/**/*.ts',
-      'src/mocks/**/*.ts',
-      'src/utils/**/*.ts',
-      'src/server/**/*.ts',
-    ],
-    ignores: ['**/*.test.ts'],
+    // All non-test TypeScript modules across src/ must not use explicit `any`
+    files: ['src/**/*.ts'],
+    ignores: ['**/*.test.ts', 'src/test/**'],
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
     },

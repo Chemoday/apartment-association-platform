@@ -1,6 +1,12 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  DocumentAudience,
+  DocumentUploadOptions,
+  DocumentView,
+} from '@/api/schema.js'
 import { uploadDocument } from '@/api/endpoints/documents.js'
 import {
   DOCUMENT_CATEGORIES,
@@ -20,37 +26,45 @@ import {
 import BaseModal from '@/components/base/BaseModal.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 
-const props = defineProps({
-  open: {
-    type: Boolean,
-    default: false,
-  },
-  uploadOptions: {
-    type: Object,
-    default: () => ({
+const props = withDefaults(
+  defineProps<{
+    open?: boolean
+    uploadOptions?: DocumentUploadOptions
+  }>(),
+  {
+    open: false,
+    uploadOptions: () => ({
       can_upload: false,
       audiences: [],
       categories: DOCUMENT_CATEGORIES,
       max_bytes: MAX_DOCUMENT_BYTES,
     }),
   },
-})
+)
 
-const emit = defineEmits(['close', 'uploaded'])
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'uploaded', doc: DocumentView): void
+}>()
 
 const session = useSessionStore()
 
-const fileInputRef = ref(null)
-const selectedFile = ref(null)
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const selectedFile = ref<File | null>(null)
 const idempotencyKey = ref('')
 const titleEditedManually = ref(false)
-const draft = ref({
+const draft = ref<{
+  title: string
+  category: string
+  audience: DocumentAudience | ''
+  document_date: string
+}>({
   title: '',
   category: 'GENERAL_MEETING_MINUTES',
   audience: '',
   document_date: '',
 })
-const fieldErrors = ref({})
+const fieldErrors = ref<Record<string, string>>({})
 const apiError = ref('')
 const canRetry = ref(false)
 const uploadRemovedTerminal = ref(false)
@@ -60,21 +74,21 @@ const uploadPercent = ref(0)
 
 let isUnmounted = false
 let pickEpoch = 0
-let uploadAbortController = null
+let uploadAbortController: AbortController | null = null
 
 const maxBytes = computed(() => Number(props.uploadOptions?.max_bytes || MAX_DOCUMENT_BYTES))
 const maxMb = computed(() => Math.max(1, Math.round(maxBytes.value / 1_000_000)))
-const allowedAudiences = computed(() =>
+const allowedAudiences = computed<DocumentAudience[]>(() =>
   Array.isArray(props.uploadOptions?.audiences) ? props.uploadOptions.audiences : [],
 )
-const allowedCategories = computed(() =>
+const allowedCategories = computed<string[]>(() =>
   Array.isArray(props.uploadOptions?.categories) && props.uploadOptions.categories.length > 0
     ? props.uploadOptions.categories
     : DOCUMENT_CATEGORIES,
 )
 const maxDate = computed(() => getMaxDocumentDate())
 
-function defaultCategoryForOptions() {
+function defaultCategoryForOptions(): string {
   const cats = allowedCategories.value
   if (allowedAudiences.value.length === 1 && cats.includes('INVOICE')) {
     return 'INVOICE'
@@ -143,16 +157,17 @@ function handleClose() {
   emit('close')
 }
 
-function handleTitleInput(event) {
+function handleTitleInput(event: Event) {
   titleEditedManually.value = true
-  draft.value.title = event?.target?.value ?? ''
+  const target = event.target as HTMLInputElement | null
+  draft.value.title = target?.value ?? ''
   if (fieldErrors.value.title) {
     fieldErrors.value = { ...fieldErrors.value, title: '' }
   }
 }
 
-async function handleFileChange(event) {
-  const input = event?.target
+async function handleFileChange(event: Event) {
+  const input = event.target as HTMLInputElement | null
   const file = input?.files?.[0] || null
   if (input) input.value = ''
   if (!file || uploading.value || isUnmounted || !props.open) return
@@ -165,7 +180,7 @@ async function handleFileChange(event) {
   uploadRemovedTerminal.value = false
   uploadPercent.value = 0
 
-  let inspection
+  let inspection: { ok: boolean; errorCode?: string }
   try {
     inspection = await inspectPdfBlob(file, maxBytes.value)
   } catch {
@@ -202,7 +217,7 @@ async function handleFileChange(event) {
   }
 }
 
-function localizedValidationError(field, code) {
+function localizedValidationError(_field: string, code: string) {
   if (code === 'FILE_TOO_LARGE') {
     return session.t('documents.validation.FILE_TOO_LARGE', { max_mb: maxMb.value })
   }
@@ -222,13 +237,15 @@ async function submitUpload() {
   })
 
   if (!check.valid) {
-    const mapped = {}
+    const mapped: Record<string, string> = {}
     for (const [k, code] of Object.entries(check.fieldErrors)) {
       mapped[k] = localizedValidationError(k, code)
     }
     fieldErrors.value = mapped
     return
   }
+
+  if (!selectedFile.value) return
 
   if (!idempotencyKey.value) {
     idempotencyKey.value = generateDocumentIdempotencyKey()
@@ -261,11 +278,16 @@ async function submitUpload() {
     emit('close')
   } catch (err) {
     if (isUnmounted || !props.open || submitEpoch !== pickEpoch) return
-    if (err?.name === 'AbortError' || err?.errorCode === 'UPLOAD_ABORTED' || err?.errorCode === 'REQUEST_ABORTED') {
+    const apiErr = asApiErrorLike(err)
+    if (
+      apiErr.name === 'AbortError' ||
+      apiErr.errorCode === 'UPLOAD_ABORTED' ||
+      apiErr.errorCode === 'REQUEST_ABORTED'
+    ) {
       return
     }
 
-    const code = err?.errorCode || err?.payload?.error_code || ''
+    const code = apiErr.errorCode || apiErr.payload?.error_code || ''
     const srvFields = extractDocumentFieldErrors(err, session.t, session.lang)
     if (Object.keys(srvFields).length > 0) {
       fieldErrors.value = { ...fieldErrors.value, ...srvFields }

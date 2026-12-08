@@ -1,9 +1,11 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { createApartmentThread, listApartmentThreads, getPost } from '@/api/endpoints/communication.js'
 import { listApartments } from '@/api/endpoints/property.js'
+import type { PostDetail, PostView } from '@/api/schema.js'
 import { formatDateTime, formatRelativeTime } from '@/utils/dates.js'
 import { objectName, objectShortName } from '@/utils/objectName.js'
 import { localizeError } from '@/locales/index.js'
@@ -12,19 +14,24 @@ import ErrorCard from '@/components/domain/ErrorCard.vue'
 import CommentList from '@/views/forum/components/CommentList.vue'
 import CommentComposer from '@/views/forum/components/CommentComposer.vue'
 
+interface ApartmentLabelEntry {
+  apartment_number: string
+  apartment_kind?: string | null
+}
+
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 
-const threads = ref([])
+const threads = ref<PostView[]>([])
 const loading = ref(false)
-const loadError = ref(null)
-const apartmentsMap = ref({})
+const loadError = ref<unknown>(null)
+const apartmentsMap = ref<Record<string, ApartmentLabelEntry>>({})
 
 // Desktop Split-View & Search
 const searchQuery = ref('')
 const selectedThreadId = ref('')
-const selectedThreadDetail = ref(null)
+const selectedThreadDetail = ref<PostDetail | null>(null)
 const loadingThread = ref(false)
 
 const isBoardOrChairman = computed(() =>
@@ -57,12 +64,12 @@ const canSubmitThread = computed(
 
 const effectiveApartmentId = computed(() => {
   if (userMemberships.value.length === 1) {
-    return userMemberships.value[0].apartment_id
+    return userMemberships.value[0]?.apartment_id || ''
   }
   return selectedApartmentId.value || userMemberships.value[0]?.apartment_id || ''
 })
 
-function resolveThreadApartmentLabel(thread) {
+function resolveThreadApartmentLabel(thread: PostView | PostDetail | null | undefined) {
   const targetId = thread?.target_apartment_ids?.[0]
   if (targetId) {
     const fromMem = userMemberships.value.find((m) => m.apartment_id === targetId)
@@ -93,7 +100,7 @@ const filteredThreads = computed(() => {
   })
 })
 
-async function loadThreadDetail(id) {
+async function loadThreadDetail(id: string) {
   if (!id) {
     selectedThreadDetail.value = null
     return
@@ -108,7 +115,7 @@ async function loadThreadDetail(id) {
   }
 }
 
-async function selectThread(thread) {
+async function selectThread(thread: PostView) {
   if (!thread?.id) return
   if (typeof window !== 'undefined' && window.innerWidth < 1024) {
     router.push({ name: 'message-thread', params: { postId: thread.id } })
@@ -143,15 +150,14 @@ async function fetchInbox() {
   loading.value = true
   loadError.value = null
   try {
-    const promises = [listApartmentThreads()]
-    if (isBoardOrChairman.value) {
-      promises.push(listApartments().catch(() => null))
-    }
-    const [threadsRes, aptsRes] = await Promise.all(promises)
+    const [threadsRes, aptsRes] = await Promise.all([
+      listApartmentThreads(),
+      isBoardOrChairman.value ? listApartments().catch(() => null) : Promise.resolve(null),
+    ])
     if (seq !== fetchInboxSeq) return
     threads.value = Array.isArray(threadsRes) ? threadsRes : []
 
-    const nextMap = {}
+    const nextMap: Record<string, ApartmentLabelEntry> = {}
     for (const m of userMemberships.value) {
       if (m.apartment_id && m.apartment_number) {
         nextMap[m.apartment_id] = {
@@ -171,7 +177,7 @@ async function fetchInbox() {
     apartmentsMap.value = nextMap
 
     // Auto-select thread on desktop or from query param
-    const requestedThreadId = route.query.thread
+    const requestedThreadId = typeof route.query.thread === 'string' ? route.query.thread : ''
     if (requestedThreadId && threads.value.some((t) => t.id === requestedThreadId)) {
       selectedThreadId.value = requestedThreadId
       loadThreadDetail(requestedThreadId)
@@ -181,8 +187,11 @@ async function fetchInbox() {
       threads.value.length > 0 &&
       !selectedThreadId.value
     ) {
-      selectedThreadId.value = threads.value[0].id
-      loadThreadDetail(threads.value[0].id)
+      const firstThread = threads.value[0]
+      if (firstThread) {
+        selectedThreadId.value = firstThread.id
+        loadThreadDetail(firstThread.id)
+      }
     }
   } catch (err) {
     if (seq !== fetchInboxSeq) return
@@ -197,7 +206,7 @@ async function fetchInbox() {
 function openComposeForm() {
   if (userMemberships.value.length > 0 && !selectedApartmentId.value) {
     selectedApartmentId.value =
-      session.activeMembership?.apartment_id || userMemberships.value[0].apartment_id
+      session.activeMembership?.apartment_id || userMemberships.value[0]?.apartment_id || ''
   }
   submitError.value = ''
   showComposer.value = true
@@ -222,7 +231,8 @@ async function handleCreateThread() {
       await fetchInbox()
     }
   } catch (err) {
-    submitError.value = localizeError(err.errorCode, err.payload, session.lang)
+    const apiErr = asApiErrorLike(err)
+    submitError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
   } finally {
     submitting.value = false
   }
@@ -234,7 +244,7 @@ onMounted(() => {
   }
   if (userMemberships.value.length > 0) {
     selectedApartmentId.value =
-      session.activeMembership?.apartment_id || userMemberships.value[0].apartment_id
+      session.activeMembership?.apartment_id || userMemberships.value[0]?.apartment_id || ''
   }
   fetchInbox()
 })
@@ -250,7 +260,8 @@ watch(
 
 watch(
   () => route.query.thread,
-  (newId) => {
+  (rawId) => {
+    const newId = typeof rawId === 'string' ? rawId : ''
     if (newId && newId !== selectedThreadId.value) {
       selectedThreadId.value = newId
       loadThreadDetail(newId)
@@ -263,7 +274,7 @@ watch(
   () => {
     if (userMemberships.value.length > 0) {
       selectedApartmentId.value =
-        session.activeMembership?.apartment_id || userMemberships.value[0].apartment_id
+        session.activeMembership?.apartment_id || userMemberships.value[0]?.apartment_id || ''
     }
     fetchInbox()
   },

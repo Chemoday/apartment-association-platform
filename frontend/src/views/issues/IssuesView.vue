@@ -1,8 +1,12 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type { IssueCategory, IssueStatus, IssueSummary, IssueView } from '@/api/schema.js'
 import { listIssues, getIssueForm, followIssue } from '@/api/endpoints/issues.js'
+import type { ListIssuesParams } from '@/api/endpoints/issues.js'
+import { localizeError } from '@/locales/index.js'
 import {
   ISSUE_CATEGORIES,
   ALL_ISSUE_STATUSES,
@@ -12,26 +16,66 @@ import { formatDate as formatTallinnDate } from '@/utils/dates.js'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import ForbiddenView from '@/views/errors/ForbiddenView.vue'
 import IssueFormModal from './components/IssueFormModal.vue'
+import IssueInlineInspector from './components/IssueInlineInspector.vue'
+import IssuesCompactTable from './components/IssuesCompactTable.vue'
+
+type ViewMode = 'split' | 'table'
+
+const VIEW_MODE_STORAGE_KEY = 'kortermaja_issues_view_mode'
+
+function readStoredViewMode(): ViewMode {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY)
+      if (saved === 'split' || saved === 'table') return saved
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'split'
+}
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 
-const issues = ref([])
-const entrances = ref([1, 2])
-const isLoading = ref(true)
-const loadError = ref(null)
+const viewMode = ref<ViewMode>(readStoredViewMode())
+const selectedIssueId = ref('')
+const expandedTableId = ref('')
 
-const statusTab = ref('ALL') // 'ALL' | 'OPEN' | 'ENDED' | specific IssueStatus
-const selectedCategory = ref('')
-const selectedEntrance = ref('') // '' = all, '0' = outside/whole building, '1'..'N' = entrance N
+function setViewMode(mode: ViewMode) {
+  viewMode.value = mode
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode)
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+const issues = ref<IssueSummary[]>([])
+const entrances = ref<number[]>([1, 2])
+const isLoading = ref(true)
+const loadError = ref<unknown>(null)
+const followError = ref('')
+
+const isForbidden = computed(
+  () => loadError.value != null && asApiErrorLike(loadError.value).status === 403,
+)
+
+const statusTab = ref<'ALL' | 'OPEN' | 'ENDED' | IssueStatus>('ALL')
+const selectedCategory = ref<'' | IssueCategory>('')
+const selectedEntrance = ref('')
 const includeOld = ref(false)
-const personalScope = ref('ALL') // 'ALL' | 'MY_REPORTED' | 'TRACKED'
+const personalScope = ref<'ALL' | 'MY_REPORTED' | 'TRACKED'>('ALL')
 const urgentOnly = ref(false)
 const searchQuery = ref('')
 
 const showReportModal = ref(false)
+const editingIssue = ref<IssueView | null>(null)
 const followingId = ref('')
+const inspectorRef = ref<InstanceType<typeof IssueInlineInspector> | null>(null)
 
 const isBoardOrChairman = computed(() =>
   ['CHAIRMAN', 'BOARD'].includes(session.me?.building_role || ''),
@@ -43,16 +87,18 @@ const urgentCount = computed(
   () => issues.value.filter((i) => i.urgent && isIssueOpen(i.status)).length,
 )
 
-const hasSecondaryFilters = computed(
+const hasAnyActiveFilter = computed(
   () =>
+    statusTab.value !== 'ALL' ||
     personalScope.value !== 'ALL' ||
     urgentOnly.value ||
     searchQuery.value.trim().length > 0 ||
     selectedCategory.value !== '' ||
-    selectedEntrance.value !== '',
+    selectedEntrance.value !== '' ||
+    includeOld.value,
 )
 
-const CATEGORY_ICONS = {
+const CATEGORY_ICONS: Record<IssueCategory, string> = {
   LIGHTING: 'lightbulb',
   DOORS_AND_LOCKS: 'door_front',
   LIFT: 'elevator',
@@ -66,26 +112,36 @@ const CATEGORY_ICONS = {
   OTHER: 'build',
 }
 
-function getCategoryIcon(category) {
+function getCategoryIcon(category: IssueCategory) {
   return CATEGORY_ICONS[category] || 'report_problem'
 }
 
-function statusBadgeClass(status) {
+function statusBadgeClass(status: IssueStatus) {
   if (status === 'REPORTED') {
-    return 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
+    return 'bg-primary-fixed text-on-primary-fixed border-primary/20'
   }
   if (status === 'IN_PROGRESS' || status === 'WAITING_FOR_CONTRACTOR') {
-    return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+    return 'bg-[var(--color-warning-container)] text-[var(--color-on-warning-container)] border-[var(--color-warning-border)]'
   }
   if (status === 'RESOLVED') {
-    return 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+    return 'bg-[var(--color-success-container)] text-[var(--color-on-success-container)] border-[var(--color-success)]/25'
   }
-  return 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+  return 'bg-surface-container text-on-surface-variant border-outline-variant/50'
 }
 
+let metaAbortController: AbortController | null = null
+
 async function fetchFormMetadata() {
+  if (metaAbortController) {
+    try {
+      metaAbortController.abort()
+    } catch {
+      /* ignore */
+    }
+  }
+  metaAbortController = new AbortController()
   try {
-    const meta = await getIssueForm()
+    const meta = await getIssueForm({ signal: metaAbortController.signal })
     if (Array.isArray(meta?.entrances) && meta.entrances.length > 0) {
       entrances.value = meta.entrances
     }
@@ -95,7 +151,7 @@ async function fetchFormMetadata() {
 }
 
 let issuesLoadSeq = 0
-let issuesAbortController = null
+let issuesAbortController: AbortController | null = null
 
 async function loadIssues() {
   const seq = ++issuesLoadSeq
@@ -113,7 +169,7 @@ async function loadIssues() {
   isLoading.value = true
   loadError.value = null
   try {
-    const params = {}
+    const params: ListIssuesParams = { signal }
     if (statusTab.value && statusTab.value !== 'ALL') {
       params.status = statusTab.value
     }
@@ -126,11 +182,12 @@ async function loadIssues() {
     if (isBoardOrChairman.value && includeOld.value) {
       params.include_old = true
     }
-    const data = await listIssues(params, { signal })
+    const data = await listIssues(params)
     if (seq !== issuesLoadSeq || session.actingUserId !== startActingUserId) return
     issues.value = Array.isArray(data) ? data : []
   } catch (err) {
-    if (seq !== issuesLoadSeq || err?.errorCode === 'REQUEST_ABORTED') return
+    const apiErr = asApiErrorLike(err)
+    if (seq !== issuesLoadSeq || apiErr.errorCode === 'REQUEST_ABORTED') return
     loadError.value = err
   } finally {
     if (seq === issuesLoadSeq) {
@@ -148,8 +205,8 @@ const filteredIssues = computed(() => {
     if (q) {
       const matchTitle = (item.title || '').toLowerCase().includes(q)
       const matchPlace = (item.place || '').toLowerCase().includes(q)
-      const matchDesc = (item.description || '').toLowerCase().includes(q)
-      if (!matchTitle && !matchPlace && !matchDesc) return false
+      const catLabel = session.t(`issues.categories.${item.category}`).toLowerCase()
+      if (!matchTitle && !matchPlace && !catLabel.includes(q)) return false
     }
     return true
   })
@@ -162,7 +219,21 @@ const endedIssuesList = computed(() =>
   filteredIssues.value.filter((item) => !isIssueOpen(item.status)),
 )
 
-function formatLocation(issue) {
+watch(
+  filteredIssues,
+  (list) => {
+    if (!list.length) {
+      selectedIssueId.value = ''
+      return
+    }
+    if (!list.some((item) => item.id === selectedIssueId.value)) {
+      selectedIssueId.value = list[0].id
+    }
+  },
+  { immediate: true },
+)
+
+function formatLocation(issue: Pick<IssueSummary, 'entrance' | 'place'>) {
   const base =
     issue.entrance === null || issue.entrance === undefined
       ? session.t('issues.locationOutside')
@@ -170,45 +241,90 @@ function formatLocation(issue) {
   return issue.place ? `${base} · ${issue.place}` : base
 }
 
-function formatDate(isoStr) {
+function formatDate(isoStr: string | null | undefined) {
   if (!isoStr) return ''
   return formatTallinnDate(isoStr, session.lang || 'en')
 }
 
-async function handleQuickFollow(issue, event) {
+let isUnmounted = false
+
+async function handleQuickFollow(issue: IssueSummary, event?: Event) {
   event?.stopPropagation()
   if (!issue?.can_follow || followingId.value) return
+  const startUser = session.actingUserId
   followingId.value = issue.id
+  followError.value = ''
   try {
     const updated = await followIssue(issue.id)
+    if (isUnmounted || session.actingUserId !== startUser) return
     const idx = issues.value.findIndex((i) => i.id === issue.id)
     if (idx !== -1 && updated) {
       issues.value[idx] = { ...issues.value[idx], ...updated }
-    } else {
-      await loadIssues()
     }
-  } catch {
+    if (selectedIssueId.value === issue.id && inspectorRef.value) {
+      await inspectorRef.value.refresh()
+    }
+  } catch (err) {
+    if (isUnmounted || session.actingUserId !== startUser) return
+    followError.value = localizeError(asApiErrorLike(err), session.lang)
     await loadIssues()
   } finally {
-    followingId.value = ''
+    if (!isUnmounted && session.actingUserId === startUser) {
+      followingId.value = ''
+    }
   }
 }
 
-function handleIssueCreated(created) {
-  showReportModal.value = false
-  if (created?.id) {
-    router.push({ name: 'issue-detail', params: { issueId: created.id } })
+function handleInspectorUpdated(updated: IssueView) {
+  const idx = issues.value.findIndex((i) => i.id === updated.id)
+  if (idx !== -1) {
+    issues.value[idx] = { ...issues.value[idx], ...updated }
   } else {
     loadIssues()
   }
 }
 
-function handleSuggestionFollowed(updated) {
+function openCreateModal() {
+  editingIssue.value = null
+  showReportModal.value = true
+}
+
+function openEditModal(issue: IssueView) {
+  editingIssue.value = issue
+  showReportModal.value = true
+}
+
+function handleModalSaved(saved?: IssueView) {
   showReportModal.value = false
+  editingIssue.value = null
+  if (saved?.id) {
+    selectedIssueId.value = saved.id
+    loadIssues()
+    if (inspectorRef.value && selectedIssueId.value === saved.id) {
+      inspectorRef.value.refresh()
+    }
+  } else {
+    loadIssues()
+  }
+}
+
+function handleSuggestionFollowed(updated?: IssueView) {
+  showReportModal.value = false
+  editingIssue.value = null
   if (updated?.id) {
-    router.push({ name: 'issue-detail', params: { issueId: updated.id } })
-  } else {
-    loadIssues()
+    selectedIssueId.value = updated.id
+  }
+  loadIssues()
+}
+
+function handleToggleTableExpand(issueId: string) {
+  expandedTableId.value = expandedTableId.value === issueId ? '' : issueId
+}
+
+function selectIssueInView(issueId: string) {
+  selectedIssueId.value = issueId
+  if (viewMode.value === 'table') {
+    expandedTableId.value = issueId
   }
 }
 
@@ -222,6 +338,14 @@ function resetFilters() {
   searchQuery.value = ''
 }
 
+function clearReportQueryParam() {
+  if (route.query?.report) {
+    const nextQuery = { ...route.query }
+    delete nextQuery.report
+    router.replace({ query: nextQuery }).catch(() => {})
+  }
+}
+
 watch([statusTab, selectedCategory, selectedEntrance, includeOld], () => {
   loadIssues()
 })
@@ -229,6 +353,8 @@ watch([statusTab, selectedCategory, selectedEntrance, includeOld], () => {
 watch(
   () => session.actingUserId,
   () => {
+    followingId.value = ''
+    followError.value = ''
     if (!isBoardOrChairman.value && includeOld.value) {
       includeOld.value = false
     }
@@ -238,22 +364,26 @@ watch(
 )
 
 onMounted(() => {
-  if (route.query.report === '1') {
-    showReportModal.value = true
+  if (route.query?.report === '1') {
+    openCreateModal()
+    clearReportQueryParam()
   }
   fetchFormMetadata()
   loadIssues()
 })
 
 watch(
-  () => route.query.report,
+  () => route.query?.report,
   (val) => {
     if (val === '1') {
-      showReportModal.value = true
+      openCreateModal()
+      clearReportQueryParam()
     }
   },
 )
+
 onBeforeUnmount(() => {
+  isUnmounted = true
   if (issuesAbortController) {
     try {
       issuesAbortController.abort()
@@ -262,41 +392,87 @@ onBeforeUnmount(() => {
     }
     issuesAbortController = null
   }
+  if (metaAbortController) {
+    try {
+      metaAbortController.abort()
+    } catch {
+      /* ignore */
+    }
+    metaAbortController = null
+  }
 })
 </script>
 
 <template>
-  <ForbiddenView v-if="loadError?.status === 403" />
+  <ForbiddenView v-if="isForbidden" />
 
-  <div v-else class="w-full max-w-[1280px] mx-auto px-gutter py-space-lg space-y-6">
-    <!-- Page Header -->
+  <div v-else class="w-full max-w-[1280px] mx-auto px-3 sm:px-gutter py-space-lg space-y-5">
+    <!-- Page Header + Top View-Mode Switcher -->
     <header
-      class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between border-b border-surface-container pb-5"
+      class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between border-b border-outline-variant/45 pb-4"
     >
       <div>
-        <h1
-          class="font-headline-xl text-2xl font-bold tracking-tight text-on-surface sm:text-3xl"
-        >
+        <h1 class="font-headline-xl text-2xl font-bold tracking-tight text-on-surface sm:text-3xl">
           {{ session.t('issues.title') }}
         </h1>
-        <p class="mt-1.5 text-sm text-on-surface-variant">
+        <p class="mt-1 text-sm text-on-surface-variant">
           {{ session.t('issues.subtitle') }}
         </p>
       </div>
 
-      <button
-        v-if="!loadError"
-        type="button"
-        data-testid="report-issue-button"
-        class="inline-flex items-center gap-2 self-start rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-container sm:self-auto cursor-pointer"
-        @click="showReportModal = true"
-      >
-        <span class="material-symbols-outlined text-[18px]">add_alert</span>
-        <span>{{ session.t('issues.reportButton') }}</span>
-      </button>
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div
+          data-testid="issues-view-mode-switcher"
+          role="group"
+          :aria-label="session.t('issues.viewModeLabel')"
+          class="inline-flex items-center gap-1 p-1 rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/50"
+        >
+          <button
+            type="button"
+            data-testid="issues-mode-split"
+            :aria-pressed="viewMode === 'split'"
+            class="px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            :class="
+              viewMode === 'split'
+                ? 'bg-primary text-on-primary shadow-xs'
+                : 'text-on-surface-variant hover:text-on-surface'
+            "
+            @click="setViewMode('split')"
+          >
+            <span class="material-symbols-outlined text-[15px]">vertical_split</span>
+            <span>{{ session.t('issues.viewModeSplit') }}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="issues-mode-table"
+            :aria-pressed="viewMode === 'table'"
+            class="px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            :class="
+              viewMode === 'table'
+                ? 'bg-primary text-on-primary shadow-xs'
+                : 'text-on-surface-variant hover:text-on-surface'
+            "
+            @click="setViewMode('table')"
+          >
+            <span class="material-symbols-outlined text-[15px]">table_rows</span>
+            <span>{{ session.t('issues.viewModeTable') }}</span>
+          </button>
+        </div>
+
+        <button
+          v-if="!loadError"
+          type="button"
+          data-testid="report-issue-button"
+          class="inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-container cursor-pointer"
+          @click="openCreateModal"
+        >
+          <span class="material-symbols-outlined text-[18px]">add_alert</span>
+          <span>{{ session.t('issues.reportButton') }}</span>
+        </button>
+      </div>
     </header>
 
-    <!-- Error state (e.g. 403 FORBIDDEN for accountant without apartment) -->
+    <!-- Error state -->
     <ErrorCard
       v-if="loadError"
       :error="loadError"
@@ -304,18 +480,28 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
+      <!-- Quick Follow Error Banner -->
+      <div
+        v-if="followError"
+        role="alert"
+        class="rounded-[var(--radius-card)] border border-error/30 bg-error-container px-4 py-2.5 text-xs font-semibold text-on-error-container flex items-center justify-between gap-2"
+      >
+        <span>{{ followError }}</span>
+        <button type="button" class="underline cursor-pointer" @click="followError = ''">
+          {{ session.t('common.dismiss') }}
+        </button>
+      </div>
+
       <!-- Filters bar -->
       <div
-        class="rounded-xl border border-surface-container bg-surface-container-lowest p-4 shadow-2xs"
+        class="rounded-[var(--radius-card)] border border-outline-variant/45 bg-surface-container-lowest p-4 shadow-card"
       >
         <div class="space-y-3">
-          <!-- Row 1: Status Tabs, Personal Scope Tabs & Urgent Chip -->
-          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-surface-container pb-3">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant/35 pb-3">
             <div class="flex flex-wrap items-center gap-2">
-              <!-- Primary status tabs -->
-              <div class="flex items-center gap-1 p-0.5 rounded-lg bg-surface-container border border-surface-container-high" role="tablist">
+              <div class="flex items-center gap-1 p-0.5 rounded-lg bg-surface-container border border-outline-variant/45" role="tablist">
                 <button
-                  v-for="tab in ['ALL', 'OPEN', 'ENDED']"
+                  v-for="tab in (['ALL', 'OPEN', 'ENDED'] as const)"
                   :key="tab"
                   type="button"
                   role="tab"
@@ -324,7 +510,7 @@ onBeforeUnmount(() => {
                   class="rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
                   :class="
                     statusTab === tab
-                      ? 'bg-surface-container-lowest text-primary shadow-2xs'
+                      ? 'bg-surface-container-lowest text-primary shadow-xs'
                       : 'text-on-surface-variant hover:text-on-surface'
                   "
                   @click="statusTab = tab"
@@ -333,12 +519,11 @@ onBeforeUnmount(() => {
                 </button>
               </div>
 
-              <!-- Scope Pills (All / My reports / Tracked) -->
-              <div class="inline-flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   data-testid="issues-scope-all"
-                  class="rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer"
+                  class="rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
                   :class="
                     personalScope === 'ALL'
                       ? 'bg-secondary-container text-on-secondary-container'
@@ -351,7 +536,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   data-testid="issues-scope-my-reported"
-                  class="rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer"
+                  class="rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer"
                   :class="
                     personalScope === 'MY_REPORTED'
                       ? 'bg-secondary-container text-on-secondary-container'
@@ -362,7 +547,7 @@ onBeforeUnmount(() => {
                   <span>{{ session.t('issues.filters.scopeMyReported') }}</span>
                   <span
                     v-if="myReportedCount > 0"
-                    class="px-1.5 py-0.2 rounded-full bg-surface-container-highest text-[10px] font-bold"
+                    class="px-1.5 py-0.5 rounded-full bg-surface-container-highest text-[10px] font-bold"
                   >
                     {{ myReportedCount }}
                   </span>
@@ -370,7 +555,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   data-testid="issues-scope-tracked"
-                  class="rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer"
+                  class="rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer"
                   :class="
                     personalScope === 'TRACKED'
                       ? 'bg-secondary-container text-on-secondary-container'
@@ -381,7 +566,7 @@ onBeforeUnmount(() => {
                   <span>{{ session.t('issues.filters.scopeTracked') }}</span>
                   <span
                     v-if="myFollowedCount > 0"
-                    class="px-1.5 py-0.2 rounded-full bg-surface-container-highest text-[10px] font-bold"
+                    class="px-1.5 py-0.5 rounded-full bg-surface-container-highest text-[10px] font-bold"
                   >
                     {{ myFollowedCount }}
                   </span>
@@ -389,45 +574,42 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- Urgent Toggle Chip -->
             <button
               type="button"
               data-testid="issues-urgent-filter-toggle"
               class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border"
               :class="
                 urgentOnly
-                  ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/70 dark:text-rose-200 dark:border-rose-700 shadow-2xs'
-                  : 'bg-surface-container-low text-on-surface-variant border-surface-container hover:bg-surface-container'
+                  ? 'bg-error-container text-on-error-container border-error/35 shadow-xs'
+                  : 'bg-surface-container-low text-on-surface-variant border-outline-variant/45 hover:bg-surface-container'
               "
               @click="urgentOnly = !urgentOnly"
             >
-              <span class="material-symbols-outlined text-[15px] text-rose-600">priority_high</span>
+              <span class="material-symbols-outlined text-[15px] text-error">priority_high</span>
               <span>{{ session.t('issues.filters.urgentOnly') }}</span>
               <span
                 v-if="urgentCount > 0"
-                class="px-1.5 py-0.2 rounded-full bg-rose-200 text-rose-950 dark:bg-rose-900 dark:text-rose-100 text-[10px] font-bold"
+                class="px-1.5 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold"
               >
                 {{ urgentCount }}
               </span>
             </button>
           </div>
 
-          <!-- Row 2: Search Input & Category, Entrance, Status Dropdowns -->
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-center">
-            <!-- Search bar -->
             <div class="relative">
               <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2">
                 search
               </span>
               <input
                 v-model="searchQuery"
+                data-testid="issues-search-input"
                 type="search"
                 :placeholder="session.t('issues.filters.searchPlaceholder')"
-                class="w-full rounded-lg border border-surface-container-high bg-surface-container-low pl-9 pr-3 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:border-primary"
+                class="w-full rounded-lg border border-outline-variant/50 bg-surface-container-low pl-9 pr-3 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:border-primary"
               />
             </div>
 
-            <!-- Category filter -->
             <div>
               <label for="issues-filter-category" class="sr-only">
                 {{ session.t('issues.filters.categoryLabel') }}
@@ -436,20 +618,15 @@ onBeforeUnmount(() => {
                 id="issues-filter-category"
                 v-model="selectedCategory"
                 data-testid="issues-filter-category"
-                class="w-full rounded-lg border border-surface-container-high bg-surface-container-low px-3 py-1.5 text-xs font-medium text-on-surface"
+                class="w-full rounded-lg border border-outline-variant/50 bg-surface-container-low px-3 py-1.5 text-xs font-medium text-on-surface"
               >
                 <option value="">{{ session.t('issues.filters.allCategories') }}</option>
-                <option
-                  v-for="cat in ISSUE_CATEGORIES"
-                  :key="cat"
-                  :value="cat"
-                >
+                <option v-for="cat in ISSUE_CATEGORIES" :key="cat" :value="cat">
                   {{ session.t(`issues.categories.${cat}`) }}
                 </option>
               </select>
             </div>
 
-            <!-- Entrance filter -->
             <div>
               <label for="issues-filter-entrance" class="sr-only">
                 {{ session.t('issues.filters.locationLabel') }}
@@ -458,21 +635,16 @@ onBeforeUnmount(() => {
                 id="issues-filter-entrance"
                 v-model="selectedEntrance"
                 data-testid="issues-filter-entrance"
-                class="w-full rounded-lg border border-surface-container-high bg-surface-container-low px-3 py-1.5 text-xs font-medium text-on-surface"
+                class="w-full rounded-lg border border-outline-variant/50 bg-surface-container-low px-3 py-1.5 text-xs font-medium text-on-surface"
               >
                 <option value="">{{ session.t('issues.filters.allLocations') }}</option>
                 <option value="0">{{ session.t('issues.locationOutside') }}</option>
-                <option
-                  v-for="ent in entrances"
-                  :key="ent"
-                  :value="String(ent)"
-                >
+                <option v-for="ent in entrances" :key="ent" :value="String(ent)">
                   {{ session.t('issues.locationEntrance', { n: ent }) }}
                 </option>
               </select>
             </div>
 
-            <!-- Specific status filter & Reset -->
             <div class="flex items-center gap-1.5">
               <label for="issues-filter-status" class="sr-only">
                 {{ session.t('issues.filters.statusLabel') }}
@@ -481,40 +653,36 @@ onBeforeUnmount(() => {
                 id="issues-filter-status"
                 v-model="statusTab"
                 data-testid="issues-filter-status"
-                class="flex-1 rounded-lg border border-surface-container-high bg-surface-container-low px-3 py-1.5 text-xs font-medium text-on-surface"
+                class="flex-1 rounded-lg border border-outline-variant/50 bg-surface-container-low px-3 py-1.5 text-xs font-medium text-on-surface"
               >
                 <option value="ALL">{{ session.t('issues.filters.statusTabs.ALL') }}</option>
                 <option value="OPEN">{{ session.t('issues.filters.statusTabs.OPEN') }}</option>
                 <option value="ENDED">{{ session.t('issues.filters.statusTabs.ENDED') }}</option>
                 <optgroup :label="session.t('issues.filters.specificStatusGroup')">
-                  <option
-                    v-for="st in ALL_ISSUE_STATUSES"
-                    :key="st"
-                    :value="st"
-                  >
+                  <option v-for="st in ALL_ISSUE_STATUSES" :key="st" :value="st">
                     {{ session.t(`issues.statuses.${st}`) }}
                   </option>
                 </optgroup>
               </select>
 
               <button
-                v-if="hasSecondaryFilters"
+                v-if="hasAnyActiveFilter"
                 type="button"
                 data-testid="issues-reset-secondary-filters-btn"
-                class="p-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer shrink-0"
+                class="px-2.5 py-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-xs font-semibold text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
                 :title="session.t('issues.filters.clearFilters')"
                 @click="resetFilters"
               >
-                <span class="material-symbols-outlined text-[17px]">filter_alt_off</span>
+                <span class="material-symbols-outlined text-[16px]">filter_alt_off</span>
+                <span class="hidden xl:inline">{{ session.t('issues.filters.clearFilters') }}</span>
               </button>
             </div>
           </div>
         </div>
 
-        <!-- Board-only "Old issues" switch (include_old=true) -->
         <div
           v-if="isBoardOrChairman"
-          class="mt-3 pt-3 border-t border-surface-container flex flex-wrap items-center justify-between gap-2"
+          class="mt-3 pt-3 border-t border-outline-variant/35 flex flex-wrap items-center justify-between gap-2"
         >
           <label
             for="issues-include-old-toggle"
@@ -525,7 +693,7 @@ onBeforeUnmount(() => {
               v-model="includeOld"
               type="checkbox"
               data-testid="issues-include-old-toggle"
-              class="h-4 w-4 rounded border-surface-container-high text-primary focus:ring-primary cursor-pointer"
+              class="h-4 w-4 rounded border-outline-variant text-primary focus:ring-primary cursor-pointer"
             />
             <span>{{ session.t('issues.filters.includeOld') }}</span>
           </label>
@@ -538,77 +706,81 @@ onBeforeUnmount(() => {
       <!-- Loading state -->
       <div
         v-if="isLoading"
-        class="rounded-xl border border-surface-container bg-surface-container-lowest p-8 text-center text-sm text-on-surface-variant"
+        class="rounded-[var(--radius-card)] border border-outline-variant/45 bg-surface-container-lowest p-8 text-center text-sm text-on-surface-variant"
       >
         {{ session.t('common.loading') }}
       </div>
 
-      <!-- Empty state -->
+      <!-- Empty state (both server-empty and zero-result client filters!) -->
       <div
-        v-else-if="issues.length === 0"
+        v-else-if="filteredIssues.length === 0"
         data-testid="issues-empty-state"
-        class="rounded-xl border border-dashed border-surface-container-high bg-surface-container-lowest p-10 text-center"
+        class="rounded-[var(--radius-card)] border border-dashed border-outline-variant/60 bg-surface-container-lowest p-10 text-center"
       >
         <span class="material-symbols-outlined text-3xl text-on-surface-variant/60">
           check_circle
         </span>
         <h2 class="mt-2 text-base font-semibold text-on-surface">
-          {{ session.t('issues.emptyTitle') }}
+          {{ hasAnyActiveFilter ? session.t('issues.emptyTitle') : session.t('issues.emptyAllTitle') }}
         </h2>
         <p class="mt-1 text-sm text-on-surface-variant">
-          {{ session.t('issues.emptyBody') }}
+          {{ hasAnyActiveFilter ? session.t('issues.emptyBody') : session.t('issues.emptyAllBody') }}
         </p>
         <div class="mt-4 flex flex-wrap items-center justify-center gap-3">
           <button
-            v-if="statusTab !== 'ALL' || selectedCategory || selectedEntrance !== '' || includeOld"
+            v-if="hasAnyActiveFilter"
             type="button"
-            class="rounded-lg border border-surface-container-high bg-surface-container-low px-3.5 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container cursor-pointer"
+            data-testid="issues-reset-filters-btn"
+            class="rounded-[var(--radius-control)] border border-outline-variant/60 bg-surface-container-low px-3.5 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container cursor-pointer"
             @click="resetFilters"
           >
             {{ session.t('issues.filters.clearFilters') }}
           </button>
           <button
             type="button"
-            class="rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-on-primary hover:bg-primary-container cursor-pointer"
-            @click="showReportModal = true"
+            class="rounded-[var(--radius-control)] bg-primary px-3.5 py-2 text-xs font-semibold text-on-primary hover:bg-primary-container cursor-pointer"
+            @click="openCreateModal"
           >
             {{ session.t('issues.reportButton') }}
           </button>
         </div>
       </div>
 
-      <!-- Issues list grouped: Open first, then Ended (last 30 days) -->
-      <div v-else class="space-y-6">
-        <!-- Open issues section -->
-        <section v-if="openIssuesList.length > 0" class="space-y-3">
-          <h2
-            class="text-xs font-bold uppercase tracking-wider text-on-surface-variant px-1"
-          >
-            {{ session.t('issues.sections.openIssues', { count: openIssuesList.length }) }}
-          </h2>
+      <!-- MODE 1: MASTER–DETAIL SPLIT WORKBENCH -->
+      <div
+        v-else-if="viewMode === 'split'"
+        class="grid grid-cols-1 lg:grid-cols-12 gap-space-lg items-start"
+      >
+        <!-- Left Sticky Queue (4 cols) -->
+        <aside class="lg:col-span-4 space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto pr-0.5">
+          <!-- Open Issues Group -->
+          <section v-if="openIssuesList.length > 0" class="space-y-2">
+            <h2 class="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant px-1">
+              {{ session.t('issues.sections.openIssues', { count: openIssuesList.length }) }}
+            </h2>
 
-          <div class="space-y-3">
-            <article
-              v-for="issue in openIssuesList"
-              :key="issue.id"
-              :data-testid="`issue-card-${issue.id}`"
-              class="rounded-xl border border-surface-container bg-surface-container-lowest p-4 sm:p-5 transition hover:border-primary/40 hover:shadow-2xs cursor-pointer"
-              @click="router.push({ name: 'issue-detail', params: { issueId: issue.id } })"
-            >
-              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div class="flex items-start gap-3.5 min-w-0">
-                  <div
-                    class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-secondary-container/60 text-on-secondary-container"
-                  >
-                    <span class="material-symbols-outlined text-[20px]">
-                      {{ getCategoryIcon(issue.category) }}
-                    </span>
-                  </div>
-
-                  <div class="min-w-0 space-y-1">
-                    <div class="flex flex-wrap items-center gap-2">
+            <div class="space-y-2">
+              <div
+                v-for="issue in openIssuesList"
+                :key="issue.id"
+                :data-testid="`issue-card-${issue.id}`"
+                class="rounded-[var(--radius-card)] border p-3.5 transition-colors"
+                :class="
+                  selectedIssueId === issue.id
+                    ? 'bg-primary-fixed/40 border-primary/50 shadow-card'
+                    : 'bg-surface-container-lowest border-outline-variant/45 hover:border-primary/40'
+                "
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary-container/60 text-on-secondary-container">
+                      <span class="material-symbols-outlined text-[17px]">
+                        {{ getCategoryIcon(issue.category) }}
+                      </span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5 min-w-0">
                       <span
-                        class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold"
+                        class="inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold"
                         :class="statusBadgeClass(issue.status)"
                       >
                         {{ session.t(`issues.statuses.${issue.status}`) }}
@@ -616,66 +788,51 @@ onBeforeUnmount(() => {
                       <span
                         v-if="issue.urgent"
                         data-testid="issue-urgent-badge"
-                        class="inline-flex items-center gap-1 rounded-md bg-rose-100 dark:bg-rose-950/60 px-2 py-0.5 text-xs font-bold text-rose-700 dark:text-rose-300"
+                        class="inline-flex items-center gap-0.5 rounded bg-error-container px-1.5 py-0.5 text-[10px] font-bold text-on-error-container"
                       >
-                        <span class="material-symbols-outlined text-[14px]">priority_high</span>
                         {{ session.t('issues.urgentBadge') }}
                       </span>
-                      <span class="text-xs font-semibold text-on-surface-variant">
-                        {{ session.t(`issues.categories.${issue.category}`) }}
-                      </span>
-                      <span class="text-xs text-on-surface-variant/60">·</span>
-                      <span class="text-xs text-on-surface-variant">
-                        {{ formatLocation(issue) }}
-                      </span>
-                    </div>
-
-                    <h3
-                      class="text-base font-semibold text-on-surface truncate"
-                    >
-                      {{ issue.title }}
-                    </h3>
-
-                    <div
-                      class="flex flex-wrap items-center gap-2.5 text-xs text-on-surface-variant"
-                    >
-                      <span>{{
-                        session.t('issues.reportedOn', { date: formatDate(issue.created_at) })
-                      }}</span>
-                      <template v-if="issue.i_reported">
-                        <span>·</span>
-                        <span class="font-medium text-secondary">
-                          {{ session.t('issues.reportedByYou') }}
-                        </span>
-                      </template>
                     </div>
                   </div>
+
+                  <button
+                    type="button"
+                    data-testid="issues-split-row"
+                    class="text-[11px] font-semibold text-primary hover:underline cursor-pointer shrink-0"
+                    @click="selectedIssueId = issue.id"
+                  >
+                    {{ session.t('issues.tableExpand') }}
+                  </button>
                 </div>
 
-                <!-- Right column: photos, followers & quick +1 -->
-                <div
-                  class="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-surface-container"
-                >
-                  <div
-                    v-if="(issue.photos?.length || 0) > 0"
-                    :data-testid="`issue-photos-badge-${issue.id}`"
-                    class="inline-flex items-center gap-1 rounded-lg bg-surface-container px-2.5 py-1 text-xs font-semibold text-on-surface-variant"
-                    :title="
-                      issue.photos.length === 1
-                        ? session.t('issues.photoCountOne')
-                        : session.t('issues.photoCount', { count: issue.photos.length })
-                    "
+                <div class="mt-2">
+                  <button
+                    type="button"
+                    class="text-left text-sm font-semibold text-on-surface hover:text-primary line-clamp-2 cursor-pointer w-full"
+                    @click="selectedIssueId = issue.id"
                   >
-                    <span class="material-symbols-outlined text-[15px]">photo_camera</span>
-                    <span>{{ issue.photos.length }}</span>
-                  </div>
+                    {{ issue.title }}
+                  </button>
+                  <p class="mt-1 text-[11px] text-on-surface-variant truncate">
+                    {{ session.t(`issues.categories.${issue.category}`) }} · {{ formatLocation(issue) }}
+                  </p>
+                </div>
 
-                  <div
-                    class="inline-flex items-center gap-1.5 rounded-lg bg-surface-container px-2.5 py-1 text-xs font-semibold text-on-surface"
-                    :title="session.t('issues.followersCount', { count: issue.followers })"
-                  >
-                    <span class="material-symbols-outlined text-[16px]">group</span>
-                    <span>{{ issue.followers }}</span>
+                <div class="mt-2.5 pt-2 border-t border-outline-variant/30 flex items-center justify-between gap-2 text-[11px]">
+                  <div class="flex items-center gap-2 text-on-surface-variant">
+                    <span>{{ formatDate(issue.created_at) }}</span>
+                    <span
+                      v-if="issue.photos && issue.photos.length > 0"
+                      :data-testid="`issue-photos-badge-${issue.id}`"
+                      class="inline-flex items-center gap-0.5 font-semibold"
+                    >
+                      <span class="material-symbols-outlined text-[14px]">photo_camera</span>
+                      {{ issue.photos.length }}
+                    </span>
+                    <span class="inline-flex items-center gap-0.5 font-semibold text-on-surface">
+                      <span class="material-symbols-outlined text-[14px]">group</span>
+                      {{ issue.followers }}
+                    </span>
                   </div>
 
                   <button
@@ -683,133 +840,109 @@ onBeforeUnmount(() => {
                     type="button"
                     :data-testid="`issue-follow-btn-${issue.id}`"
                     :disabled="followingId === issue.id"
-                    class="inline-flex items-center gap-1 rounded-lg border border-surface-container-high bg-surface-container-low px-3 py-1 text-xs font-semibold text-on-surface hover:bg-surface-container cursor-pointer disabled:opacity-60"
+                    class="inline-flex items-center gap-1 rounded-md border border-outline-variant/60 bg-surface-container-low px-2 py-1 text-[11px] font-semibold text-on-surface hover:bg-surface-container cursor-pointer disabled:opacity-60"
                     @click="handleQuickFollow(issue, $event)"
                   >
-                    <span class="material-symbols-outlined text-[15px]">thumb_up</span>
                     <span>{{ session.t('issues.followShort') }}</span>
                   </button>
                   <span
                     v-else-if="issue.i_follow"
-                    class="inline-flex items-center gap-1 rounded-lg bg-secondary-container/60 px-2.5 py-1 text-xs font-semibold text-on-secondary-container"
+                    class="inline-flex items-center gap-1 rounded bg-primary-fixed px-2 py-0.5 text-[11px] font-semibold text-on-primary-fixed"
                   >
-                    <span class="material-symbols-outlined text-[15px]">check_circle</span>
                     {{ session.t('issues.youFollowBadge') }}
                   </span>
                 </div>
               </div>
-            </article>
-          </div>
-        </section>
+            </div>
+          </section>
 
-        <!-- Ended issues section (within last 30 days, or all when includeOld is enabled) -->
-        <section v-if="endedIssuesList.length > 0" class="space-y-3">
-          <h2
-            class="text-xs font-bold uppercase tracking-wider text-on-surface-variant px-1"
-          >
-            {{
-              isBoardOrChairman && includeOld
-                ? session.t('issues.sections.endedIssuesAll', { count: endedIssuesList.length })
-                : session.t('issues.sections.endedIssues', { count: endedIssuesList.length })
-            }}
-          </h2>
+          <!-- Ended Issues Group -->
+          <section v-if="endedIssuesList.length > 0" class="space-y-2">
+            <h2 class="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant px-1">
+              {{
+                isBoardOrChairman && includeOld
+                  ? session.t('issues.sections.endedIssuesAll', { count: endedIssuesList.length })
+                  : session.t('issues.sections.endedIssues', { count: endedIssuesList.length })
+              }}
+            </h2>
 
-          <div class="space-y-3">
-            <article
-              v-for="issue in endedIssuesList"
-              :key="issue.id"
-              :data-testid="`issue-card-${issue.id}`"
-              class="rounded-xl border border-surface-container bg-surface-container-lowest p-4 sm:p-5 opacity-90 transition hover:opacity-100 hover:border-surface-container-high cursor-pointer"
-              @click="router.push({ name: 'issue-detail', params: { issueId: issue.id } })"
-            >
-              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div class="flex items-start gap-3.5 min-w-0">
-                  <div
-                    class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-container text-on-surface-variant"
+            <div class="space-y-2">
+              <div
+                v-for="issue in endedIssuesList"
+                :key="issue.id"
+                :data-testid="`issue-card-${issue.id}`"
+                class="rounded-[var(--radius-card)] border p-3.5 opacity-90 transition-colors"
+                :class="
+                  selectedIssueId === issue.id
+                    ? 'bg-primary-fixed/35 border-primary/50 opacity-100'
+                    : 'bg-surface-container-lowest border-outline-variant/45 hover:opacity-100'
+                "
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span
+                    class="inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold"
+                    :class="statusBadgeClass(issue.status)"
                   >
-                    <span class="material-symbols-outlined text-[20px]">
-                      {{ getCategoryIcon(issue.category) }}
-                    </span>
-                  </div>
-
-                  <div class="min-w-0 space-y-1">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span
-                        class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold"
-                        :class="statusBadgeClass(issue.status)"
-                      >
-                        {{ session.t(`issues.statuses.${issue.status}`) }}
-                      </span>
-                      <span class="text-xs font-semibold text-on-surface-variant">
-                        {{ session.t(`issues.categories.${issue.category}`) }}
-                      </span>
-                      <span class="text-xs text-on-surface-variant/60">·</span>
-                      <span class="text-xs text-on-surface-variant">
-                        {{ formatLocation(issue) }}
-                      </span>
-                    </div>
-
-                    <h3
-                      class="text-base font-semibold text-on-surface truncate"
-                    >
-                      {{ issue.title }}
-                    </h3>
-
-                    <div
-                      class="flex flex-wrap items-center gap-2.5 text-xs text-on-surface-variant"
-                    >
-                      <span>
-                        {{
-                          session.t('issues.endedOn', {
-                            date: formatDate(issue.ended_at || issue.updated_at),
-                          })
-                        }}
-                      </span>
-                      <template v-if="issue.i_reported">
-                        <span>·</span>
-                        <span class="font-medium text-secondary">
-                          {{ session.t('issues.reportedByYou') }}
-                        </span>
-                      </template>
-                    </div>
-                  </div>
+                    {{ session.t(`issues.statuses.${issue.status}`) }}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="issues-split-row"
+                    class="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                    @click="selectedIssueId = issue.id"
+                  >
+                    {{ session.t('issues.tableExpand') }}
+                  </button>
                 </div>
-
-                <div class="flex items-center justify-end gap-2 shrink-0">
-                  <div
-                    v-if="(issue.photos?.length || 0) > 0"
-                    :data-testid="`issue-photos-badge-${issue.id}`"
-                    class="inline-flex items-center gap-1 rounded-lg bg-surface-container px-2.5 py-1 text-xs font-semibold text-on-surface-variant"
-                    :title="
-                      issue.photos.length === 1
-                        ? session.t('issues.photoCountOne')
-                        : session.t('issues.photoCount', { count: issue.photos.length })
-                    "
-                  >
-                    <span class="material-symbols-outlined text-[15px]">photo_camera</span>
-                    <span>{{ issue.photos.length }}</span>
-                  </div>
-
-                  <div
-                    class="inline-flex items-center gap-1.5 rounded-lg bg-surface-container px-2.5 py-1 text-xs font-semibold text-on-surface-variant"
-                  >
-                    <span class="material-symbols-outlined text-[16px]">group</span>
-                    <span>{{ issue.followers }}</span>
-                  </div>
+                <button
+                  type="button"
+                  class="mt-1.5 text-left text-sm font-semibold text-on-surface hover:text-primary line-clamp-2 cursor-pointer w-full"
+                  @click="selectedIssueId = issue.id"
+                >
+                  {{ issue.title }}
+                </button>
+                <div class="mt-1.5 flex items-center justify-between text-[11px] text-on-surface-variant">
+                  <span>{{ session.t('issues.endedOn', { date: formatDate(issue.ended_at || issue.updated_at) }) }}</span>
+                  <span class="font-mono font-semibold">{{ issue.followers }}</span>
                 </div>
               </div>
-            </article>
-          </div>
-        </section>
+            </div>
+          </section>
+        </aside>
+
+        <!-- Right Live Inspector (8 cols) -->
+        <div class="lg:col-span-8 min-w-0">
+          <IssueInlineInspector
+            ref="inspectorRef"
+            :issue-id="selectedIssueId"
+            @updated="handleInspectorUpdated"
+            @edit="openEditModal"
+            @select-issue="selectIssueInView"
+          />
+        </div>
       </div>
+
+      <!-- MODE 2: COMPACT OVERVIEW TABLE -->
+      <IssuesCompactTable
+        v-else
+        :issues="filteredIssues"
+        :following-id="followingId"
+        :expanded-id="expandedTableId"
+        @follow="handleQuickFollow"
+        @toggle-expand="handleToggleTableExpand"
+        @edit="openEditModal"
+        @updated="handleInspectorUpdated"
+        @select-issue="selectIssueInView"
+      />
     </template>
 
-    <!-- Report Issue Modal -->
+    <!-- Create / Edit Issue Modal -->
     <IssueFormModal
       :open="showReportModal"
-      mode="create"
-      @close="showReportModal = false"
-      @saved="handleIssueCreated"
+      :mode="editingIssue ? 'edit' : 'create'"
+      :issue="editingIssue"
+      @close="showReportModal = false; editingIssue = null"
+      @saved="handleModalSaved"
       @followed="handleSuggestionFollowed"
     />
   </div>

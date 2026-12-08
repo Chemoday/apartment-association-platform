@@ -1,10 +1,11 @@
-<script setup>
+<script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { useChat } from '@/composables/useChat.js'
 import { setChatScreenOpen, useChatState } from '@/composables/useChatState.js'
+import type { ChatMessageCreate } from '@/api/schema.js'
 import { localizeError } from '@/locales/index.js'
 import { formatDateTime } from '@/utils/dates.js'
 import { CHAT_MAX_LENGTH } from '@/utils/chat.js'
@@ -34,8 +35,8 @@ const {
 
 const draftBody = ref('')
 const localValidationError = ref('')
-const selectedApartmentId = ref(null)
-const listRef = ref(null)
+const selectedApartmentId = ref<string | null>(null)
+const listRef = ref<HTMLElement | null>(null)
 
 const effectiveMaxLength = computed(() => stateMaxLength.value || CHAT_MAX_LENGTH)
 
@@ -60,7 +61,7 @@ watch(
       selectedApartmentId.value =
         activeId && mems.some((m) => m.apartment_id === activeId)
           ? activeId
-          : mems[0].apartment_id
+          : (mems[0]?.apartment_id ?? null)
     }
   },
   { immediate: true },
@@ -128,7 +129,7 @@ async function handleSubmit() {
   }
   if (sending.value || cooldownSeconds.value > 0) return
 
-  const payload = { body: draftBody.value }
+  const payload: ChatMessageCreate = { body: draftBody.value }
   if (hasMultipleApartments.value && selectedApartmentId.value) {
     payload.author_apartment_id = selectedApartmentId.value
   }
@@ -140,7 +141,7 @@ async function handleSubmit() {
   }
 }
 
-function handleEnterSend(event) {
+function handleEnterSend(event: KeyboardEvent) {
   if (event?.isComposing || event?.keyCode === 229 || event?.shiftKey) return
   event?.preventDefault?.()
   handleSubmit()

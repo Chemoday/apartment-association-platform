@@ -1,9 +1,11 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { getPost } from '@/api/endpoints/communication.js'
 import { listApartments } from '@/api/endpoints/property.js'
+import type { PostDetail } from '@/api/schema.js'
 import { formatDateTime } from '@/utils/dates.js'
 import { objectShortName } from '@/utils/objectName.js'
 import CommentList from '@/views/forum/components/CommentList.vue'
@@ -13,10 +15,15 @@ import TranslateButton from '@/components/domain/TranslateButton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import { useEntityTranslation } from '@/composables/useTranslation.js'
 
+interface ApartmentLabelEntry {
+  apartment_number: string
+  apartment_kind?: string | null
+}
+
 const route = useRoute()
 const session = useSessionStore()
 
-const post = ref(null)
+const post = ref<PostDetail | null>(null)
 const postTranslation = useEntityTranslation({
   entityType: 'POST',
   entityId: () => post.value?.id,
@@ -30,8 +37,8 @@ const displayPostBody = computed(
   () => postTranslation.translatedFields.value?.body ?? post.value?.body ?? '',
 )
 const loading = ref(false)
-const error = ref(null)
-const apartmentsMap = ref({})
+const error = ref<unknown>(null)
+const apartmentsMap = ref<Record<string, ApartmentLabelEntry>>({})
 
 const isBoardOrChairman = computed(() =>
   ['CHAIRMAN', 'BOARD'].includes(session.me?.building_role || ''),
@@ -41,9 +48,10 @@ const canAccessMessages = computed(
   () => isBoardOrChairman.value || userMemberships.value.length > 0,
 )
 
-const isNotFoundError = computed(
-  () => error.value?.errorCode === 'POST_NOT_FOUND' || error.value?.status === 404,
-)
+const isNotFoundError = computed(() => {
+  const apiErr = asApiErrorLike(error.value)
+  return apiErr.errorCode === 'POST_NOT_FOUND' || apiErr.status === 404
+})
 
 const apartmentLabel = computed(() => {
   const targetId = post.value?.target_apartment_ids?.[0]
@@ -79,16 +87,17 @@ async function loadThread() {
   loading.value = true
   error.value = null
   try {
-    const promises = [getPost(postId)]
-    if (isBoardOrChairman.value && Object.keys(apartmentsMap.value).length === 0) {
-      promises.push(listApartments().catch(() => null))
-    }
-    const [postRes, aptsRes] = await Promise.all(promises)
+    const [postRes, aptsRes] = await Promise.all([
+      getPost(postId),
+      isBoardOrChairman.value && Object.keys(apartmentsMap.value).length === 0
+        ? listApartments().catch(() => null)
+        : Promise.resolve(null),
+    ])
     if (seq !== loadThreadSeq) return
     post.value = postRes
 
     if (aptsRes?.apartments && Array.isArray(aptsRes.apartments)) {
-      const nextMap = { ...apartmentsMap.value }
+      const nextMap: Record<string, ApartmentLabelEntry> = { ...apartmentsMap.value }
       for (const a of aptsRes.apartments) {
         nextMap[a.apartment_id] = {
           apartment_number: a.apartment_number,

@@ -1,16 +1,25 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
+import type { DisplayMode } from '@/api/schema.js'
 
-const emit = defineEmits(['changed'])
+const emit = defineEmits<{
+  changed: []
+}>()
 
 const session = useSessionStore()
 
 const savingPrivacy = ref(false)
 const privacyMenuOpen = ref(false)
-const privacyMenuRef = ref(null)
+const privacyMenuRef = ref<HTMLElement | null>(null)
 
-const privacyModes = computed(() => [
+interface PrivacyModeOption {
+  value: DisplayMode
+  label: string
+  desc: string
+}
+
+const privacyModes = computed<PrivacyModeOption[]>(() => [
   {
     value: 'FULL_NAME',
     label: session.t('forum.privacyFullName'),
@@ -38,7 +47,7 @@ const currentPrivacyBadgeLabel = computed(() => {
   return found ? found.label : session.t('forum.privacyFullName')
 })
 
-async function handlePrivacyChange(mode) {
+async function handlePrivacyChange(mode: DisplayMode) {
   const membership = session.activeMembership
   if (!membership || savingPrivacy.value || membership.privacy_display_mode === mode) {
     privacyMenuOpen.value = false
@@ -54,8 +63,13 @@ async function handlePrivacyChange(mode) {
   }
 }
 
-function handleDocumentClick(e) {
-  if (privacyMenuOpen.value && privacyMenuRef.value && !privacyMenuRef.value.contains(e.target)) {
+function handleDocumentClick(e: MouseEvent) {
+  if (
+    privacyMenuOpen.value &&
+    privacyMenuRef.value &&
+    e.target instanceof Node &&
+    !privacyMenuRef.value.contains(e.target)
+  ) {
     privacyMenuOpen.value = false
   }
 }

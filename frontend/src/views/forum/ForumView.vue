@@ -1,8 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import { asApiErrorLike } from '@/api/client.js'
 import {
   listPosts,
   getPost,
@@ -13,7 +14,9 @@ import {
   unhidePost,
   hideComment,
   unhideComment,
+  type ListPostsParams,
 } from '@/api/endpoints/communication.js'
+import type { CommentView, PostDetail, PostEditRequest, PostView } from '@/api/schema.js'
 import { localizeError } from '@/locales/index.js'
 import { formatDateTime } from '@/utils/dates.js'
 import { formatTargetScopeLabel } from '@/utils/objectName.js'
@@ -44,6 +47,12 @@ import TranslateButton from '@/components/domain/TranslateButton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import { useEntityTranslation } from '@/composables/useTranslation.js'
 
+type HideTarget =
+  | { type: 'post'; postId: string }
+  | { type: 'comment'; postId: string; commentId: string }
+
+type ForumFilterKey = 'ALL' | 'OFFICIAL_NOTICE' | 'GENERAL' | 'MAINTENANCE' | 'MARKETPLACE'
+
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
@@ -52,14 +61,14 @@ const canStartForumTopic = computed(
   () => canPublishOfficial.value || (session.memberships?.length || 0) > 0,
 )
 
-const posts = ref([])
+const posts = ref<PostView[]>([])
 const loading = ref(false)
-const error = ref(null)
-const activeFilter = ref('ALL')
+const error = ref<unknown>(null)
+const activeFilter = ref<ForumFilterKey>('ALL')
 const searchQuery = ref('')
 const composerOpen = ref(false)
 
-const selectedPostDetail = ref(null)
+const selectedPostDetail = ref<PostDetail | null>(null)
 const selectedPostTranslation = useEntityTranslation({
   entityType: 'POST',
   entityId: () => selectedPostDetail.value?.id,
@@ -79,26 +88,26 @@ const displaySelectedPostBody = computed(
     selectedPostDetail.value?.body ??
     '',
 )
-const confirmingDeletePostId = ref(null)
-const deletingPostId = ref(null)
+const confirmingDeletePostId = ref<string | null>(null)
+const deletingPostId = ref<string | null>(null)
 const deletePostError = ref('')
 const hideModalOpen = ref(false)
-const hideTarget = ref(null)
+const hideTarget = ref<HideTarget | null>(null)
 const hideModalError = ref('')
 const moderationError = ref('')
-const moderationErrorPostId = ref(null)
-const moderatingPostId = ref(null)
-const moderatingCommentId = ref(null)
+const moderationErrorPostId = ref<string | null>(null)
+const moderatingPostId = ref<string | null>(null)
+const moderatingCommentId = ref<string | null>(null)
 
 // #027 Edit state
 const nowMs = ref(Date.now())
-const closedEditPostIds = ref(new Set())
-const closedEditCommentIds = ref(new Set())
+const closedEditPostIds = ref<Set<string>>(new Set())
+const closedEditCommentIds = ref<Set<string>>(new Set())
 const editModalOpen = ref(false)
 const savingPostEdit = ref(false)
 const editModalError = ref('')
-const editingCommentId = ref(null)
-const savingEditCommentId = ref(null)
+const editingCommentId = ref<string | null>(null)
+const savingEditCommentId = ref<string | null>(null)
 const editCommentError = ref('')
 const commentEditBannerError = ref('')
 
@@ -128,7 +137,7 @@ const noticesCollapsed = ref(false)
 
 const NOTICES_COLLAPSED_STORAGE_KEY = 'aap_forum_notices_collapsed'
 
-const filters = computed(() => [
+const filters = computed<Array<{ key: ForumFilterKey; label: string; icon: string | null }>>(() => [
   { key: 'ALL', label: session.t('forum.filterAll'), icon: null },
   { key: 'OFFICIAL_NOTICE', label: session.t('forum.filterOfficial'), icon: 'campaign' },
   { key: 'GENERAL', label: session.t('forum.filterGeneral'), icon: null },
@@ -167,7 +176,7 @@ function toggleNoticesCollapsed() {
   }
 }
 
-function getCategoryLabel(post) {
+function getCategoryLabel(post: PostView | PostDetail | null | undefined) {
   if (!post) return ''
   if (post.post_type === 'OFFICIAL_NOTICE') {
     return session.t('forum.officialNoticeBadge')
@@ -184,21 +193,21 @@ function getCategoryLabel(post) {
   }
 }
 
-function getCategoryTone(post) {
+function getCategoryTone(post: PostView | PostDetail | null | undefined): 'warning' | 'neutral' {
   if (!post) return 'neutral'
-  if (post.post_type === 'OFFICIAL_NOTICE') return 'primary'
+  if (post.post_type === 'OFFICIAL_NOTICE') return 'neutral'
   if (post.category === 'MAINTENANCE' || post.category === 'WATER_SHUTOFF') return 'warning'
   return 'neutral'
 }
 
-function getTargetScopeLabel(post) {
+function getTargetScopeLabel(post: PostView | PostDetail | null | undefined) {
   return formatTargetScopeLabel(post, session.t)
 }
 
 let loadPostsSeq = 0
 let selectPostSeq = 0
 let editSeq = 0
-let editExpiryTimer = null
+let editExpiryTimer: ReturnType<typeof setTimeout> | null = null
 
 function scheduleEditExpiryTimer() {
   if (editExpiryTimer) {
@@ -219,7 +228,12 @@ function refreshNowClock() {
   scheduleEditExpiryTimer()
 }
 
-function isSameSessionSnapshot(userId, role, rev, expectedPostId = undefined) {
+function isSameSessionSnapshot(
+  userId: string,
+  role: string | undefined,
+  rev: number,
+  expectedPostId?: string,
+) {
   if (
     expectedPostId !== undefined &&
     selectedPostDetail.value?.id !== expectedPostId
@@ -233,7 +247,7 @@ function isSameSessionSnapshot(userId, role, rev, expectedPostId = undefined) {
   )
 }
 
-function evictMissingPost(postId) {
+function evictMissingPost(postId: string) {
   posts.value = posts.value.filter((p) => p.id !== postId)
   if (selectedPostDetail.value?.id === postId) {
     editSeq += 1
@@ -264,7 +278,7 @@ async function loadPosts() {
   confirmingDeletePostId.value = null
   deletePostError.value = ''
   try {
-    const params = { limit: 30 }
+    const params: ListPostsParams = { limit: 30 }
     if (activeFilter.value === 'OFFICIAL_NOTICE') {
       params.post_type = 'OFFICIAL_NOTICE'
     } else if (activeFilter.value !== 'ALL') {
@@ -279,9 +293,11 @@ async function loadPosts() {
     if (posts.value.length > 0) {
       const targetPost =
         (selectedPostDetail.value &&
-          posts.value.find((p) => p.id === selectedPostDetail.value.id)) ||
+          posts.value.find((p) => p.id === selectedPostDetail.value?.id)) ||
         posts.value[0]
-      await selectPost(targetPost)
+      if (targetPost) {
+        await selectPost(targetPost)
+      }
     } else {
       selectPostSeq += 1
       editSeq += 1
@@ -305,7 +321,7 @@ async function loadPosts() {
   }
 }
 
-async function selectPost(post, { silent = false } = {}) {
+async function selectPost(post: PostView | { id: string }, { silent = false } = {}) {
   if (!post?.id) return
   const seq = ++selectPostSeq
   const targetUserId = session.actingUserId
@@ -337,20 +353,22 @@ async function selectPost(post, { silent = false } = {}) {
     refreshNowClock()
   } catch (err) {
     if (seq !== selectPostSeq || !isSameSessionSnapshot(targetUserId, targetRole, targetRev)) return
-    if (err?.status === 404) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 404) {
       evictMissingPost(post.id)
     } else if (!silent) {
-      selectedPostDetail.value = typeof post.title === 'string' ? post : null
+      selectedPostDetail.value =
+        'title' in post && typeof post.title === 'string' ? { ...post, comments: [] } : null
       refreshNowClock()
     }
   }
 }
 
-function openPostDetail(post) {
+function openPostDetail(post: PostView | PostDetail) {
   router.push({ name: 'forum-detail', params: { postId: post.id } })
 }
 
-async function requestDeletePost(post) {
+async function requestDeletePost(post: PostView | PostDetail) {
   if (!post?.id || isMutating.value) return
   if (selectedPostDetail.value?.id !== post.id) {
     await selectPost(post)
@@ -366,7 +384,7 @@ function cancelDeletePost() {
   deletePostError.value = ''
 }
 
-async function handleConfirmDeletePost(post) {
+async function handleConfirmDeletePost(post: PostView | PostDetail) {
   if (!post?.id || isMutating.value) return
   deletingPostId.value = post.id
   deletePostError.value = ''
@@ -378,11 +396,12 @@ async function handleConfirmDeletePost(post) {
     }
     await loadPosts()
   } catch (err) {
-    if (err?.status === 404) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 404) {
       evictMissingPost(post.id)
       await loadPosts()
     } else {
-      deletePostError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      deletePostError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     }
   } finally {
     deletingPostId.value = null
@@ -405,7 +424,7 @@ function closeEditPostModal() {
   editModalError.value = ''
 }
 
-async function handleConfirmPostEdit(payload) {
+async function handleConfirmPostEdit(payload: PostEditRequest) {
   const targetPostId = selectedPostDetail.value?.id
   if (!targetPostId || isMutating.value) return
   const seq = ++editSeq
@@ -436,23 +455,24 @@ async function handleConfirmPostEdit(payload) {
     ) {
       return
     }
-    if (err?.errorCode === 'EDIT_WINDOW_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'EDIT_WINDOW_CLOSED') {
       const next = new Set(closedEditPostIds.value)
       next.add(targetPostId)
       closedEditPostIds.value = next
       editModalOpen.value = false
       moderationErrorPostId.value = targetPostId
-      moderationError.value = localizeError(err.errorCode, err.payload, session.lang)
-    } else if (err?.errorCode === 'POST_NOT_EDITABLE') {
+      moderationError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
+    } else if (apiErr.errorCode === 'POST_NOT_EDITABLE') {
       editModalOpen.value = false
       moderationErrorPostId.value = targetPostId
-      moderationError.value = localizeError(err.errorCode, err.payload, session.lang)
+      moderationError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
       await selectPost({ id: targetPostId }, { silent: true })
-    } else if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+    } else if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
       evictMissingPost(targetPostId)
       editModalOpen.value = false
     } else {
-      editModalError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      editModalError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     }
   } finally {
     if (seq === editSeq) {
@@ -461,7 +481,7 @@ async function handleConfirmPostEdit(payload) {
   }
 }
 
-function handleStartEditComment(comment) {
+function handleStartEditComment(comment: CommentView) {
   if (!comment?.id || isMutating.value) return
   editingCommentId.value = comment.id
   editCommentError.value = ''
@@ -474,7 +494,13 @@ function handleCancelEditComment() {
   editCommentError.value = ''
 }
 
-async function handleSaveEditComment({ comment, body }) {
+async function handleSaveEditComment({
+  comment,
+  body,
+}: {
+  comment: CommentView
+  body: string
+}) {
   const targetPostId = selectedPostDetail.value?.id
   if (!targetPostId || !comment?.id || isMutating.value) return
   const seq = ++editSeq
@@ -503,24 +529,25 @@ async function handleSaveEditComment({ comment, body }) {
     ) {
       return
     }
-    if (err?.errorCode === 'EDIT_WINDOW_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'EDIT_WINDOW_CLOSED') {
       const next = new Set(closedEditCommentIds.value)
       next.add(comment.id)
       closedEditCommentIds.value = next
       editingCommentId.value = null
-      commentEditBannerError.value = localizeError(err.errorCode, err.payload, session.lang)
+      commentEditBannerError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     } else if (
-      err?.errorCode === 'COMMENT_NOT_EDITABLE' ||
-      (err?.status === 404 && err?.errorCode === 'COMMENT_NOT_FOUND')
+      apiErr.errorCode === 'COMMENT_NOT_EDITABLE' ||
+      (apiErr.status === 404 && apiErr.errorCode === 'COMMENT_NOT_FOUND')
     ) {
       editingCommentId.value = null
       editCommentError.value = ''
-      commentEditBannerError.value = localizeError(err.errorCode, err.payload, session.lang)
+      commentEditBannerError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
       await selectPost({ id: targetPostId }, { silent: true })
-    } else if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+    } else if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
       evictMissingPost(targetPostId)
     } else {
-      editCommentError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+      editCommentError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
     }
   } finally {
     if (seq === editSeq) {
@@ -531,7 +558,7 @@ async function handleSaveEditComment({ comment, body }) {
 
 let moderationSeq = 0
 
-function openHidePostModal(post) {
+function openHidePostModal(post: PostView | PostDetail) {
   if (!post?.id || isMutating.value) return
   confirmingDeletePostId.value = null
   deletePostError.value = ''
@@ -542,7 +569,7 @@ function openHidePostModal(post) {
   hideModalOpen.value = true
 }
 
-function openHideCommentModal(comment) {
+function openHideCommentModal(comment: CommentView) {
   const postId = selectedPostDetail.value?.id
   if (!postId || !comment?.id || isMutating.value) return
   confirmingDeletePostId.value = null
@@ -561,7 +588,7 @@ function closeHideModal() {
   hideModalError.value = ''
 }
 
-async function handleConfirmHide(reason) {
+async function handleConfirmHide(reason: string) {
   const target = hideTarget.value
   if (!target || isMutating.value) return
   const seq = ++moderationSeq
@@ -588,12 +615,13 @@ async function handleConfirmHide(reason) {
       hideTarget.value = null
     } catch (err) {
       if (seq === moderationSeq && isSameSessionSnapshot(targetUserId, targetRole, targetRev)) {
-        if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+        const apiErr = asApiErrorLike(err)
+        if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
           evictMissingPost(target.postId)
           hideModalOpen.value = false
           hideTarget.value = null
         } else {
-          hideModalError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+          hideModalError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
         }
       }
     } finally {
@@ -618,12 +646,13 @@ async function handleConfirmHide(reason) {
     hideTarget.value = null
   } catch (err) {
     if (seq === moderationSeq && isSameSessionSnapshot(targetUserId, targetRole, targetRev)) {
-      if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+      const apiErr = asApiErrorLike(err)
+      if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
         evictMissingPost(target.postId)
         hideModalOpen.value = false
         hideTarget.value = null
       } else {
-        hideModalError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+        hideModalError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
       }
     }
   } finally {
@@ -633,7 +662,7 @@ async function handleConfirmHide(reason) {
   }
 }
 
-async function handleUnhidePost(post) {
+async function handleUnhidePost(post: PostView | PostDetail) {
   if (!post?.id || isMutating.value) return
   const seq = ++moderationSeq
   const targetUserId = session.actingUserId
@@ -656,11 +685,12 @@ async function handleUnhidePost(post) {
     }
   } catch (err) {
     if (seq === moderationSeq && isSameSessionSnapshot(targetUserId, targetRole, targetRev)) {
-      if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+      const apiErr = asApiErrorLike(err)
+      if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
         evictMissingPost(post.id)
       } else {
         moderationErrorPostId.value = post.id
-        moderationError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+        moderationError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
       }
     }
   } finally {
@@ -670,7 +700,7 @@ async function handleUnhidePost(post) {
   }
 }
 
-async function handleUnhideComment(comment) {
+async function handleUnhideComment(comment: CommentView) {
   const postId = selectedPostDetail.value?.id
   if (!postId || !comment?.id || isMutating.value) return
   const seq = ++moderationSeq
@@ -693,11 +723,12 @@ async function handleUnhideComment(comment) {
     }
   } catch (err) {
     if (seq === moderationSeq && isSameSessionSnapshot(targetUserId, targetRole, targetRev)) {
-      if (err?.status === 404 && err?.errorCode === 'POST_NOT_FOUND') {
+      const apiErr = asApiErrorLike(err)
+      if (apiErr.status === 404 && apiErr.errorCode === 'POST_NOT_FOUND') {
         evictMissingPost(postId)
       } else {
         moderationErrorPostId.value = postId
-        moderationError.value = localizeError(err?.errorCode, err?.payload, session.lang)
+        moderationError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
       }
     }
   } finally {
@@ -714,7 +745,7 @@ async function handleCommentAdded() {
   const detail = selectedPostDetail.value
   if (!detail || detail.id !== postId) return
   const idx = posts.value.findIndex((p) => p.id === postId)
-  if (idx !== -1) {
+  if (idx !== -1 && posts.value[idx]) {
     posts.value[idx].comments_count = detail.comments_count ?? detail.comments?.length ?? 0
   }
 }
@@ -809,8 +840,11 @@ watch(
     <!-- Top Unified Header & Action Bar -->
     <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-surface-container-lowest border border-surface-container-high rounded-2xl p-4 sm:p-5 shadow-2xs">
       <div>
-        <span class="text-[11px] font-bold uppercase tracking-widest text-primary block mb-0.5">
-          KÜ Sõpruse 12 • Tallinn
+        <span
+          v-if="session.buildingName"
+          class="text-[11px] font-bold uppercase tracking-widest text-primary block mb-0.5"
+        >
+          {{ [session.buildingName, session.building?.district].filter(Boolean).join(' • ') }}
         </span>
         <h1 class="text-xl sm:text-2xl font-bold text-on-surface tracking-tight">
           {{ session.t('forum.title') }}

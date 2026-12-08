@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
@@ -15,13 +15,13 @@ const facts = computed(() => session.buildingRegistryFacts)
 const isVisible = computed(() => isSupportedBuildingFacts(facts.value))
 
 const firstUseYear = computed(() =>
-  isVisible.value ? formatRegisterInt(facts.value.building?.first_use_year) : '-',
+  isVisible.value && facts.value ? formatRegisterInt(facts.value.building?.first_use_year) : '-',
 )
 const floorsDisplay = computed(() =>
-  isVisible.value ? formatRegisterInt(facts.value.building?.floors_max) : '-',
+  isVisible.value && facts.value ? formatRegisterInt(facts.value.building?.floors_max) : '-',
 )
 const energyClass = computed(() =>
-  isVisible.value ? getPrimaryEnergyClass(facts.value) : null,
+  isVisible.value && facts.value ? getPrimaryEnergyClass(facts.value) : null,
 )
 const objectCountEntries = computed(() => {
   const counts = session.building?.object_counts
@@ -53,7 +53,7 @@ const objectCountEntries = computed(() => {
             {{ session.t('buildingPassport.dashboardCard.kicker') }}
           </span>
           <h3 class="font-title-sm text-base font-bold text-on-surface group-hover:text-primary transition-colors truncate">
-            {{ session.t('buildingPassport.dashboardCard.title') }} · {{ session.buildingAddress }}
+            {{ session.t('buildingPassport.dashboardCard.title') }}<template v-if="session.buildingAddress"> · {{ session.buildingAddress }}</template>
           </h3>
         </div>
       </div>

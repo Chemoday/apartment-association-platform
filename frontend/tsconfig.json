@@ -15,7 +15,6 @@
     "isolatedModules": true,
     "moduleDetection": "force",
     "strict": true,
-    "allowJs": true,
     "paths": {
       "@/*": [
         "./src/*"

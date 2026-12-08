@@ -11,7 +11,7 @@ import type {
   MembershipView,
   ObjectKind,
 } from '../../api/schema'
-import { createDemoEeBuildingFacts } from '../../utils/buildingPassport.js'
+import { createDemoEeBuildingFacts } from './buildingPassportDemo.js'
 import { formatBadgeObjectToken, normalizeObjectKind } from '../../utils/objectName.js'
 
 export const MOCK_BUILDING_ID = '018f0000-0000-7000-8000-000000000001'

@@ -1,6 +1,14 @@
-<script setup>
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  AuthMethod,
+  DeviceKind,
+  PasswordRemove,
+  PasswordUpdate,
+  SessionView,
+} from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import {
   endAllSessions,
@@ -13,41 +21,71 @@ import {
 import { localizeError } from '@/locales/index.js'
 import { removeThisBrowserPush } from '@/utils/webpush.js'
 import { formatRelativeTime, formatShortDate } from '@/utils/dates.js'
+import BaseConfirmDialog from '@/components/base/BaseConfirmDialog.vue'
 import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
+import SettingsShellTabs from './components/SettingsShellTabs.vue'
+
+type PasswordFormMode = '' | 'set' | 'change' | 'remove'
+
+const MIN_PASSWORD_LENGTH = 15
 
 const router = useRouter()
 const session = useSessionStore()
 
-const sessions = ref([])
+const sessions = ref<SessionView[]>([])
 const loading = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const busyId = ref('')
 const showConfirmAllModal = ref(false)
+const showConfirmCurrentModal = ref(false)
 const endingAll = ref(false)
 const demoPreviewSessions = ref(false)
 const quickDemoSigningIn = ref(false)
 
-// Task A5: Password Card State
 const hasPassword = ref(false)
 const passwordLoading = ref(false)
-const passwordLoadError = ref(null)
-const passwordFormMode = ref('') // '' | 'set' | 'change' | 'remove'
+const passwordLoadError = ref<unknown>(null)
+const passwordFormMode = ref<PasswordFormMode>('')
 const newPassword = ref('')
 const currentPassword = ref('')
+const showNewPassword = ref(false)
 const needsReauth = ref(false)
 const passwordFieldError = ref('')
 const currentPasswordError = ref('')
 const passwordSaving = ref(false)
 const passwordToast = ref('')
 
+let isUnmounted = false
+let toastTimerId: ReturnType<typeof setTimeout> | null = null
+let passwordSeq = 0
+let sessionsSeq = 0
+let passwordCtrl: AbortController | null = null
+let sessionsCtrl: AbortController | null = null
+
+const normalizedNewPasswordLength = computed(() =>
+  (newPassword.value || '').normalize('NFKC').length,
+)
+
 const currentRoleLabel = computed(() =>
   session.t(`buildingRole.${session.buildingRole || 'USER'}`),
 )
 
-function showPasswordToast(msg) {
+function abortCtrl(ctrl: AbortController | null) {
+  if (ctrl) {
+    try {
+      ctrl.abort()
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function showPasswordToast(msg: string) {
   passwordToast.value = msg
-  setTimeout(() => {
+  if (toastTimerId !== null) clearTimeout(toastTimerId)
+  toastTimerId = setTimeout(() => {
+    toastTimerId = null
     if (passwordToast.value === msg) {
       passwordToast.value = ''
     }
@@ -77,24 +115,42 @@ function seedDemoPreviewSessions() {
 }
 
 async function loadPasswordStatus() {
+  if (isUnmounted) return
+  abortCtrl(passwordCtrl)
+  passwordCtrl = null
   if (!session.isSignedIn) {
     hasPassword.value = false
     passwordFormMode.value = ''
     return
   }
+  const seq = ++passwordSeq
+  const ctrl = new AbortController()
+  passwordCtrl = ctrl
+  const startRev = session.sessionRevision
+
   passwordLoading.value = true
   passwordLoadError.value = null
   try {
-    const res = await getPasswordStatus()
+    const res = await getPasswordStatus({ signal: ctrl.signal })
+    if (isUnmounted || seq !== passwordSeq || session.sessionRevision !== startRev) return
     hasPassword.value = Boolean(res?.is_set)
-  } catch (err) {
+  } catch (err: unknown) {
+    if (isUnmounted || seq !== passwordSeq) return
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.name === 'AbortError' || apiErr.errorCode === 'REQUEST_ABORTED') return
     passwordLoadError.value = err
   } finally {
-    passwordLoading.value = false
+    if (seq === passwordSeq) {
+      passwordLoading.value = false
+      if (passwordCtrl === ctrl) passwordCtrl = null
+    }
   }
 }
 
 async function loadSessions() {
+  if (isUnmounted) return
+  abortCtrl(sessionsCtrl)
+  sessionsCtrl = null
   if (!session.isSignedIn) {
     if (demoPreviewSessions.value) {
       seedDemoPreviewSessions()
@@ -103,15 +159,27 @@ async function loadSessions() {
     }
     return
   }
+  const seq = ++sessionsSeq
+  const ctrl = new AbortController()
+  sessionsCtrl = ctrl
+  const startRev = session.sessionRevision
+
   loading.value = true
   loadError.value = null
   try {
-    const res = await listSessions()
+    const res = await listSessions({ signal: ctrl.signal })
+    if (isUnmounted || seq !== sessionsSeq || session.sessionRevision !== startRev) return
     sessions.value = Array.isArray(res) ? res : []
-  } catch (err) {
+  } catch (err: unknown) {
+    if (isUnmounted || seq !== sessionsSeq) return
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.name === 'AbortError' || apiErr.errorCode === 'REQUEST_ABORTED') return
     loadError.value = err
   } finally {
-    loading.value = false
+    if (seq === sessionsSeq) {
+      loading.value = false
+      if (sessionsCtrl === ctrl) sessionsCtrl = null
+    }
   }
 }
 
@@ -119,10 +187,11 @@ async function loadAllSecurityData() {
   await Promise.all([loadPasswordStatus(), loadSessions()])
 }
 
-function openPasswordForm(mode) {
+function openPasswordForm(mode: PasswordFormMode) {
   passwordFormMode.value = mode
   newPassword.value = ''
   currentPassword.value = ''
+  showNewPassword.value = false
   needsReauth.value = false
   passwordFieldError.value = ''
   currentPasswordError.value = ''
@@ -132,6 +201,7 @@ function cancelPasswordForm() {
   passwordFormMode.value = ''
   newPassword.value = ''
   currentPassword.value = ''
+  showNewPassword.value = false
   needsReauth.value = false
   passwordFieldError.value = ''
   currentPasswordError.value = ''
@@ -143,7 +213,7 @@ async function handleSubmitSetOrChangePassword() {
   currentPasswordError.value = ''
 
   const normalized = (newPassword.value || '').normalize('NFKC')
-  if (!normalized || normalized.length < 15) {
+  if (!normalized || normalized.length < MIN_PASSWORD_LENGTH) {
     passwordFieldError.value = session.t('errors.PASSWORD_TOO_WEAK_TOO_SHORT')
     return
   }
@@ -154,7 +224,7 @@ async function handleSubmitSetOrChangePassword() {
 
   passwordSaving.value = true
   try {
-    const body = { new_password: newPassword.value }
+    const body: PasswordUpdate = { new_password: newPassword.value }
     if (currentPassword.value) {
       body.current_password = currentPassword.value
     }
@@ -163,27 +233,28 @@ async function handleSubmitSetOrChangePassword() {
     cancelPasswordForm()
     showPasswordToast(session.t('security.password.savedSessionsClosedToast'))
     await loadSessions()
-  } catch (err) {
-    const code = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 422 && code === 'PASSWORD_TOO_WEAK') {
-      passwordFieldError.value = localizeError(err)
-    } else if (err?.status === 403 && code === 'REAUTHENTICATION_REQUIRED') {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 422 && code === 'PASSWORD_TOO_WEAK') {
+      passwordFieldError.value = localizeError(apiErr)
+    } else if (apiErr.status === 403 && code === 'REAUTHENTICATION_REQUIRED') {
       if (needsReauth.value && currentPassword.value) {
         currentPasswordError.value = session.t('errors.REAUTHENTICATION_REQUIRED')
       }
       needsReauth.value = true
-    } else if (err?.status === 429 || code === 'RATE_LIMITED') {
-      const msg = localizeError(err)
+    } else if (apiErr.status === 429 || code === 'RATE_LIMITED') {
+      const msg = localizeError(apiErr)
       if (needsReauth.value) {
         currentPasswordError.value = msg
       } else {
         passwordFieldError.value = msg
       }
-    } else if (err?.status === 401 && code === 'INVALID_CREDENTIALS') {
+    } else if (apiErr.status === 401 && code === 'INVALID_CREDENTIALS') {
       needsReauth.value = true
       currentPasswordError.value = session.t('auth.login.invalidCredentials')
     } else {
-      passwordFieldError.value = localizeError(err)
+      passwordFieldError.value = localizeError(apiErr)
     }
   } finally {
     passwordSaving.value = false
@@ -197,7 +268,7 @@ async function handleConfirmRemovePassword() {
 
   passwordSaving.value = true
   try {
-    const body = {}
+    const body: PasswordRemove = {}
     if (currentPassword.value) {
       body.current_password = currentPassword.value
     }
@@ -206,25 +277,26 @@ async function handleConfirmRemovePassword() {
     cancelPasswordForm()
     showPasswordToast(session.t('security.password.removedSessionsClosedToast'))
     await loadSessions()
-  } catch (err) {
-    const code = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 403 && code === 'REAUTHENTICATION_REQUIRED') {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 403 && code === 'REAUTHENTICATION_REQUIRED') {
       if (needsReauth.value && currentPassword.value) {
         currentPasswordError.value = session.t('errors.REAUTHENTICATION_REQUIRED')
       }
       needsReauth.value = true
-    } else if (err?.status === 429 || code === 'RATE_LIMITED') {
-      const msg = localizeError(err)
+    } else if (apiErr.status === 429 || code === 'RATE_LIMITED') {
+      const msg = localizeError(apiErr)
       if (needsReauth.value) {
         currentPasswordError.value = msg
       } else {
         passwordFieldError.value = msg
       }
-    } else if (err?.status === 401 && code === 'INVALID_CREDENTIALS') {
+    } else if (apiErr.status === 401 && code === 'INVALID_CREDENTIALS') {
       needsReauth.value = true
       currentPasswordError.value = session.t('auth.login.invalidCredentials')
     } else {
-      passwordFieldError.value = localizeError(err)
+      passwordFieldError.value = localizeError(apiErr)
     }
   } finally {
     passwordSaving.value = false
@@ -241,39 +313,47 @@ async function handleQuickDemoSignIn() {
   }
 }
 
-function getDeviceIcon(deviceKind) {
+function getDeviceIcon(deviceKind: DeviceKind | string | null | undefined): string {
   if (deviceKind === 'DESKTOP_BROWSER') return 'computer'
   if (deviceKind === 'MOBILE_BROWSER') return 'smartphone'
   return 'devices'
 }
 
-function getDeviceLabel(deviceKind) {
+function getDeviceLabel(deviceKind: DeviceKind | string | null | undefined): string {
   return session.t(`security.deviceKinds.${deviceKind || 'UNKNOWN'}`)
 }
 
-function getMethodLabel(authMethod) {
+function getMethodLabel(authMethod: AuthMethod | string | null | undefined): string {
   return session.t(`security.authMethods.${authMethod || 'MAGIC_LINK'}`)
 }
 
-async function handleSignOutRow(row) {
+async function handleConfirmCurrentDeviceSignOut() {
   if (busyId.value) return
   if (!session.isSignedIn && demoPreviewSessions.value) {
-    if (row.current) {
-      demoPreviewSessions.value = false
-      sessions.value = []
-    } else {
-      sessions.value = sessions.value.filter((s) => s.session_id !== row.session_id)
-    }
+    showConfirmCurrentModal.value = false
+    demoPreviewSessions.value = false
+    sessions.value = []
     return
   }
+  const currentRow = sessions.value.find((s) => s.current)
+  busyId.value = currentRow?.session_id || 'current'
+  try {
+    await session.signOut()
+    showConfirmCurrentModal.value = false
+    router.push({ name: 'welcome' })
+  } finally {
+    busyId.value = ''
+  }
+}
+
+async function handleSignOutRow(row: SessionView) {
+  if (busyId.value) return
   if (row.current) {
-    busyId.value = row.session_id
-    try {
-      await session.signOut()
-      router.push({ name: 'welcome' })
-    } finally {
-      busyId.value = ''
-    }
+    showConfirmCurrentModal.value = true
+    return
+  }
+  if (!session.isSignedIn && demoPreviewSessions.value) {
+    sessions.value = sessions.value.filter((s) => s.session_id !== row.session_id)
     return
   }
 
@@ -281,8 +361,9 @@ async function handleSignOutRow(row) {
   try {
     await endSession(row.session_id)
     sessions.value = sessions.value.filter((s) => s.session_id !== row.session_id)
-  } catch (err) {
-    if (err?.status === 404 || err?.errorCode === 'SESSION_NOT_FOUND') {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 404 || apiErr.errorCode === 'SESSION_NOT_FOUND') {
       await loadSessions()
     } else {
       loadError.value = err
@@ -307,7 +388,7 @@ async function handleConfirmSignOutEverywhere() {
     showConfirmAllModal.value = false
     session.resetAfterSessionEnd()
     router.push({ name: 'welcome' })
-  } catch (err) {
+  } catch (err: unknown) {
     showConfirmAllModal.value = false
     loadError.value = err
   } finally {
@@ -332,10 +413,24 @@ watch(
     loadAllSecurityData()
   },
 )
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+  passwordSeq += 1
+  sessionsSeq += 1
+  abortCtrl(passwordCtrl)
+  abortCtrl(sessionsCtrl)
+  passwordCtrl = null
+  sessionsCtrl = null
+  if (toastTimerId !== null) {
+    clearTimeout(toastTimerId)
+    toastTimerId = null
+  }
+})
 </script>
 
 <template>
-  <div class="w-full max-w-[960px] mx-auto px-gutter py-space-lg space-y-6">
+  <div class="w-full max-w-[960px] mx-auto px-3 sm:px-gutter py-space-lg space-y-6">
     <!-- Page Header -->
     <div class="flex flex-col gap-4">
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -346,6 +441,9 @@ watch(
           <h1 class="font-headline-xl text-2xl sm:text-3xl font-bold text-on-surface tracking-tight">
             {{ session.t('security.title') }}
           </h1>
+          <p class="text-sm text-on-surface-variant">
+            {{ session.t('security.subtitle') }}
+          </p>
         </div>
 
         <SettingsShellTabs />
@@ -353,17 +451,17 @@ watch(
 
       <!-- Demo Preview Toggle for Active Sessions -->
       <button
-        v-if="!session.isSignedIn"
+        v-if="!session.isSignedIn && session.isDemoMode"
         type="button"
-        class="self-start px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer"
+        class="min-h-[40px] self-start px-3.5 py-2 rounded-[var(--radius-control)] border text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer"
         :class="
           demoPreviewSessions
-            ? 'border-secondary bg-secondary-container/40 text-on-secondary-container'
-            : 'border-surface-container bg-surface-container-low text-on-surface hover:bg-surface-container'
+            ? 'border-primary bg-primary-fixed/40 text-on-surface'
+            : 'border-outline-variant/45 bg-surface-container-low text-on-surface hover:bg-surface-container'
         "
         @click="toggleDemoPreviewSessions"
       >
-        <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold uppercase">
+        <span class="px-1.5 py-0.5 rounded bg-tertiary-container text-on-tertiary-container text-[10px] font-bold uppercase">
           DEMO
         </span>
         <span>{{ session.t('security.demoPreviewToggle') }}</span>
@@ -373,7 +471,7 @@ watch(
     <!-- Password Toast / Banner -->
     <div
       v-if="passwordToast"
-      class="rounded-xl bg-secondary-container/70 text-on-secondary-container px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3"
+      class="rounded-[var(--radius-control)] bg-secondary-container text-on-secondary-container px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3"
     >
       <div class="flex items-center gap-2">
         <span class="material-symbols-outlined text-[18px]" aria-hidden="true">check_circle</span>
@@ -388,11 +486,11 @@ watch(
       </button>
     </div>
 
-    <!-- Password Card (Task A5) -->
-    <div
+    <!-- Guided Section 1: Password Card -->
+    <section
       v-if="session.isSignedIn"
       id="security-password-slot"
-      class="rounded-xl bg-surface-container-lowest border border-surface-container p-6 shadow-xs space-y-5"
+      class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 p-4 sm:p-6 shadow-card space-y-5"
     >
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="space-y-1">
@@ -421,12 +519,12 @@ watch(
           </p>
         </div>
 
-        <!-- Action Buttons when form is closed -->
         <div v-if="!passwordFormMode && !passwordLoading" class="flex flex-wrap items-center gap-2 shrink-0">
           <button
             v-if="!hasPassword"
             type="button"
-            class="px-4 py-2 rounded-lg bg-primary text-on-primary font-label-md text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer"
+            data-testid="security-set-password-btn"
+            class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-primary text-on-primary font-label-md text-xs font-semibold hover:brightness-95 transition-all cursor-pointer"
             @click="openPasswordForm('set')"
           >
             {{ session.t('security.password.setBtn') }}
@@ -434,14 +532,14 @@ watch(
           <template v-else>
             <button
               type="button"
-              class="px-4 py-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface font-label-md text-xs font-semibold transition-colors cursor-pointer"
+              class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-surface-container hover:bg-surface-container-high text-on-surface font-label-md text-xs font-semibold transition-colors cursor-pointer"
               @click="openPasswordForm('change')"
             >
               {{ session.t('security.password.changeBtn') }}
             </button>
             <button
               type="button"
-              class="px-4 py-2 rounded-lg text-error hover:bg-error-container/30 font-label-md text-xs font-semibold transition-colors cursor-pointer"
+              class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] text-error hover:bg-error-container/30 font-label-md text-xs font-semibold transition-colors cursor-pointer"
               @click="openPasswordForm('remove')"
             >
               {{ session.t('security.password.removeBtn') }}
@@ -455,24 +553,54 @@ watch(
       <!-- Set or Change Password Form -->
       <form
         v-if="passwordFormMode === 'set' || passwordFormMode === 'change'"
-        class="pt-4 border-t border-surface-container space-y-4"
+        class="pt-4 border-t border-outline-variant/35 space-y-4"
         novalidate
         @submit.prevent="handleSubmitSetOrChangePassword"
       >
         <div class="space-y-1.5">
-          <label for="security-new-password" class="block font-label-md text-xs font-semibold text-on-surface">
-            {{ session.t('security.password.newPasswordLabel') }}
-          </label>
-          <input
-            id="security-new-password"
-            v-model="newPassword"
-            type="password"
-            autocomplete="new-password"
-            minlength="15"
-            maxlength="1024"
-            class="w-full px-3.5 py-2.5 rounded-lg bg-surface-container-low border border-outline-variant/60 text-sm text-on-surface focus:outline-none focus:border-primary"
-            @input="passwordFieldError = ''"
-          />
+          <div class="flex items-center justify-between gap-2">
+            <label for="security-new-password" class="block font-label-md text-xs font-semibold text-on-surface">
+              {{ session.t('security.password.newPasswordLabel') }}
+            </label>
+            <span
+              data-testid="security-password-char-counter"
+              class="font-mono text-[11px] font-semibold"
+              :class="normalizedNewPasswordLength >= MIN_PASSWORD_LENGTH ? 'text-primary' : 'text-on-surface-variant'"
+            >
+              {{
+                session.t('security.password.charCounter', {
+                  count: normalizedNewPasswordLength,
+                  min: MIN_PASSWORD_LENGTH,
+                })
+              }}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <input
+              id="security-new-password"
+              v-model="newPassword"
+              :type="showNewPassword ? 'text' : 'password'"
+              autocomplete="new-password"
+              minlength="15"
+              maxlength="1024"
+              data-testid="security-new-password-input"
+              class="flex-1 min-h-[44px] px-3.5 py-2.5 rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/60 text-sm text-on-surface focus:outline-none focus:border-primary"
+              @input="passwordFieldError = ''"
+            />
+            <button
+              type="button"
+              data-testid="security-toggle-password-btn"
+              class="min-h-[44px] px-3 rounded-[var(--radius-control)] border border-outline-variant/50 bg-surface-container-low hover:bg-surface-container text-xs font-semibold text-on-surface cursor-pointer shrink-0"
+              @click="showNewPassword = !showNewPassword"
+            >
+              {{
+                showNewPassword
+                  ? session.t('security.password.hidePassword')
+                  : session.t('security.password.showPassword')
+              }}
+            </button>
+          </div>
           <p class="text-xs text-on-surface-variant">
             {{ session.t('security.password.hintMinLength') }}
           </p>
@@ -484,7 +612,7 @@ watch(
         <!-- Step-up Re-authentication (403 REAUTHENTICATION_REQUIRED) -->
         <div
           v-if="needsReauth"
-          class="rounded-lg bg-surface-container-low border border-surface-container p-4 space-y-3"
+          class="rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/45 p-4 space-y-3"
         >
           <p class="text-xs text-on-surface font-medium">
             {{ session.t('security.password.reauthPrompt') }}
@@ -498,7 +626,7 @@ watch(
               v-model="currentPassword"
               type="password"
               autocomplete="current-password"
-              class="w-full px-3.5 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant/60 text-sm text-on-surface focus:outline-none focus:border-primary"
+              class="w-full min-h-[44px] px-3.5 py-2 rounded-[var(--radius-control)] bg-surface-container-lowest border border-outline-variant/60 text-sm text-on-surface focus:outline-none focus:border-primary"
               @input="currentPasswordError = ''"
             />
             <p v-if="currentPasswordError" class="text-xs font-medium text-error">
@@ -514,11 +642,20 @@ watch(
           </button>
         </div>
 
+        <!-- Explicit upfront warning that saving closes other sessions -->
+        <div
+          data-testid="security-sessions-signout-warning"
+          class="rounded-[var(--radius-control)] border border-[var(--color-warning-border)] bg-[var(--color-warning-container)] px-3.5 py-2.5 text-xs text-[var(--color-on-warning-container)] flex items-center gap-2"
+        >
+          <span class="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">info</span>
+          <span>{{ session.t('security.password.sessionsSignOutWarning') }}</span>
+        </div>
+
         <div class="flex items-center justify-end gap-2.5">
           <button
             type="button"
             :disabled="passwordSaving"
-            class="px-4 py-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors cursor-pointer"
+            class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors cursor-pointer"
             @click="cancelPasswordForm"
           >
             {{ session.t('common.cancel') }}
@@ -526,7 +663,7 @@ watch(
           <button
             type="submit"
             :disabled="passwordSaving"
-            class="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
+            class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-primary text-on-primary text-xs font-semibold hover:brightness-95 transition-all disabled:opacity-50 cursor-pointer"
           >
             {{ session.t('common.save') }}
           </button>
@@ -536,7 +673,7 @@ watch(
       <!-- Remove Password Confirmation -->
       <div
         v-else-if="passwordFormMode === 'remove'"
-        class="pt-4 border-t border-surface-container space-y-4"
+        class="pt-4 border-t border-outline-variant/35 space-y-4"
       >
         <p class="text-sm text-on-surface-variant">
           {{ session.t('security.password.removeConfirmText') }}
@@ -549,7 +686,7 @@ watch(
         <!-- Step-up Re-authentication for Remove Password -->
         <div
           v-if="needsReauth"
-          class="rounded-lg bg-surface-container-low border border-surface-container p-4 space-y-3"
+          class="rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/45 p-4 space-y-3"
         >
           <p class="text-xs text-on-surface font-medium">
             {{ session.t('security.password.reauthPrompt') }}
@@ -563,7 +700,7 @@ watch(
               v-model="currentPassword"
               type="password"
               autocomplete="current-password"
-              class="w-full px-3.5 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant/60 text-sm text-on-surface focus:outline-none focus:border-primary"
+              class="w-full min-h-[44px] px-3.5 py-2 rounded-[var(--radius-control)] bg-surface-container-lowest border border-outline-variant/60 text-sm text-on-surface focus:outline-none focus:border-primary"
               @input="currentPasswordError = ''"
             />
             <p v-if="currentPasswordError" class="text-xs font-medium text-error">
@@ -579,11 +716,18 @@ watch(
           </button>
         </div>
 
+        <div
+          class="rounded-[var(--radius-control)] border border-[var(--color-warning-border)] bg-[var(--color-warning-container)] px-3.5 py-2.5 text-xs text-[var(--color-on-warning-container)] flex items-center gap-2"
+        >
+          <span class="material-symbols-outlined text-[16px] shrink-0" aria-hidden="true">info</span>
+          <span>{{ session.t('security.password.sessionsSignOutWarning') }}</span>
+        </div>
+
         <div class="flex items-center justify-end gap-2.5">
           <button
             type="button"
             :disabled="passwordSaving"
-            class="px-4 py-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors cursor-pointer"
+            class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors cursor-pointer"
             @click="cancelPasswordForm"
           >
             {{ session.t('common.cancel') }}
@@ -591,19 +735,19 @@ watch(
           <button
             type="button"
             :disabled="passwordSaving"
-            class="px-4 py-2 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
+            class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-error text-on-error text-xs font-semibold hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
             @click="handleConfirmRemovePassword"
           >
             {{ session.t('security.password.removeBtn') }}
           </button>
         </div>
       </div>
-    </div>
+    </section>
 
     <!-- Demo Mode Placeholder -->
     <div
       v-if="!session.isSignedIn && !demoPreviewSessions"
-      class="rounded-xl bg-surface-container-lowest border border-surface-container p-6 sm:p-8 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 p-6 sm:p-8 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-4"
     >
       <div class="space-y-1">
         <h2 class="font-headline-md text-lg font-bold text-on-surface">
@@ -617,14 +761,14 @@ watch(
         <button
           type="button"
           :disabled="quickDemoSigningIn"
-          class="px-4 py-2.5 rounded-lg bg-secondary-container text-on-secondary-container font-label-md text-xs font-semibold hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
+          class="min-h-[40px] px-4 py-2.5 rounded-[var(--radius-control)] bg-secondary-container text-on-secondary-container font-label-md text-xs font-semibold hover:brightness-95 transition-all disabled:opacity-50 cursor-pointer"
           @click="handleQuickDemoSignIn"
         >
           {{ session.t('auth.demoQuickSignIn.btn', { role: currentRoleLabel }) }}
         </button>
         <button
           type="button"
-          class="px-5 py-2.5 rounded-lg bg-primary text-on-primary font-label-lg text-sm font-semibold hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+          class="min-h-[40px] px-5 py-2.5 rounded-[var(--radius-control)] bg-primary text-on-primary font-label-lg text-sm font-semibold hover:brightness-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           @click="goToLogin"
         >
           {{ session.t('auth.signInLink') }}
@@ -632,10 +776,10 @@ watch(
       </div>
     </div>
 
-    <!-- Signed-In (or Demo Preview) Active Sessions Card -->
-    <div
+    <!-- Guided Section 2: Active Sessions Card -->
+    <section
       v-else
-      class="rounded-xl bg-surface-container-lowest border border-surface-container p-6 shadow-xs space-y-6"
+      class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 p-4 sm:p-6 shadow-card space-y-6"
     >
       <div class="space-y-1">
         <h2 class="font-headline-md text-lg font-bold text-on-surface">
@@ -649,18 +793,18 @@ watch(
       <ErrorCard v-if="loadError" :error="loadError" @retry="loadSessions" />
 
       <div v-if="loading && !sessions.length" class="space-y-3">
-        <BaseSkeleton class="h-16 w-full rounded-lg" />
-        <BaseSkeleton class="h-16 w-full rounded-lg" />
+        <BaseSkeleton class="h-16 w-full rounded-[var(--radius-control)]" />
+        <BaseSkeleton class="h-16 w-full rounded-[var(--radius-control)]" />
       </div>
 
-      <div v-else class="divide-y divide-surface-container border-t border-b border-surface-container">
+      <div v-else class="divide-y divide-outline-variant/35 border-t border-b border-outline-variant/35">
         <div
           v-for="row in sessions"
           :key="row.session_id"
           class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div class="flex items-start gap-3.5 min-w-0">
-            <div class="w-10 h-10 rounded-lg bg-surface-container flex items-center justify-center text-on-surface shrink-0">
+            <div class="w-10 h-10 rounded-[var(--radius-control)] bg-surface-container flex items-center justify-center text-on-surface shrink-0">
               <span class="material-symbols-outlined text-[20px]" aria-hidden="true">
                 {{ getDeviceIcon(row.device_kind) }}
               </span>
@@ -698,66 +842,76 @@ watch(
           </div>
 
           <button
+            v-if="row.current"
             type="button"
-            :disabled="busyId === row.session_id"
-            class="self-start sm:self-center px-3 py-1.5 rounded-lg text-xs font-semibold text-error hover:bg-error-container/30 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            data-testid="security-signout-current-btn"
+            :disabled="Boolean(busyId)"
+            class="min-h-[40px] self-start sm:self-center px-3 py-1.5 rounded-[var(--radius-control)] border border-outline-variant/60 bg-surface-container-low hover:bg-surface-container text-xs font-semibold text-on-surface transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             @click="handleSignOutRow(row)"
           >
-            {{ session.t('security.signOutBtn') }}
+            {{ session.t('security.signOutThisDeviceBtn') }}
+          </button>
+          <button
+            v-else
+            type="button"
+            :data-testid="`security-signout-remote-${row.session_id}`"
+            :disabled="busyId === row.session_id"
+            class="min-h-[40px] self-start sm:self-center px-3 py-1.5 rounded-[var(--radius-control)] text-xs font-semibold text-error hover:bg-error-container/30 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            @click="handleSignOutRow(row)"
+          >
+            {{ session.t('security.signOutRemoteBtn') }}
           </button>
         </div>
       </div>
 
-      <!-- Sign Out Everywhere Section -->
-      <div class="pt-2 space-y-2">
+      <!-- Sign Out Everywhere + Clickable Notifications Cross-Link -->
+      <div class="pt-2 space-y-3">
         <button
           type="button"
-          class="px-4 py-2 rounded-lg border border-error text-error hover:bg-error-container/25 font-label-md text-xs font-semibold transition-colors cursor-pointer"
+          data-testid="security-signout-everywhere-btn"
+          class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] border border-error text-error hover:bg-error-container/25 font-label-md text-xs font-semibold transition-colors cursor-pointer"
           @click="showConfirmAllModal = true"
         >
           {{ session.t('security.signOutEverywhereBtn') }}
         </button>
+
         <p class="text-xs text-on-surface-variant leading-relaxed">
           {{ session.t('security.linkedChatsNote') }}
+          <RouterLink
+            data-testid="security-notifications-crosslink"
+            :to="{ name: 'settings-notifications' }"
+            class="font-semibold text-primary underline hover:no-underline ml-1"
+          >
+            {{ session.t('security.linkedChatsLinkText') }}
+          </RouterLink>.
         </p>
       </div>
-    </div>
+    </section>
 
-    <!-- Confirmation Modal for Sign Out Everywhere -->
-    <Teleport to="body">
-      <div
-        v-if="showConfirmAllModal"
-        class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
-        role="dialog"
-        aria-modal="true"
-      >
-        <div class="w-full max-w-md rounded-xl bg-surface-container-lowest border border-surface-container p-6 shadow-xl space-y-4">
-          <h3 class="font-headline-md text-lg font-bold text-on-surface">
-            {{ session.t('security.confirmEverywhereTitle') }}
-          </h3>
-          <p class="text-sm text-on-surface-variant leading-relaxed">
-            {{ session.t('security.confirmEverywhereText') }}
-          </p>
-          <div class="flex items-center justify-end gap-2.5 pt-2">
-            <button
-              type="button"
-              :disabled="endingAll"
-              class="px-4 py-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors cursor-pointer"
-              @click="showConfirmAllModal = false"
-            >
-              {{ session.t('common.cancel') }}
-            </button>
-            <button
-              type="button"
-              :disabled="endingAll"
-              class="px-4 py-2 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
-              @click="handleConfirmSignOutEverywhere"
-            >
-              {{ session.t('security.signOutEverywhereBtn') }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+    <!-- Current-Device Sign-Out Confirmation -->
+    <BaseConfirmDialog
+      :open="showConfirmCurrentModal"
+      :title="session.t('security.confirmCurrentDeviceTitle')"
+      :message="session.t('security.confirmCurrentDeviceText')"
+      :confirm-label="session.t('security.signOutThisDeviceBtn')"
+      :cancel-label="session.t('common.cancel')"
+      tone="primary"
+      :busy="Boolean(busyId)"
+      @confirm="handleConfirmCurrentDeviceSignOut"
+      @cancel="showConfirmCurrentModal = false"
+    />
+
+    <!-- Confirmation Modal for Sign Out Everywhere via BaseConfirmDialog -->
+    <BaseConfirmDialog
+      :open="showConfirmAllModal"
+      :title="session.t('security.confirmEverywhereTitle')"
+      :message="session.t('security.confirmEverywhereText')"
+      :confirm-label="session.t('security.signOutEverywhereBtn')"
+      :cancel-label="session.t('common.cancel')"
+      tone="danger"
+      :busy="endingAll"
+      @confirm="handleConfirmSignOutEverywhere"
+      @cancel="showConfirmAllModal = false"
+    />
   </div>
 </template>

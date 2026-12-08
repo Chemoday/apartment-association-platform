@@ -22,6 +22,8 @@ export interface ApiErrorLike {
   message?: string
   status?: number
   errorCode?: string
+  traceId?: string | null
+  fieldErrors?: ValidationErrorItem[]
   retryAfterSeconds?: number | null
   isBackendUnavailable?: boolean
   payload?: ApiErrorBody | null

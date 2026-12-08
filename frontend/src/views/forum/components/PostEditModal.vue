@@ -1,6 +1,7 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
+import type { PostDetail, PostEditRequest, PostView } from '@/api/schema.js'
 import BaseModal from '@/components/base/BaseModal.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import {
@@ -10,32 +11,32 @@ import {
   validatePostEdit,
 } from '@/utils/communication.js'
 
-const props = defineProps({
-  open: {
-    type: Boolean,
-    default: false,
+const props = withDefaults(
+  defineProps<{
+    open?: boolean
+    post?: PostView | PostDetail | null
+    saving?: boolean
+    errorMsg?: string
+  }>(),
+  {
+    open: false,
+    post: null,
+    saving: false,
+    errorMsg: '',
   },
-  post: {
-    type: Object,
-    default: null,
-  },
-  saving: {
-    type: Boolean,
-    default: false,
-  },
-  errorMsg: {
-    type: String,
-    default: '',
-  },
-})
+)
 
-const emit = defineEmits(['close', 'submit', 'clear-error'])
+const emit = defineEmits<{
+  close: []
+  submit: [payload: PostEditRequest]
+  'clear-error': []
+}>()
 const session = useSessionStore()
 
 const titleDraft = ref('')
 const bodyDraft = ref('')
 const localError = ref('')
-const titleInputRef = ref(null)
+const titleInputRef = ref<HTMLInputElement | null>(null)
 
 const titleTrimmedLen = computed(() => titleDraft.value.trim().length)
 const bodyTrimmedLen = computed(() => bodyDraft.value.trim().length)
@@ -48,7 +49,7 @@ function resetFromPost() {
 }
 
 watch(
-  () => [props.open, props.post?.id],
+  () => [props.open, props.post?.id] as const,
   async ([isOpen]) => {
     if (isOpen) {
       resetFromPost()
@@ -65,7 +66,7 @@ function handleInput() {
   }
 }
 
-function resolveValidationMessage(err) {
+function resolveValidationMessage(err: string | null | undefined) {
   switch (err) {
     case 'TITLE_REQUIRED':
       return session.t('forum.editPostTitleRequired')

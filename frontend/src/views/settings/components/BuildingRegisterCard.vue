@@ -1,6 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
+import { asApiErrorLike, type ApiErrorLike } from '@/api/client.js'
+import type { RegistryCandidateView, RegistryState } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import {
@@ -25,28 +27,28 @@ const route = useRoute()
 const session = useSessionStore()
 const { isChairman, canViewAssociationSettings } = useRole()
 
-const sectionRef = ref(null)
-const registryState = ref(null)
+const sectionRef = ref<HTMLElement | null>(null)
+const registryState = ref<RegistryState | null>(null)
 const notEnabled = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 
 const searchQuery = ref('')
 const searchValidationKey = ref('')
-const candidates = ref([])
+const candidates = ref<RegistryCandidateView[]>([])
 const hasSearched = ref(false)
 
 const busyAction = ref('')
 const activeCandidateCode = ref('')
-const actionError = ref(null)
+const actionError = ref<ApiErrorLike | null>(null)
 const actionSuccessKey = ref('')
 const confirmRemoveOpen = ref(false)
 const quotaBlockedUntilMs = ref(0)
 
 let stateSeq = 0
 let actionSeq = 0
-let loadAbortController = null
-let actionAbortController = null
-let quotaResetTimer = null
+let loadAbortController: AbortController | null = null
+let actionAbortController: AbortController | null = null
+let quotaResetTimer: ReturnType<typeof setTimeout> | null = null
 
 const MAX_TIMEOUT_MS = 2_147_483_647
 
@@ -87,18 +89,20 @@ const proposalBuildingCode = computed(() => {
   return typeof raw === 'string' ? raw.trim() : ''
 })
 
-function isAbortErr(err) {
-  return err?.name === 'AbortError' || err?.errorCode === 'REQUEST_ABORTED'
+function isAbortErr(err: unknown): boolean {
+  const apiErr = asApiErrorLike(err)
+  return apiErr.name === 'AbortError' || apiErr.errorCode === 'REQUEST_ABORTED'
 }
 
-function isDailyQuotaErr(err) {
+function isDailyQuotaErr(err: unknown): boolean {
+  const apiErr = asApiErrorLike(err)
   const is429 =
-    err?.status === 429 ||
-    err?.errorCode === 'RATE_LIMITED' ||
-    err?.errorCode === 'REGISTRY_RATE_LIMITED' ||
-    err?.payload?.error_code === 'RATE_LIMITED'
+    apiErr.status === 429 ||
+    apiErr.errorCode === 'RATE_LIMITED' ||
+    apiErr.errorCode === 'REGISTRY_RATE_LIMITED' ||
+    apiErr.payload?.error_code === 'RATE_LIMITED'
   if (!is429) return false
-  const reason = err?.payload?.reason
+  const reason = apiErr.payload?.reason
   return reason === undefined || reason === null || reason === '' || reason === 'DAILY_LIMIT'
 }
 
@@ -109,7 +113,7 @@ function clearQuotaTimer() {
   }
 }
 
-function secondsUntilUtcMidnight(nowMs = Date.now()) {
+function secondsUntilUtcMidnight(nowMs: number = Date.now()): number {
   const now = new Date(nowMs)
   const nextMidnightMs = Date.UTC(
     now.getUTCFullYear(),
@@ -122,7 +126,7 @@ function secondsUntilUtcMidnight(nowMs = Date.now()) {
   return Math.max(1, Math.ceil((nextMidnightMs - nowMs) / 1000))
 }
 
-function scheduleQuotaReset(remainingMs) {
+function scheduleQuotaReset(remainingMs: number) {
   clearQuotaTimer()
   if (remainingMs <= 0) {
     quotaBlockedUntilMs.value = 0
@@ -143,8 +147,9 @@ function scheduleQuotaReset(remainingMs) {
   }, chunkMs)
 }
 
-function applyQuotaCooldown(err) {
-  const rawRetry = Number(err?.payload?.retry_after_seconds)
+function applyQuotaCooldown(err: unknown) {
+  const apiErr = asApiErrorLike(err)
+  const rawRetry = Number(apiErr.payload?.retry_after_seconds)
   const nowMs = Date.now()
   const retrySeconds =
     Number.isFinite(rawRetry) && rawRetry > 0
@@ -155,30 +160,34 @@ function applyQuotaCooldown(err) {
   scheduleQuotaReset(delayMs)
 }
 
-function normalizeRegistryError(err, { allowDailyQuota = false } = {}) {
+function normalizeRegistryError(
+  err: unknown,
+  { allowDailyQuota = false }: { allowDailyQuota?: boolean } = {},
+): ApiErrorLike {
+  const apiErr = asApiErrorLike(err)
   if (allowDailyQuota && isDailyQuotaErr(err)) {
     return {
-      ...err,
+      ...apiErr,
       errorCode: 'REGISTRY_RATE_LIMITED',
       status: 429,
       payload: {
-        ...(err?.payload || {}),
+        ...(apiErr.payload || {}),
         error_code: 'REGISTRY_RATE_LIMITED',
       },
-      traceId: err?.traceId || null,
+      traceId: apiErr.traceId || null,
     }
   }
   if (
-    err?.status === 503 &&
-    (!err?.errorCode || err.errorCode === 'HTTP_503' || err.errorCode === 'BACKEND_UNAVAILABLE')
+    apiErr.status === 503 &&
+    (!apiErr.errorCode || apiErr.errorCode === 'HTTP_503' || apiErr.errorCode === 'BACKEND_UNAVAILABLE')
   ) {
     return {
       errorCode: 'REGISTRY_UNAVAILABLE',
       status: 503,
-      traceId: err?.traceId || null,
+      traceId: apiErr.traceId || null,
     }
   }
-  return err
+  return apiErr
 }
 
 function scrollToRegisterHashIfNeeded() {
@@ -228,7 +237,7 @@ function resetLocalUiForRoleOrUserChange() {
   confirmRemoveOpen.value = false
 }
 
-async function fetchRegistryState({ preserveBanner = false } = {}) {
+async function fetchRegistryState({ preserveBanner = false }: { preserveBanner?: boolean } = {}) {
   if (loadAbortController) {
     loadAbortController.abort()
     loadAbortController = null
@@ -255,17 +264,18 @@ async function fetchRegistryState({ preserveBanner = false } = {}) {
     notEnabled.value = false
     registryState.value = res
     scrollToRegisterHashIfNeeded()
-  } catch (err) {
+  } catch (err: unknown) {
     if (seq !== stateSeq || session.activeUserId !== expectedUserId || isAbortErr(err)) {
       return
     }
-    if (err?.errorCode === 'REGISTRY_NOT_ENABLED' || err?.status === 404) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'REGISTRY_NOT_ENABLED' || apiErr.status === 404) {
       notEnabled.value = true
       registryState.value = null
       loadError.value = null
       return
     }
-    if (err?.status === 403 || err?.errorCode === 'FORBIDDEN') {
+    if (apiErr.status === 403 || apiErr.errorCode === 'FORBIDDEN') {
       registryState.value = null
       loadError.value = err
       return
@@ -327,7 +337,7 @@ async function handleSearch() {
     }
     candidates.value = Array.isArray(res?.candidates) ? res.candidates : []
     hasSearched.value = true
-  } catch (err) {
+  } catch (err: unknown) {
     if (
       seq !== actionSeq ||
       session.activeUserId !== expectedUserId ||
@@ -336,7 +346,8 @@ async function handleSearch() {
     ) {
       return
     }
-    if (err?.errorCode === 'REGISTRY_NOT_ENABLED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'REGISTRY_NOT_ENABLED') {
       notEnabled.value = true
       return
     }
@@ -356,7 +367,7 @@ async function handleSearch() {
   }
 }
 
-async function fetchProposalByCode(code) {
+async function fetchProposalByCode(code: string) {
   if (!isChairman.value || !canViewAssociationSettings.value || isBusy.value || isQuotaBlocked.value) {
     return
   }
@@ -383,7 +394,7 @@ async function fetchProposalByCode(code) {
       return
     }
     registryState.value = res
-  } catch (err) {
+  } catch (err: unknown) {
     if (
       seq !== actionSeq ||
       session.activeUserId !== expectedUserId ||
@@ -392,7 +403,8 @@ async function fetchProposalByCode(code) {
     ) {
       return
     }
-    if (err?.errorCode === 'REGISTRY_NOT_ENABLED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'REGISTRY_NOT_ENABLED') {
       notEnabled.value = true
       return
     }
@@ -445,7 +457,7 @@ async function handleAccept() {
       busyAction.value = ''
     }
     await session.refreshBuilding()
-  } catch (err) {
+  } catch (err: unknown) {
     if (
       seq !== actionSeq ||
       session.activeUserId !== expectedUserId ||
@@ -454,12 +466,13 @@ async function handleAccept() {
     ) {
       return
     }
-    if (err?.errorCode === 'REGISTRY_NOT_ENABLED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'REGISTRY_NOT_ENABLED') {
       notEnabled.value = true
       return
     }
     actionError.value = normalizeRegistryError(err)
-    if (err?.errorCode === 'NO_REGISTRY_PROPOSAL') {
+    if (apiErr.errorCode === 'NO_REGISTRY_PROPOSAL') {
       if (registryState.value) {
         registryState.value = {
           ...registryState.value,
@@ -527,7 +540,7 @@ async function confirmRemove() {
       busyAction.value = ''
     }
     await session.refreshBuilding()
-  } catch (err) {
+  } catch (err: unknown) {
     if (
       seq !== actionSeq ||
       session.activeUserId !== expectedUserId ||

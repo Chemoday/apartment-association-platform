@@ -1,7 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import type { CommentView, PostType } from '@/api/schema.js'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import TranslateButton from '@/components/domain/TranslateButton.vue'
 import { useEntityTranslation } from '@/composables/useTranslation.js'
@@ -16,68 +17,49 @@ import {
   validateCommentEdit,
 } from '@/utils/communication.js'
 
-const props = defineProps({
-  comment: {
-    type: Object,
-    required: true,
+const props = withDefaults(
+  defineProps<{
+    comment: CommentView
+    postType?: PostType | string | null
+    postOrigin?: string | null
+    postHidden?: boolean
+    nowMs?: number
+    moderating?: boolean
+    moderationDisabled?: boolean
+    editing?: boolean
+    savingEdit?: boolean
+    editError?: string
+    editWindowClosed?: boolean
+  }>(),
+  {
+    postType: null,
+    postOrigin: null,
+    postHidden: false,
+    nowMs: () => Date.now(),
+    moderating: false,
+    moderationDisabled: false,
+    editing: false,
+    savingEdit: false,
+    editError: '',
+    editWindowClosed: false,
   },
-  postType: {
-    type: String,
-    default: null,
-  },
-  postOrigin: {
-    type: String,
-    default: null,
-  },
-  postHidden: {
-    type: Boolean,
-    default: false,
-  },
-  nowMs: {
-    type: Number,
-    default: () => Date.now(),
-  },
-  moderating: {
-    type: Boolean,
-    default: false,
-  },
-  moderationDisabled: {
-    type: Boolean,
-    default: false,
-  },
-  editing: {
-    type: Boolean,
-    default: false,
-  },
-  savingEdit: {
-    type: Boolean,
-    default: false,
-  },
-  editError: {
-    type: String,
-    default: '',
-  },
-  editWindowClosed: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
-const emit = defineEmits([
-  'hide-comment',
-  'unhide-comment',
-  'start-edit',
-  'cancel-edit',
-  'save-edit',
-  'clear-edit-error',
-])
+const emit = defineEmits<{
+  'hide-comment': [comment: CommentView]
+  'unhide-comment': [comment: CommentView]
+  'start-edit': [comment: CommentView]
+  'cancel-edit': []
+  'save-edit': [payload: { comment: CommentView; body: string }]
+  'clear-edit-error': []
+}>()
 
 const session = useSessionStore()
 const { canModerateForum } = useRole()
 
 const draftBody = ref('')
 const localError = ref('')
-const editTextareaRef = ref(null)
+const editTextareaRef = ref<HTMLTextAreaElement | null>(null)
 
 const avatarInitial = computed(() => {
   const label = props.comment.author_badge?.display_label || '?'
@@ -119,7 +101,7 @@ const editValidation = computed(() => validateCommentEdit(draftBody.value))
 const draftLength = computed(() => draftBody.value.trim().length)
 
 watch(
-  () => [props.editing, props.comment?.id],
+  () => [props.editing, props.comment?.id] as const,
   async ([isEditing]) => {
     if (isEditing) {
       draftBody.value = props.comment?.body ?? ''
@@ -133,7 +115,7 @@ watch(
   },
 )
 
-function resolveCommentValidationError(err) {
+function resolveCommentValidationError(err: string | null | undefined) {
   if (err === 'BODY_TOO_LONG') {
     return session.t('forum.commentBodyTooLong', { max: COMMENT_BODY_MAX_LENGTH })
   }
@@ -251,7 +233,7 @@ function handleSaveEdit() {
           :disabled="moderating || moderationDisabled"
           class="px-1.5 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 text-on-surface-variant hover:text-warning hover:bg-warning-container/30 transition-colors cursor-pointer disabled:opacity-50"
           :title="hidden ? session.t('forum.unhideBtn') : session.t('forum.hideBtn')"
-          @click="emit(hidden ? 'unhide-comment' : 'hide-comment', comment)"
+          @click="hidden ? emit('unhide-comment', comment) : emit('hide-comment', comment)"
         >
           <span class="material-symbols-outlined text-[14px]" aria-hidden="true">
             {{ hidden ? 'visibility' : 'visibility_off' }}

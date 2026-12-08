@@ -51,7 +51,7 @@ import type { StoredMockChatMessage } from '../utils/chat.js';
 import type { RawBallotAnswerInput } from '../mocks/domains/governance.js';
 import {
   createDemoEeBuildingFacts,
-} from '../utils/buildingPassport.js';
+} from '../mocks/domains/buildingPassportDemo.js';
 import {
   computeNumberStats,
 } from '../utils/pollValidation.js';
@@ -856,9 +856,11 @@ interface MockPersonMembership {
 export interface MockPersonSummary {
   user_id: string;
   display_label: string;
+  full_name?: string;
   building_role: 'CHAIRMAN' | 'BOARD' | 'ACCOUNTANT' | 'USER';
   invited_email: string | null;
   invited_by_user_id: string | null;
+  account_close_due_at?: string | null;
   memberships: MockPersonMembership[];
 }
 
@@ -884,6 +886,7 @@ let buildingUsersStore: MockPersonSummary[] = [
   {
     user_id: '018f0000-0000-7000-8000-000000000101',
     display_label: 'Oleg Sidorov (Apt. 01)',
+    full_name: 'Oleg Sidorov',
     building_role: 'CHAIRMAN',
     invited_email: null,
     invited_by_user_id: null,
@@ -977,6 +980,7 @@ let buildingUsersStore: MockPersonSummary[] = [
   {
     user_id: '018f0000-0000-7000-8000-000000000105',
     display_label: 'P. S. (Apt. 15)',
+    full_name: 'Priit Saar',
     building_role: 'BOARD',
     invited_email: 'priit.saar@demo.invalid',
     invited_by_user_id: '018f0000-0000-7000-8000-000000000101',
@@ -995,8 +999,18 @@ let buildingUsersStore: MockPersonSummary[] = [
     ],
   },
   {
+    user_id: '018f0000-0000-7000-8000-000000000106',
+    display_label: 'Mari Tamm (Board)',
+    full_name: 'Mari Tamm',
+    building_role: 'BOARD',
+    invited_email: 'mari.tamm@demo.invalid',
+    invited_by_user_id: '018f0000-0000-7000-8000-000000000101',
+    memberships: [],
+  },
+  {
     user_id: '018f0000-0000-7000-8000-000000000103',
     display_label: 'Anna Kask (Accountant)',
+    full_name: 'Anna Kask',
     building_role: 'ACCOUNTANT',
     invited_email: 'anna.kask@demo.invalid',
     invited_by_user_id: '018f0000-0000-7000-8000-000000000101',
@@ -1873,6 +1887,14 @@ export const serverStore = {
   set joinRequestsStore(val) { joinRequestsStore = val; },
   get joinDecisionsStore() { return joinDecisionsStore; },
   set joinDecisionsStore(val) { joinDecisionsStore = val; },
+  get endRequestsStore() { return endRequestsStore; },
+  set endRequestsStore(val) { endRequestsStore = val; },
+  get membershipLogStore() { return membershipLogStore; },
+  set membershipLogStore(val) { membershipLogStore = val; },
+  get logCorrectionsStore() { return logCorrectionsStore; },
+  set logCorrectionsStore(val) { logCorrectionsStore = val; },
+  get endedMembershipsStore() { return endedMembershipsStore; },
+  set endedMembershipsStore(val) { endedMembershipsStore = val; },
 };
 
 export interface MockJoinCodeRecord {
@@ -1949,3 +1971,146 @@ let joinDecisionsStore: MockJoinDecisionRecord[] = [
     decided_at: '2026-11-10T00:00:00Z',
   },
 ];
+
+export interface MockEndRequestRecord {
+  request_id: string;
+  membership_id: string;
+  apartment_id: string;
+  apartment_label: string;
+  subject_label: string;
+  reason_code: 'SALE' | 'DEATH' | 'REPRESENTATIVE_CHANGE' | 'WRONG_PERSON' | 'OTHER';
+  status: 'PENDING' | 'CONFIRMED' | 'REJECTED' | 'CANCELLED' | 'SUPERSEDED' | 'RESTORED';
+  proposed_by_user_id: string;
+  proposed_by: string;
+  proposed_by_is_party: boolean;
+  proposed_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  mails: {
+    proposed: 'NOT_DUE' | 'SENDING' | 'SENT' | 'RETRYING' | 'NO_ADDRESS';
+    confirmed: 'NOT_DUE' | 'SENDING' | 'SENT' | 'RETRYING' | 'NO_ADDRESS';
+  };
+}
+
+let endRequestsStore: MockEndRequestRecord[] = [
+  {
+    request_id: '018f0000-0000-7000-8000-000000009101',
+    membership_id: '018f0000-0000-7000-8000-000000000241',
+    apartment_id: '018f0000-0000-7000-8000-000000000401',
+    apartment_label: 'Parking 1',
+    subject_label: 'I. P. (P1)',
+    reason_code: 'SALE',
+    status: 'PENDING',
+    proposed_by_user_id: '018f0000-0000-7000-8000-000000000101',
+    proposed_by: 'Oleg Sidorov',
+    proposed_by_is_party: false,
+    proposed_at: '2026-12-01T10:00:00Z',
+    decided_by: null,
+    decided_at: null,
+    mails: {
+      proposed: 'SENT',
+      confirmed: 'NOT_DUE',
+    },
+  },
+];
+
+export interface MockMembershipLogEntry {
+  log_id: string;
+  created_at: string;
+  action:
+    | 'OPENED'
+    | 'REOPENED'
+    | 'RAISED'
+    | 'ENDED'
+    | 'END_PROPOSED'
+    | 'END_CONFIRMED'
+    | 'END_REJECTED'
+    | 'END_CANCELLED'
+    | 'ACCOUNT_CLOSED'
+    | 'RESTORED'
+    | 'CORRECTED'
+    | 'ROLE_CHANGED';
+  apartment_id: string | null;
+  apartment_label: string | null;
+  relation_type: 'OWNER' | 'TENANT' | 'RESIDENT' | null;
+  subject_label: string;
+  actor: string | null;
+  actor_is_party: boolean;
+  reason_code: 'SALE' | 'DEATH' | 'REPRESENTATIVE_CHANGE' | 'WRONG_PERSON' | 'OTHER' | null;
+  building_role: 'CHAIRMAN' | 'BOARD' | 'ACCOUNTANT' | 'USER' | null;
+  end_request_id: string | null;
+  corrects_log_id: string | null;
+  /** Internal mock field: whether the subject's account still exists (false triggers 202 pending correction). */
+  _account_erased?: boolean;
+}
+
+export interface MockLogCorrectionRecord {
+  correction_id: string;
+  log_id: string;
+  reason_code: 'SALE' | 'DEATH' | 'REPRESENTATIVE_CHANGE' | 'WRONG_PERSON' | 'OTHER';
+  status: 'PENDING' | 'CONFIRMED' | 'REJECTED';
+  proposed_by_user_id: string;
+  apartment_id: string | null;
+}
+
+export interface MockEndedMembershipRecord {
+  membership_id: string;
+  user_id: string;
+  ended_at: string;
+  ended_by_self: boolean;
+  restored: boolean;
+  membership: MockPersonMembership;
+}
+
+let membershipLogStore: MockMembershipLogEntry[] = [
+  {
+    log_id: '018f0000-0000-7000-8000-000000009501',
+    created_at: '2026-12-01T10:00:00Z',
+    action: 'END_PROPOSED',
+    apartment_id: '018f0000-0000-7000-8000-000000000401',
+    apartment_label: 'Parking 1',
+    relation_type: 'OWNER',
+    subject_label: 'I. P. (P1)',
+    actor: 'Oleg Sidorov',
+    actor_is_party: false,
+    reason_code: 'SALE',
+    building_role: null,
+    end_request_id: '018f0000-0000-7000-8000-000000009101',
+    corrects_log_id: null,
+  },
+  {
+    log_id: '018f0000-0000-7000-8000-000000009502',
+    created_at: '2026-11-28T14:30:00Z',
+    action: 'OPENED',
+    apartment_id: '018f0000-0000-7000-8000-000000000314',
+    apartment_label: 'Apt. 14',
+    relation_type: 'TENANT',
+    subject_label: 'M. T. (Apt. 14)',
+    actor: 'Owner',
+    actor_is_party: false,
+    reason_code: null,
+    building_role: null,
+    end_request_id: null,
+    corrects_log_id: null,
+  },
+  {
+    log_id: '018f0000-0000-7000-8000-000000009503',
+    created_at: '2026-11-20T09:15:00Z',
+    action: 'ROLE_CHANGED',
+    apartment_id: null,
+    apartment_label: null,
+    relation_type: null,
+    subject_label: 'Mari Tamm (Board)',
+    actor: 'Oleg Sidorov',
+    actor_is_party: false,
+    reason_code: null,
+    building_role: 'BOARD',
+    end_request_id: null,
+    corrects_log_id: null,
+  },
+];
+
+let logCorrectionsStore: MockLogCorrectionRecord[] = [];
+let endedMembershipsStore: MockEndedMembershipRecord[] = [];
+
+

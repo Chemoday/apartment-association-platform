@@ -129,7 +129,24 @@ export async function handleMetersRoutes(ctx: RouteContext<SeedUser>): Promise<b
       }
     }
 
-    // 3c. GET /api/v1/meters/apartments/{apartment_id}/readings (E8/P1)
+    // E16 #080: Non-staff members see readings from the month before their membership started
+    const filterPeriodsForMember = <T extends { period_code: string }>(
+      allPeriods: T[],
+      userMems: Array<{ apartment_id: string; since?: string }>,
+      aptId: string
+    ): T[] => {
+      if (isBoardOrAccountant) return allPeriods;
+      const mem = userMems.find((m) => m.apartment_id === aptId);
+      if (!mem?.since) return allPeriods;
+      const d = new Date(mem.since);
+      if (Number.isNaN(d.getTime())) return allPeriods;
+      // Month before the month membership started (handover reading)
+      const prevMonthDate = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1));
+      const minPeriod = `${prevMonthDate.getUTCFullYear()}-${String(prevMonthDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      return allPeriods.filter((p) => p.period_code >= minPeriod);
+    };
+
+    // 3c. GET /api/v1/meters/apartments/{apartment_id}/readings (E8/P1, E16 #080)
     const aptReadingsMatch = pathname.match(/^\/api\/v1\/meters\/apartments\/([^/]+)\/readings$/);
     if (aptReadingsMatch && method === 'GET') {
       const aptId = safeDecodePathSegment(aptReadingsMatch[1]);
@@ -140,8 +157,10 @@ export async function handleMetersRoutes(ctx: RouteContext<SeedUser>): Promise<b
         return sendError(res, 404, 'APARTMENT_NOT_FOUND', 'Apartment not found.');
       }
 
-      const sortedPeriods = Object.values(periodsMap).sort((a, b) =>
-        b.period_code.localeCompare(a.period_code)
+      const sortedPeriods = filterPeriodsForMember(
+        Object.values(periodsMap).sort((a, b) => b.period_code.localeCompare(a.period_code)),
+        userMems,
+        cardMeta.apartment_id
       );
 
       return sendJson(res, 200, {
@@ -153,7 +172,7 @@ export async function handleMetersRoutes(ctx: RouteContext<SeedUser>): Promise<b
       });
     }
 
-    // 3d. GET /api/v1/meters/apartments/{apartment_id}/consumption (#030)
+    // 3d. GET /api/v1/meters/apartments/{apartment_id}/consumption (#030, E16 #080)
     const aptConsumptionMatch = pathname.match(/^\/api\/v1\/meters\/apartments\/([^/]+)\/consumption$/);
     if (aptConsumptionMatch && method === 'GET') {
       const aptId = safeDecodePathSegment(aptConsumptionMatch[1]);
@@ -174,8 +193,10 @@ export async function handleMetersRoutes(ctx: RouteContext<SeedUser>): Promise<b
         );
       }
 
-      const sortedPeriods = Object.values(periodsMap).sort((a, b) =>
-        b.period_code.localeCompare(a.period_code)
+      const sortedPeriods = filterPeriodsForMember(
+        Object.values(periodsMap).sort((a, b) => b.period_code.localeCompare(a.period_code)),
+        userMems,
+        cardMeta.apartment_id
       );
       const metersHistory = buildMiddlewareApartmentMeters(cardMeta, sortedPeriods);
 

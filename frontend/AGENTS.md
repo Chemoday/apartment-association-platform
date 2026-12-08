@@ -56,7 +56,7 @@ This document defines mandatory engineering invariants for contributors and AI a
 ## 4. Localization, Printing & Accessibility
 
 1. **Full `en` / `et` / `ru` Parity**
-   - Every new UI string and every new backend `error_code` MUST be added to `src/locales/en.js`, `src/locales/et.js`, and `src/locales/ru.js`.
+   - Every new UI string and every new backend `error_code` MUST be added to `src/locales/en.ts`, `src/locales/et.ts`, and `src/locales/ru.ts`.
    - Escape literal `@` in `vue-i18n` messages as `{'@'}`.
    - `src/locales/i18n.test.ts` must pass with 0 compilation or key-parity errors.
 
