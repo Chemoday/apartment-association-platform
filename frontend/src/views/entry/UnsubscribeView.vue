@@ -1,14 +1,17 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
+import { asApiErrorLike } from '@/api/client.js'
 import { useSessionStore } from '@/stores/session.js'
 import { unsubscribeByToken } from '@/api/endpoints/notifications.js'
 import { takeLinkToken } from '@/utils/linkToken.js'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 
+type UnsubscribeState = 'confirm' | 'done' | 'invalid'
+
 const session = useSessionStore()
 
-function extractInitialToken() {
+function extractInitialToken(): string {
   const fromStash = takeLinkToken()
   if (fromStash) {
     if (typeof window !== 'undefined' && window.history?.replaceState) {
@@ -28,13 +31,12 @@ function extractInitialToken() {
 }
 
 // Token is kept strictly in component memory and stripped from the URL bar immediately
-const token = ref(extractInitialToken())
+const token = ref<string>(extractInitialToken())
 
-// 'confirm' | 'done' | 'invalid'
-const state = ref(token.value && token.value.length <= 128 ? 'confirm' : 'invalid')
+const state = ref<UnsubscribeState>(token.value && token.value.length <= 128 ? 'confirm' : 'invalid')
 const submitting = ref(false)
 const unsubscribedEventType = ref('')
-const networkError = ref(null)
+const networkError = ref<unknown>(null)
 
 const doneMessage = computed(() => {
   const ev = unsubscribedEventType.value || 'READING_DEADLINE'
@@ -57,12 +59,13 @@ async function handleConfirmUnsubscribe() {
     const res = await unsubscribeByToken(token.value)
     unsubscribedEventType.value = res?.event_type || 'READING_DEADLINE'
     state.value = 'done'
-  } catch (err) {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
     if (
-      err?.status === 400 ||
-      err?.status === 422 ||
-      err?.errorCode === 'INVALID_LINK' ||
-      err?.errorCode === 'VALIDATION_ERROR'
+      apiErr.status === 400 ||
+      apiErr.status === 422 ||
+      apiErr.errorCode === 'INVALID_LINK' ||
+      apiErr.errorCode === 'VALIDATION_ERROR'
     ) {
       state.value = 'invalid'
     } else {
@@ -73,7 +76,7 @@ async function handleConfirmUnsubscribe() {
   }
 }
 
-function loadDemoToken(nextToken) {
+function loadDemoToken(nextToken: string) {
   token.value = nextToken
   unsubscribedEventType.value = ''
   networkError.value = null

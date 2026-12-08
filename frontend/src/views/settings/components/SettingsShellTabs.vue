@@ -1,11 +1,18 @@
-<script setup>
+<script setup lang="ts">
 import { RouterLink, useRoute } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 
 const route = useRoute()
 const session = useSessionStore()
 
-const tabs = [
+interface SettingsTab {
+  name: string
+  path: string
+  icon: string
+  labelKey: string
+}
+
+const tabs: SettingsTab[] = [
   {
     name: 'settings-profile',
     path: '/settings/profile',
@@ -26,7 +33,7 @@ const tabs = [
   },
 ]
 
-function isTabActive(tab) {
+function isTabActive(tab: SettingsTab): boolean {
   return route.name === tab.name || route.path.startsWith(tab.path)
 }
 </script>
@@ -35,17 +42,18 @@ function isTabActive(tab) {
   <nav
     aria-label="Account Settings Navigation"
     data-testid="settings-shell-tabs"
-    class="flex items-center gap-1.5 p-1 rounded-xl bg-surface-container-low border border-surface-container overflow-x-auto"
+    class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 rounded-[var(--radius-card)] bg-surface-container-low border border-outline-variant/45"
   >
     <RouterLink
       v-for="tab in tabs"
       :key="tab.name"
       :to="{ name: tab.name }"
+      :aria-current="isTabActive(tab) ? 'page' : undefined"
       :data-testid="`settings-tab-${tab.name}`"
-      class="px-3.5 py-2 rounded-lg font-label-md text-xs transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-2"
+      class="min-h-[40px] px-3.5 py-2 rounded-[var(--radius-control)] font-label-md text-xs transition-all whitespace-nowrap inline-flex items-center gap-2"
       :class="
         isTabActive(tab)
-          ? 'bg-surface-container-lowest text-primary font-bold shadow-2xs border border-surface-container'
+          ? 'bg-surface-container-lowest text-primary font-bold shadow-2xs border border-outline-variant/45'
           : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container font-medium'
       "
     >

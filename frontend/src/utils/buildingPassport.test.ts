@@ -6,6 +6,8 @@ import {
   createDemoEeBuildingFacts,
   createDemoEeBuildingFactsForCode,
   createDemoRegistryCandidates,
+} from '../mocks/domains/buildingPassportDemo.js'
+import {
   formatRegisterDecimal,
   formatRegisterInt,
   formatRegisterText,

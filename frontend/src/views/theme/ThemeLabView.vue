@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
@@ -15,7 +15,7 @@ import {
 } from '@/utils/theme.js'
 
 const session = useSessionStore()
-const activeCategory = ref('all')
+const activeCategory = ref<string>('all')
 
 const filteredPresets = computed(() => {
   const list =
@@ -41,18 +41,18 @@ const currentRotatedSwatches = computed(() =>
 )
 const currentTokens = computed(() => getCycledTokens(currentPreset.value, currentCycle.value))
 
-function selectTheme(themeId) {
+function selectTheme(themeId: string) {
   session.setTheme(themeId)
 }
 
-function cycleCardColors(themeId, event) {
+function cycleCardColors(themeId: string, event?: Event) {
   if (event) {
     event.stopPropagation()
   }
   session.cycleTheme(1, themeId)
 }
 
-function selectCycleMode(cycleIndex) {
+function selectCycleMode(cycleIndex: number) {
   session.setThemeCycle(cycleIndex, session.theme)
 }
 
@@ -260,7 +260,7 @@ function resetToDefault() {
                   class="text-[11px] font-semibold leading-none"
                   :style="{ color: preset.cycledTokens['--color-on-surface'] }"
                 >
-                  KÜ Sõpruse 12
+                  {{ session.buildingName || session.t('dashboard.portalBadge') }}
                 </span>
                 <span
                   class="text-[10px] font-mono leading-none"

@@ -1,6 +1,10 @@
-<script setup>
-import { computed, ref } from 'vue'
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { asApiErrorLike } from '@/api/client.js'
+import type { DisplayMode, Locale, MembershipView, OwnEndReason } from '@/api/schema.js'
+import { endOwnMembership, passwordLogin, requestMagicLink } from '@/api/endpoints/auth.js'
+import { isEmptiedAccount } from '@/router/access.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { localizeError } from '@/locales/index.js'
@@ -11,6 +15,7 @@ import {
   objectName,
   objectShortName,
 } from '@/utils/objectName.js'
+import BaseModal from '@/components/base/BaseModal.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import SettingsShellTabs from './components/SettingsShellTabs.vue'
 import ProfileResidentsCard from './components/ProfileResidentsCard.vue'
@@ -27,7 +32,7 @@ const {
 
 const privacySavingId = ref('')
 const privacySavedId = ref('')
-const privacyError = ref(null)
+const privacyError = ref<unknown>(null)
 
 const localeSaving = ref(false)
 const localeSaved = ref(false)
@@ -35,20 +40,154 @@ const localeError = ref('')
 
 const memberships = computed(() => session.memberships || [])
 const activeMembership = computed(() => session.activeMembership)
+const emptiedAccount = computed(() => isEmptiedAccount(session))
 
 const ownedMemberships = computed(() =>
   memberships.value.filter((m) => m.relation_type === 'OWNER'),
 )
 
-const privacyModes = ['APARTMENT_ONLY', 'INITIALS', 'FULL_NAME']
+// E16 #079: "I no longer have this object" (own end + step-up re-authentication)
+const OWN_END_REASONS: readonly OwnEndReason[] = ['SALE', 'REPRESENTATIVE_CHANGE', 'OTHER']
+const ownEndTarget = ref<MembershipView | null>(null)
+const ownEndReason = ref<OwnEndReason>('SALE')
+const ownEndBusy = ref(false)
+const ownEndError = ref('')
+const ownEndBanner = ref('')
+const ownEndNeedsReauth = ref(false)
+const reauthEmail = ref('')
+const reauthPassword = ref('')
+const reauthLinkSent = ref(false)
 
-const uiLanguageLabels = {
+const ownEndWillCloseAccount = computed(
+  () => memberships.value.length <= 1 && buildingRole.value === 'USER',
+)
+
+function openOwnEndModal(membership: MembershipView) {
+  ownEndTarget.value = membership
+  ownEndReason.value = 'SALE'
+  ownEndError.value = ''
+  ownEndNeedsReauth.value = false
+  reauthEmail.value = ''
+  reauthPassword.value = ''
+  reauthLinkSent.value = false
+}
+
+function closeOwnEndModal() {
+  if (ownEndBusy.value) return
+  ownEndTarget.value = null
+  ownEndNeedsReauth.value = false
+  reauthPassword.value = ''
+}
+
+async function performOwnEnd(membership: MembershipView) {
+  const res = await endOwnMembership(membership.membership_id, ownEndReason.value)
+  const objLabel = objectName(membership.apartment_kind, membership.apartment_number, session.t)
+  ownEndTarget.value = null
+  ownEndNeedsReauth.value = false
+  reauthPassword.value = ''
+  if (res?.account_closed) {
+    await session.signOut()
+    await router.replace({ name: 'login' })
+    return
+  }
+  ownEndBanner.value = session.t('profile.ownEnd.successBanner', { object: objLabel })
+  await session.loadMe()
+}
+
+async function submitOwnEnd() {
+  if (!ownEndTarget.value || ownEndBusy.value) return
+  const target = ownEndTarget.value
+  ownEndBusy.value = true
+  ownEndError.value = ''
+  try {
+    await performOwnEnd(target)
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 403 && code === 'REAUTHENTICATION_REQUIRED') {
+      ownEndNeedsReauth.value = true
+      ownEndError.value = ''
+    } else {
+      ownEndError.value = localizeError(apiErr)
+    }
+  } finally {
+    ownEndBusy.value = false
+  }
+}
+
+async function submitReauthAndEnd() {
+  if (!ownEndTarget.value || ownEndBusy.value) return
+  const trimmedEmail = reauthEmail.value.trim()
+  if (!trimmedEmail || !reauthPassword.value) {
+    ownEndError.value = session.t('auth.login.invalidEmail')
+    return
+  }
+  const target = ownEndTarget.value
+  ownEndBusy.value = true
+  ownEndError.value = ''
+  try {
+    const sessionResp = await passwordLogin({
+      email: trimmedEmail,
+      password: reauthPassword.value,
+    })
+    reauthPassword.value = ''
+    await session.completeSignIn(sessionResp)
+    await performOwnEnd(target)
+  } catch (err: unknown) {
+    ownEndError.value = localizeError(asApiErrorLike(err))
+  } finally {
+    ownEndBusy.value = false
+  }
+}
+
+async function sendReauthMagicLink() {
+  const trimmedEmail = reauthEmail.value.trim()
+  if (!trimmedEmail || !trimmedEmail.includes('@') || ownEndBusy.value) {
+    ownEndError.value = session.t('auth.login.invalidEmail')
+    return
+  }
+  ownEndBusy.value = true
+  ownEndError.value = ''
+  try {
+    await requestMagicLink(trimmedEmail)
+    reauthLinkSent.value = true
+  } catch (err: unknown) {
+    ownEndError.value = localizeError(asApiErrorLike(err))
+  } finally {
+    ownEndBusy.value = false
+  }
+}
+
+let privacyTimerId: ReturnType<typeof setTimeout> | null = null
+let localeTimerId: ReturnType<typeof setTimeout> | null = null
+
+onBeforeUnmount(() => {
+  if (privacyTimerId !== null) {
+    clearTimeout(privacyTimerId)
+    privacyTimerId = null
+  }
+  if (localeTimerId !== null) {
+    clearTimeout(localeTimerId)
+    localeTimerId = null
+  }
+})
+
+const privacyModes: DisplayMode[] = ['APARTMENT_ONLY', 'INITIALS', 'FULL_NAME']
+
+const uiLanguageLabels: Record<string, string> = {
   en: 'English (EN)',
   et: 'Eesti (ET)',
   ru: 'Русский (RU)',
 }
 
-function objectBadgeText(membership) {
+function localizedRelationLabel(rel: string | null | undefined): string {
+  if (!rel) return ''
+  const key = `apartments.relation.${rel}`
+  const translated = session.t(key)
+  return translated && translated !== key ? translated : rel
+}
+
+function objectBadgeText(membership: MembershipView | null | undefined): string {
   if (!membership) return ''
   if ((membership.apartment_kind || 'APARTMENT') === 'APARTMENT') {
     return membership.apartment_number
@@ -56,26 +195,50 @@ function objectBadgeText(membership) {
   return formatBadgeObjectToken(membership.apartment_kind, membership.apartment_number)
 }
 
-function getSimulatedBadgePreview(membership, mode) {
+function computeInitialsFromName(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (!parts.length) return ''
+  return parts.map((p) => `${p[0].toUpperCase()}.`).join(' ')
+}
+
+function getSimulatedBadgePreview(
+  membership: MembershipView | null | undefined,
+  mode: DisplayMode,
+): string {
   if (!membership) return ''
+  const aptPrefix = session.t('profile.privacy.previewApartmentTokenFallback')
   const token = formatBadgeObjectToken(
     membership.apartment_kind,
     membership.apartment_number,
-    'Apt.',
+    aptPrefix,
   )
-  if (membership.privacy_display_mode === mode) {
-    return membership.preview_badge?.display_label || token
+  if (membership.privacy_display_mode === mode && membership.preview_badge?.display_label) {
+    return membership.preview_badge.display_label
   }
   if (mode === 'APARTMENT_ONLY') {
     return token
   }
+  const realLabel = String(greetingName.value || '').trim()
   if (mode === 'INITIALS') {
-    return `I. P. (${token})`
+    const initials = computeInitialsFromName(realLabel) || session.t('profile.privacy.previewInitialsFallback')
+    return `${initials} (${token})`
   }
-  return `Resident (${token})`
+  const fullName = realLabel || session.t('profile.privacy.previewResidentFallback')
+  return `${fullName} (${token})`
 }
 
-async function handleSelectPrivacyMode(membership, mode) {
+async function handleManageObjectMeters(membership: MembershipView) {
+  await session.selectApartment(membership.apartment_id)
+  await router.push('/readings')
+}
+
+async function handleSelectPrivacyMode(
+  membership: MembershipView | null | undefined,
+  mode: DisplayMode,
+) {
   if (!membership || privacySavingId.value || membership.privacy_display_mode === mode) return
   privacySavingId.value = membership.membership_id
   privacySavedId.value = ''
@@ -83,32 +246,36 @@ async function handleSelectPrivacyMode(membership, mode) {
   try {
     await session.changePrivacyMode(membership.membership_id, mode)
     privacySavedId.value = membership.membership_id
-    setTimeout(() => {
+    if (privacyTimerId !== null) clearTimeout(privacyTimerId)
+    privacyTimerId = setTimeout(() => {
+      privacyTimerId = null
       if (privacySavedId.value === membership.membership_id) {
         privacySavedId.value = ''
       }
     }, 2500)
-  } catch (err) {
+  } catch (err: unknown) {
     privacyError.value = err
   } finally {
     privacySavingId.value = ''
   }
 }
 
-async function handleNotificationLocaleChange(event) {
-  const raw = event.target.value
-  const targetLocale = raw === '' ? null : raw
+async function handleNotificationLocaleChange(event: Event) {
+  const raw = (event.target as HTMLSelectElement | null)?.value ?? ''
+  const targetLocale: Locale | null = raw === '' ? null : (raw as Locale)
   localeSaving.value = true
   localeSaved.value = false
   localeError.value = ''
   try {
     await session.changeNotificationLocale(targetLocale)
     localeSaved.value = true
-    setTimeout(() => {
+    if (localeTimerId !== null) clearTimeout(localeTimerId)
+    localeTimerId = setTimeout(() => {
+      localeTimerId = null
       localeSaved.value = false
     }, 2500)
-  } catch (err) {
-    localeError.value = localizeError(err)
+  } catch (err: unknown) {
+    localeError.value = localizeError(asApiErrorLike(err))
   } finally {
     localeSaving.value = false
   }
@@ -116,7 +283,7 @@ async function handleNotificationLocaleChange(event) {
 </script>
 
 <template>
-  <div class="w-full max-w-[960px] mx-auto px-gutter py-space-lg space-y-6">
+  <div class="w-full max-w-[960px] mx-auto px-3 sm:px-gutter py-space-lg space-y-6">
     <!-- Page Header -->
     <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
       <div class="flex flex-col gap-1">
@@ -131,17 +298,32 @@ async function handleNotificationLocaleChange(event) {
         </p>
       </div>
 
-      <!-- Unified Account Settings Navigation Shell -->
-      <SettingsShellTabs />
+      <!-- Unified Account Settings Navigation Shell (hidden for emptied accounts) -->
+      <SettingsShellTabs v-if="!emptiedAccount" />
+    </div>
+
+    <div
+      v-if="ownEndBanner"
+      class="rounded-xl bg-secondary-container/70 text-on-secondary-container px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3"
+      data-testid="own-end-banner"
+    >
+      <span>{{ ownEndBanner }}</span>
+      <button
+        type="button"
+        class="text-xs underline cursor-pointer"
+        @click="ownEndBanner = ''"
+      >
+        {{ session.t('common.dismiss') }}
+      </button>
     </div>
 
     <ErrorCard v-if="privacyError" :error="privacyError" @retry="privacyError = null" />
 
     <!-- Card 1: Identity, Building Association & Role Summary -->
-    <section class="rounded-xl bg-surface-container-lowest border border-surface-container p-6 shadow-xs">
-      <div class="flex flex-col md:flex-row md:items-center justify-between gap-5 pb-5 border-b border-surface-container">
+    <section class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 p-4 sm:p-6 shadow-card">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-5 pb-5 border-b border-outline-variant/35">
         <div class="flex items-start gap-4">
-          <div class="w-12 h-12 rounded-xl bg-primary text-on-primary flex items-center justify-center font-headline-md text-lg font-bold shrink-0 shadow-xs">
+          <div class="w-12 h-12 rounded-[var(--radius-card)] bg-primary text-on-primary flex items-center justify-center font-headline-md text-lg font-bold shrink-0 shadow-xs">
             {{ activeMembership ? objectBadgeText(activeMembership) : buildingRole.slice(0, 2) }}
           </div>
           <div class="space-y-1">
@@ -157,7 +339,7 @@ async function handleNotificationLocaleChange(event) {
                 :class="
                   session.isSignedIn
                     ? 'bg-secondary-container text-on-secondary-container'
-                    : 'bg-amber-100 text-amber-900'
+                    : 'bg-tertiary-container text-on-tertiary-container'
                 "
               >
                 {{
@@ -168,7 +350,9 @@ async function handleNotificationLocaleChange(event) {
               </span>
             </div>
             <p class="text-xs text-on-surface-variant">
-              {{ session.t(`buildingRole.${buildingRole}`) }} · {{ session.buildingName }} ({{ session.buildingAddress }})
+              {{ session.t(`buildingRole.${buildingRole}`) }}
+              <template v-if="session.buildingName"> · {{ session.buildingName }}</template>
+              <template v-if="session.buildingAddress"> ({{ session.buildingAddress }})</template>
             </p>
           </div>
         </div>
@@ -194,12 +378,15 @@ async function handleNotificationLocaleChange(event) {
 
       <!-- Association & Role Capabilities Strip -->
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-5">
-        <div class="flex flex-col gap-0.5">
+        <div v-if="session.buildingName || session.buildingRegistryCode" class="flex flex-col gap-0.5">
           <span class="text-xs text-on-surface-variant">
             {{ session.t('profile.identity.associationLabel') }}
           </span>
           <span class="font-label-lg text-sm font-semibold text-on-surface">
-            {{ session.buildingName }} ({{ session.t('common.reg') }} {{ session.buildingRegistryCode }})
+            {{ session.buildingName }}
+            <template v-if="session.buildingRegistryCode">
+              ({{ session.t('common.reg') }} {{ session.buildingRegistryCode }})
+            </template>
           </span>
         </div>
 
@@ -247,7 +434,10 @@ async function handleNotificationLocaleChange(event) {
     </section>
 
     <!-- Card 2: My Apartments & Access Rights (from GET /api/v1/property/me memberships) -->
-    <section class="rounded-xl bg-surface-container-lowest border border-surface-container p-6 shadow-xs space-y-5">
+    <section
+      v-if="!emptiedAccount"
+      class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 p-4 sm:p-6 shadow-card space-y-5"
+    >
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div class="space-y-0.5">
           <h2 class="font-headline-md text-lg font-bold text-on-surface">
@@ -268,7 +458,8 @@ async function handleNotificationLocaleChange(event) {
       <!-- Empty State for Staff without Apartments (e.g. Accountant) -->
       <div
         v-if="memberships.length === 0"
-        class="rounded-lg bg-surface-container-low p-5 border border-surface-container flex items-start gap-3.5"
+        data-testid="profile-staff-empty-card"
+        class="rounded-[var(--radius-control)] bg-surface-container-low p-5 border border-outline-variant/45 flex items-start gap-3.5"
       >
         <span class="material-symbols-outlined text-[22px] text-secondary shrink-0 mt-0.5" aria-hidden="true">
           badge
@@ -288,15 +479,15 @@ async function handleNotificationLocaleChange(event) {
         <div
           v-for="m in memberships"
           :key="m.membership_id"
-          class="rounded-xl border p-5 transition-colors space-y-5"
+          class="rounded-[var(--radius-card)] border p-4 sm:p-5 transition-colors space-y-5"
           :class="
             activeMembership?.membership_id === m.membership_id
-              ? 'border-primary/40 bg-surface-container-low/40'
-              : 'border-surface-container bg-surface-container-lowest'
+              ? 'border-primary/45 bg-surface-container-low/40'
+              : 'border-outline-variant/45 bg-surface-container-lowest'
           "
         >
           <!-- Apartment Header -->
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-surface-container">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-outline-variant/35">
             <div class="flex items-center gap-3">
               <div class="w-10 h-10 rounded-full bg-primary text-on-primary flex items-center justify-center font-label-lg text-sm font-bold shrink-0">
                 {{ objectBadgeText(m) }}
@@ -307,7 +498,7 @@ async function handleNotificationLocaleChange(event) {
                     {{ objectName(m.apartment_kind, m.apartment_number, session.t) }}
                   </h3>
                   <span class="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface text-[11px] font-bold uppercase">
-                    {{ m.relation_type }}
+                    {{ localizedRelationLabel(m.relation_type) }}
                   </span>
                   <span
                     v-if="activeMembership?.membership_id === m.membership_id && memberships.length > 1"
@@ -339,19 +530,20 @@ async function handleNotificationLocaleChange(event) {
               </div>
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <button
                 v-if="memberships.length > 1 && activeMembership?.membership_id !== m.membership_id"
                 type="button"
-                class="px-3 py-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors cursor-pointer"
+                class="min-h-[40px] px-3 py-1.5 rounded-[var(--radius-control)] bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors cursor-pointer"
                 @click="session.selectApartment(m.apartment_id)"
               >
                 {{ session.t('profile.apartments.setActiveBtn') }}
               </button>
               <button
                 type="button"
-                class="px-3 py-1.5 rounded-lg bg-primary text-on-primary hover:opacity-95 text-xs font-semibold transition-opacity inline-flex items-center gap-1 cursor-pointer"
-                @click="router.push('/readings')"
+                :data-testid="`profile-manage-meters-${m.apartment_id}`"
+                class="min-h-[40px] px-3 py-1.5 rounded-[var(--radius-control)] bg-primary text-on-primary hover:brightness-95 text-xs font-semibold transition-all inline-flex items-center gap-1 cursor-pointer"
+                @click="handleManageObjectMeters(m)"
               >
                 <span class="material-symbols-outlined text-[15px]" aria-hidden="true">speed</span>
                 <span>
@@ -426,7 +618,7 @@ async function handleNotificationLocaleChange(event) {
               </div>
               <span
                 v-if="privacySavedId === m.membership_id"
-                class="text-xs font-semibold text-secondary inline-flex items-center gap-1"
+                class="text-xs font-semibold text-primary inline-flex items-center gap-1"
               >
                 <span class="material-symbols-outlined text-[15px]" aria-hidden="true">check</span>
                 {{ session.t('notificationSettings.language.saved') }}
@@ -439,11 +631,11 @@ async function handleNotificationLocaleChange(event) {
                 :key="mode"
                 type="button"
                 :disabled="privacySavingId === m.membership_id"
-                class="p-3.5 rounded-lg border text-left transition-all flex flex-col justify-between gap-2 cursor-pointer"
+                class="p-3.5 rounded-[var(--radius-control)] border text-left transition-all flex flex-col justify-between gap-2 cursor-pointer"
                 :class="
                   m.privacy_display_mode === mode
-                    ? 'border-secondary bg-secondary-container/25 shadow-2xs'
-                    : 'border-surface-container bg-surface-container-lowest hover:bg-surface-container-low'
+                    ? 'border-primary bg-primary-fixed/35 shadow-2xs'
+                    : 'border-outline-variant/45 bg-surface-container-lowest hover:bg-surface-container-low'
                 "
                 @click="handleSelectPrivacyMode(m, mode)"
               >
@@ -453,7 +645,7 @@ async function handleNotificationLocaleChange(event) {
                   </span>
                   <span
                     class="material-symbols-outlined text-[17px]"
-                    :class="m.privacy_display_mode === mode ? 'text-secondary' : 'text-on-surface-variant/40'"
+                    :class="m.privacy_display_mode === mode ? 'text-primary' : 'text-on-surface-variant/40'"
                     aria-hidden="true"
                   >
                     {{ m.privacy_display_mode === mode ? 'radio_button_checked' : 'radio_button_unchecked' }}
@@ -462,12 +654,24 @@ async function handleNotificationLocaleChange(event) {
                 <p class="text-[11px] text-on-surface-variant leading-snug">
                   {{ session.t(`profile.privacy.descriptions.${mode}`) }}
                 </p>
-                <div class="pt-1 border-t border-surface-container/80 flex items-center justify-between text-[11px]">
+                <div class="pt-1 border-t border-outline-variant/35 flex items-center justify-between text-[11px]">
                   <span class="text-on-surface-variant">{{ session.t('common.preview') }}:</span>
                   <span class="font-semibold text-on-surface truncate max-w-[130px]">
                     {{ getSimulatedBadgePreview(m, mode) }}
                   </span>
                 </div>
+              </button>
+            </div>
+
+            <!-- Subtle Separated Own-End Action (#079) -->
+            <div class="pt-3 border-t border-outline-variant/35 flex justify-end">
+              <button
+                type="button"
+                :data-testid="`own-end-btn-${m.membership_id}`"
+                class="min-h-[40px] px-3 py-1.5 rounded-[var(--radius-control)] text-error hover:bg-error-container/30 text-xs font-semibold transition-colors cursor-pointer"
+                @click="openOwnEndModal(m)"
+              >
+                {{ session.t('profile.ownEnd.btn') }}
               </button>
             </div>
           </div>
@@ -476,7 +680,7 @@ async function handleNotificationLocaleChange(event) {
     </section>
 
     <!-- Card 3: Language & Communication Preferences (UI Language + PATCH /property/me/locale) -->
-    <section class="rounded-xl bg-surface-container-lowest border border-surface-container p-6 shadow-xs space-y-5">
+    <section class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 p-4 sm:p-6 shadow-card space-y-5">
       <div class="space-y-0.5">
         <h2 class="font-headline-md text-lg font-bold text-on-surface">
           {{ session.t('profile.preferences.title') }}
@@ -488,7 +692,7 @@ async function handleNotificationLocaleChange(event) {
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-5 pt-1">
         <!-- Interface Language (Header / Local Switcher) -->
-        <div class="p-4 rounded-xl bg-surface-container-low border border-surface-container flex flex-col justify-between gap-3">
+        <div class="p-4 rounded-[var(--radius-card)] bg-surface-container-low border border-outline-variant/40 flex flex-col justify-between gap-3">
           <div class="space-y-1">
             <label class="font-label-lg text-sm font-bold text-on-surface block">
               {{ session.t('profile.preferences.uiLanguageLabel') }}
@@ -500,23 +704,23 @@ async function handleNotificationLocaleChange(event) {
           <div class="flex flex-wrap items-center gap-2">
             <button
               v-for="loc in session.supportedLocales"
-              :key="loc.code || loc"
+              :key="loc.code"
               type="button"
-              class="px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+              class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] text-xs font-semibold transition-colors cursor-pointer"
               :class="
-                session.lang === (loc.code || loc)
+                session.lang === loc.code
                   ? 'bg-primary text-on-primary'
-                  : 'bg-surface-container-lowest text-on-surface hover:bg-surface-container'
+                  : 'bg-surface-container-lowest text-on-surface hover:bg-surface-container border border-outline-variant/40'
               "
-              @click="session.setLang(loc.code || loc)"
+              @click="session.setLang(loc.code)"
             >
-              {{ uiLanguageLabels[loc.code || loc] || loc.label || String(loc.code || loc).toUpperCase() }}
+              {{ uiLanguageLabels[loc.code] || loc.label || loc.code.toUpperCase() }}
             </button>
           </div>
         </div>
 
         <!-- Notification Message Language (PATCH /property/me/locale) -->
-        <div class="p-4 rounded-xl bg-surface-container-low border border-surface-container flex flex-col justify-between gap-3">
+        <div class="p-4 rounded-[var(--radius-card)] bg-surface-container-low border border-outline-variant/40 flex flex-col justify-between gap-3">
           <div class="space-y-1">
             <div class="flex items-center justify-between gap-2">
               <label for="profile-notification-locale" class="font-label-lg text-sm font-bold text-on-surface">
@@ -524,7 +728,7 @@ async function handleNotificationLocaleChange(event) {
               </label>
               <span
                 v-if="localeSaved"
-                class="text-xs font-semibold text-secondary inline-flex items-center gap-1"
+                class="text-xs font-semibold text-primary inline-flex items-center gap-1"
               >
                 <span class="material-symbols-outlined text-[15px]" aria-hidden="true">check</span>
                 {{ session.t('notificationSettings.language.saved') }}
@@ -540,7 +744,7 @@ async function handleNotificationLocaleChange(event) {
               id="profile-notification-locale"
               :value="session.me?.locale ?? ''"
               :disabled="localeSaving"
-              class="w-full px-3.5 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant/60 text-sm text-on-surface focus:outline-none focus:border-primary"
+              class="w-full min-h-[40px] px-3.5 py-2 rounded-[var(--radius-control)] bg-surface-container-lowest border border-outline-variant/60 text-sm text-on-surface focus:outline-none focus:border-primary"
               @change="handleNotificationLocaleChange"
             >
               <option value="">{{ session.t('notificationSettings.language.buildingDefault') }}</option>
@@ -557,6 +761,167 @@ async function handleNotificationLocaleChange(event) {
     </section>
 
     <!-- Card 4: My Residents & Tenant Invitations (Task A4 — Owner only) -->
-    <ProfileResidentsCard :owned-memberships="ownedMemberships" />
+    <ProfileResidentsCard v-if="!emptiedAccount" :owned-memberships="ownedMemberships" />
+
+    <!-- Modal (E16 #079): "I no longer have this object" + Step-up Re-authentication via BaseModal -->
+    <BaseModal
+      :open="Boolean(ownEndTarget)"
+      :title="
+        ownEndTarget
+          ? ownEndNeedsReauth
+            ? session.t('profile.ownEnd.reauthTitle')
+            : session.t('profile.ownEnd.modalTitle', {
+                object: objectName(
+                  ownEndTarget.apartment_kind,
+                  ownEndTarget.apartment_number,
+                  session.t,
+                ),
+              })
+          : ''
+      "
+      max-width="max-w-md"
+      @close="!ownEndBusy && closeOwnEndModal()"
+    >
+      <div v-if="ownEndTarget" data-testid="own-end-modal" class="space-y-4">
+        <template v-if="!ownEndNeedsReauth">
+          <p class="text-xs text-on-surface-variant leading-relaxed">
+            {{
+              session.t('profile.ownEnd.modalDesc', {
+                object: objectName(
+                  ownEndTarget.apartment_kind,
+                  ownEndTarget.apartment_number,
+                  session.t,
+                ),
+              })
+            }}
+          </p>
+
+          <div
+            v-if="ownEndWillCloseAccount"
+            class="rounded-[var(--radius-control)] bg-error-container border border-error/40 p-3 text-xs font-semibold text-on-error-container"
+            data-testid="own-end-close-warning"
+          >
+            {{ session.t('profile.ownEnd.lastMembershipWarning') }}
+          </div>
+
+          <div class="space-y-1.5">
+            <label
+              for="own-end-reason"
+              class="block font-label-md text-xs font-semibold text-on-surface"
+            >
+              {{ session.t('profile.ownEnd.reasonLabel') }}
+            </label>
+            <select
+              id="own-end-reason"
+              v-model="ownEndReason"
+              :disabled="ownEndBusy"
+              data-testid="own-end-reason-select"
+              class="w-full min-h-[44px] px-3 py-2.5 rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/50 text-sm text-on-surface focus:outline-none focus:border-primary"
+            >
+              <option v-for="code in OWN_END_REASONS" :key="code" :value="code">
+                {{ session.t(`people.changes.reasons.${code}`) }}
+              </option>
+            </select>
+          </div>
+
+          <p v-if="ownEndError" class="text-xs font-medium text-error" data-testid="own-end-error">
+            {{ ownEndError }}
+          </p>
+
+          <div class="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              :disabled="ownEndBusy"
+              class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold cursor-pointer"
+              @click="closeOwnEndModal"
+            >
+              {{ session.t('common.cancel') }}
+            </button>
+            <button
+              type="button"
+              :disabled="ownEndBusy"
+              data-testid="own-end-confirm-btn"
+              class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-error text-on-error text-xs font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer"
+              @click="submitOwnEnd"
+            >
+              {{ session.t('profile.ownEnd.confirmBtn') }}
+            </button>
+          </div>
+        </template>
+
+        <!-- Step-up Re-authentication step (403 REAUTHENTICATION_REQUIRED) -->
+        <template v-else>
+          <p class="text-xs text-on-surface-variant leading-relaxed">
+            {{ session.t('profile.ownEnd.reauthDesc') }}
+          </p>
+
+          <div class="space-y-3" data-testid="own-end-reauth-form">
+            <div class="space-y-1">
+              <label for="reauth-email" class="block text-xs font-semibold text-on-surface">
+                {{ session.t('auth.login.emailLabel') }}
+              </label>
+              <input
+                id="reauth-email"
+                v-model="reauthEmail"
+                type="email"
+                autocomplete="email"
+                data-testid="reauth-email-input"
+                class="w-full min-h-[44px] px-3 py-2 rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/50 text-sm text-on-surface focus:outline-none focus:border-primary"
+              />
+            </div>
+            <div class="space-y-1">
+              <label for="reauth-password" class="block text-xs font-semibold text-on-surface">
+                {{ session.t('auth.login.passwordLabel') }}
+              </label>
+              <input
+                id="reauth-password"
+                v-model="reauthPassword"
+                type="password"
+                autocomplete="current-password"
+                data-testid="reauth-password-input"
+                class="w-full min-h-[44px] px-3 py-2 rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/50 text-sm text-on-surface focus:outline-none focus:border-primary"
+              />
+            </div>
+
+            <p v-if="reauthLinkSent" class="text-xs font-medium text-primary">
+              {{ session.t('profile.ownEnd.reauthLinkSent') }}
+            </p>
+            <p v-if="ownEndError" class="text-xs font-medium text-error" data-testid="own-end-error">
+              {{ ownEndError }}
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <button
+              type="button"
+              :disabled="ownEndBusy"
+              class="min-h-[40px] text-xs font-semibold text-primary hover:underline cursor-pointer"
+              @click="sendReauthMagicLink"
+            >
+              {{ session.t('profile.ownEnd.reauthLinkBtn') }}
+            </button>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                :disabled="ownEndBusy"
+                class="min-h-[40px] px-3.5 py-2 rounded-[var(--radius-control)] bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold cursor-pointer"
+                @click="closeOwnEndModal"
+              >
+                {{ session.t('common.cancel') }}
+              </button>
+              <button
+                type="button"
+                :disabled="ownEndBusy"
+                data-testid="reauth-submit-btn"
+                class="min-h-[40px] px-4 py-2 rounded-[var(--radius-control)] bg-error text-on-error text-xs font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                @click="submitReauthAndEnd"
+              >
+                {{ session.t('profile.ownEnd.reauthPasswordBtn') }}
+              </button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </BaseModal>
   </div>
 </template>

@@ -1,7 +1,15 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  ApartmentCard,
+  ApartmentReading,
+  ApartmentReadingsResponse,
+  CardResident,
+  PostView,
+} from '@/api/schema.js'
 import { getApartmentCard } from '@/api/endpoints/property.js'
 import { getApartmentReadings } from '@/api/endpoints/meters.js'
 import { useApartmentConsumption } from '@/composables/useApartmentConsumption.js'
@@ -28,8 +36,8 @@ const isBoardOrChairman = computed(() =>
   ['CHAIRMAN', 'BOARD'].includes(session.me?.building_role || ''),
 )
 
-const card = ref(null)
-const readingsData = ref(null)
+const card = ref<ApartmentCard | null>(null)
+const readingsData = ref<ApartmentReadingsResponse | null>(null)
 const {
   data: consumptionData,
   loading: consumptionLoading,
@@ -37,9 +45,9 @@ const {
   load: loadConsumption,
   reset: resetConsumption,
 } = useApartmentConsumption()
-const apartmentThreads = ref([])
+const apartmentThreads = ref<PostView[]>([])
 const loading = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 
 // Write to this apartment form state
 const showWriteForm = ref(false)
@@ -65,10 +73,10 @@ const meters = computed(() => readingsData.value?.meters || [])
 /**
  * Align each meter's readings by period_code for O(1) cell lookup.
  */
-const readingMapByMeter = computed(() => {
-  const map = {}
+const readingMapByMeter = computed<Record<string, Record<string, ApartmentReading>>>(() => {
+  const map: Record<string, Record<string, ApartmentReading>> = {}
   for (const m of meters.value) {
-    const byPeriod = {}
+    const byPeriod: Record<string, ApartmentReading> = {}
     for (const r of m.readings || []) {
       byPeriod[r.period_code] = r
     }
@@ -77,11 +85,11 @@ const readingMapByMeter = computed(() => {
   return map
 })
 
-function getCellReading(meterId, periodCode) {
+function getCellReading(meterId: string, periodCode: string): ApartmentReading | null {
   return readingMapByMeter.value[meterId]?.[periodCode] || null
 }
 
-function formatRelationSince(resident) {
+function formatRelationSince(resident: CardResident) {
   const relationLabel = session.t(`apartments.relation.${resident.relation_type}`)
   const sinceDate = formatDate(resident.since, session.lang)
   return session.t('apartments.residentSinceLine', {
@@ -90,7 +98,7 @@ function formatRelationSince(resident) {
   })
 }
 
-function getResourceIcon(resourceType) {
+function getResourceIcon(resourceType: string) {
   if (resourceType === 'COLD_WATER') return 'water_drop'
   if (resourceType === 'HOT_WATER') return 'thermostat'
   if (resourceType === 'ELECTRICITY') return 'bolt'
@@ -163,7 +171,8 @@ async function handleWriteToApartment() {
       apartmentThreads.value = Array.isArray(threadsRes) ? threadsRes : []
     }
   } catch (err) {
-    writeError.value = localizeError(err.errorCode, err.payload, session.lang)
+    const apiErr = asApiErrorLike(err)
+    writeError.value = localizeError(apiErr.errorCode || 'INTERNAL_ERROR', apiErr.payload || {}, session.lang)
   } finally {
     sendingMessage.value = false
   }
@@ -623,22 +632,22 @@ watch(
                 >
                   <template v-if="getCellReading(m.meter_id, p.period_code)">
                     <div class="font-mono font-bold text-on-surface text-xs">
-                      {{ getCellReading(m.meter_id, p.period_code).value }}
+                      {{ getCellReading(m.meter_id, p.period_code)?.value }}
                       <span class="text-on-surface-variant font-normal">
                         {{ session.t(`units.${m.unit}`) || m.unit }}
                       </span>
                     </div>
                     <div
-                      v-if="getCellReading(m.meter_id, p.period_code).previous_origin !== 'START'"
+                      v-if="getCellReading(m.meter_id, p.period_code)?.previous_origin !== 'START'"
                       data-testid="apt-card-reading-delta"
                       class="font-mono text-[11px] text-on-surface-variant mt-0.5"
                     >
-                      {{ formatSignedDelta(getCellReading(m.meter_id, p.period_code).consumption_delta) }}
+                      {{ formatSignedDelta(getCellReading(m.meter_id, p.period_code)?.consumption_delta) }}
                       {{ session.t(`units.${m.unit}`) || m.unit }}
                     </div>
                     <div class="flex flex-wrap items-center gap-1 mt-1">
                       <span
-                        v-if="getCellReading(m.meter_id, p.period_code).previous_origin === 'START'"
+                        v-if="getCellReading(m.meter_id, p.period_code)?.previous_origin === 'START'"
                         data-testid="apt-card-origin-start"
                         class="inline-flex items-start gap-1 px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant text-[10px] font-medium leading-snug"
                       >
@@ -646,7 +655,7 @@ watch(
                         <span>{{ session.t('apartments.originStart') }}</span>
                       </span>
                       <span
-                        v-else-if="getCellReading(m.meter_id, p.period_code).previous_origin === 'SUBMITTED'"
+                        v-else-if="getCellReading(m.meter_id, p.period_code)?.previous_origin === 'SUBMITTED'"
                         data-testid="apt-card-origin-submitted"
                         class="inline-flex items-start gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-900 dark:text-amber-200 text-[10px] font-medium leading-snug"
                       >
@@ -654,13 +663,13 @@ watch(
                         <span>{{ session.t('apartments.originSubmitted') }}</span>
                       </span>
                       <span
-                        v-if="getCellReading(m.meter_id, p.period_code).source === 'AUTO_ESTIMATED'"
+                        v-if="getCellReading(m.meter_id, p.period_code)?.source === 'AUTO_ESTIMATED'"
                         class="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-semibold"
                       >
                         {{ session.t('apartments.estimatedBadge') }}
                       </span>
                       <span
-                        v-if="getCellReading(m.meter_id, p.period_code).is_anomaly_confirmed"
+                        v-if="getCellReading(m.meter_id, p.period_code)?.is_anomaly_confirmed"
                         class="inline-flex items-center px-1.5 py-0.5 rounded bg-error-container text-on-error-container text-[10px] font-semibold"
                       >
                         {{ session.t('apartments.anomalyBadge') }}

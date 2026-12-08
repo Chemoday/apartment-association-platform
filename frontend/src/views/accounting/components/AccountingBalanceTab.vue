@@ -1,36 +1,32 @@
-<script setup>
+<script setup lang="ts">
+import type { MasterMeterRow, ResourceBalance } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { formatIncompleteBalanceMessage } from '@/utils/matrixStarts.js'
 import MeterValueText from '@/components/domain/MeterValueText.vue'
 
-defineProps({
-  balances: {
-    type: Array,
-    default: () => [],
+withDefaults(
+  defineProps<{
+    balances?: ResourceBalance[]
+    masterMeters?: MasterMeterRow[]
+    periodCode: string
+    filteredByKind?: boolean
+  }>(),
+  {
+    balances: () => [],
+    masterMeters: () => [],
+    filteredByKind: false,
   },
-  masterMeters: {
-    type: Array,
-    default: () => [],
-  },
-  periodCode: {
-    type: String,
-    required: true,
-  },
-  filteredByKind: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
 const session = useSessionStore()
 
-function resourceLabel(resourceType) {
+function resourceLabel(resourceType: string): string {
   const key = `resources.${resourceType}`
   const translated = session.t(key)
   return translated && translated !== key ? translated : resourceType
 }
 
-function unitLabel(unit) {
+function unitLabel(unit: string): string {
   const key = `units.${unit}`
   const translated = session.t(key)
   if (translated && translated !== key) return translated
@@ -123,43 +119,6 @@ function unitLabel(unit) {
             </tr>
           </tbody>
         </table>
-      </div>
-    </div>
-
-    <!-- Clearly Labelled Phase 2 Billing Demo Content (per FRONTEND_CONVENTIONS.md Section 4) -->
-    <div class="rounded-xl bg-surface-container-lowest border border-surface-container p-space-lg shadow-2xs">
-      <div class="flex items-center justify-between mb-space-md">
-        <div class="flex items-center gap-2">
-          <span class="material-symbols-outlined text-secondary">receipt_long</span>
-          <h3 class="font-headline-md text-headline-md font-bold text-on-surface">
-            {{ session.t('accounting.tariffsPreviewTitle') }}
-          </h3>
-          <span class="px-2 py-0.5 rounded bg-surface-container-high text-on-surface-variant font-label-md text-[10px] uppercase font-bold tracking-wider">
-            Phase 2 Demo
-          </span>
-        </div>
-      </div>
-
-      <p class="font-body-sm text-body-sm text-on-surface-variant mb-space-md">
-        {{ session.t('accounting.tariffsPreviewDesc') }}
-      </p>
-
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-space-md">
-        <div class="p-space-md rounded-lg bg-surface-container-low border border-surface-container">
-          <span class="font-label-md text-xs text-on-surface-variant uppercase">Tallinna Vesi Tariff (Demo)</span>
-          <p class="font-numeric-display tabular-nums text-lg font-bold text-on-surface mt-1">€2.14 / m³</p>
-          <span class="text-xs text-on-surface-variant">Cold water + sewerage</span>
-        </div>
-        <div class="p-space-md rounded-lg bg-surface-container-low border border-surface-container">
-          <span class="font-label-md text-xs text-on-surface-variant uppercase">Utilitas District Heat (Demo)</span>
-          <p class="font-numeric-display tabular-nums text-lg font-bold text-on-surface mt-1">€84.50 / MWh</p>
-          <span class="text-xs text-on-surface-variant">Water heating + radiators</span>
-        </div>
-        <div class="p-space-md rounded-lg bg-surface-container-low border border-surface-container">
-          <span class="font-label-md text-xs text-on-surface-variant uppercase">Loss Allocation Rule (Demo)</span>
-          <p class="font-numeric-display tabular-nums text-lg font-bold text-on-surface mt-1">Proportional m²</p>
-          <span class="text-xs text-on-surface-variant">2,480 m² total heated area</span>
-        </div>
       </div>
     </div>
   </div>

@@ -101,10 +101,13 @@ const roleMetaLabel = computed<string>(() => {
         </div>
         <div v-if="!collapsed" class="flex flex-col min-w-0">
           <span class="font-headline-md text-[15px] font-semibold leading-tight text-on-surface truncate">
-            {{ session.buildingName }}
+            {{ session.buildingName || session.t('dashboard.portalBadge') }}
           </span>
-          <span class="font-label-md text-[11px] font-medium text-on-surface-variant truncate mt-0.5">
-            {{ session.building?.district || 'Tallinn' }} · {{ session.buildingRegistryCode }}
+          <span
+            v-if="session.building?.district || session.buildingRegistryCode"
+            class="font-label-md text-[11px] font-medium text-on-surface-variant truncate mt-0.5"
+          >
+            {{ [session.building?.district, session.buildingRegistryCode].filter(Boolean).join(' · ') }}
           </span>
         </div>
       </RouterLink>

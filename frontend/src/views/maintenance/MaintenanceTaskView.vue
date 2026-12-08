@@ -1,8 +1,18 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  DoneRequest,
+  LogEdit,
+  LogEntryView,
+  OccurrenceState,
+  PeriodUnit,
+  TaskResume,
+  TaskView,
+} from '@/api/schema.js'
 import {
   archiveMaintenanceTask,
   editMaintenanceLogEntry,
@@ -33,10 +43,10 @@ const { canManageMaintenance } = useRole()
 
 const taskId = computed(() => String(route.params.taskId || ''))
 
-const task = ref(null)
-const taskLog = ref([])
+const task = ref<TaskView | null>(null)
+const taskLog = ref<LogEntryView[]>([])
 const loading = ref(true)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const actionError = ref('')
 const actionPending = ref(false)
 
@@ -60,7 +70,7 @@ const skipNote = ref('')
 const skipModalError = ref('')
 
 // Edit log entry modal fields
-const editingEntry = ref(null)
+const editingEntry = ref<LogEntryView | null>(null)
 const editLogCost = ref('')
 const editLogNote = ref('')
 const editLogError = ref('')
@@ -81,7 +91,7 @@ const minDoneDate = computed(() => {
   return minFromPlanned
 })
 
-function stateBadgeClass(state) {
+function stateBadgeClass(state: OccurrenceState | string | undefined) {
   if (state === 'OVERDUE') {
     return 'bg-error-container text-on-error-container border-error/30'
   }
@@ -94,14 +104,14 @@ function stateBadgeClass(state) {
   return 'bg-secondary-container/60 text-secondary border-secondary/30'
 }
 
-function logKindBadgeClass(kind) {
+function logKindBadgeClass(kind: LogEntryView['kind']) {
   if (kind === 'DONE') {
     return 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700'
   }
   return 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700'
 }
 
-function formatRhythm(unit, count) {
+function formatRhythm(unit: PeriodUnit | string, count: number) {
   const c = Number(count) || 1
   if (unit === 'DAY') {
     return c === 1 ? session.t('maintenance.rhythm.everyDay') : session.t('maintenance.rhythm.everyDays', { count: c })
@@ -190,10 +200,12 @@ async function handleDone() {
     return
   }
 
+  if (!task.value?.current?.occurrence_id) return
+
   actionPending.value = true
   actionError.value = ''
   try {
-    const payload = {
+    const payload: DoneRequest = {
       occurrence_id: task.value.current.occurrence_id,
       done_on: doneOn.value,
       note: trimmedNote,
@@ -208,16 +220,17 @@ async function handleDone() {
     }
     showDoneModal.value = false
   } catch (err) {
-    if (err?.errorCode === 'OCCURRENCE_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'OCCURRENCE_CLOSED') {
       showDoneModal.value = false
       await fetchTask()
       actionError.value = session.t('maintenance.editor.occurrenceClosedConflict')
-    } else if (err?.errorCode === 'TASK_ARCHIVED') {
+    } else if (apiErr.errorCode === 'TASK_ARCHIVED') {
       showDoneModal.value = false
       await fetchTask()
-      actionError.value = localizeError(err, {}, session.lang)
+      actionError.value = localizeError(asApiErrorLike(err), {}, session.lang)
     } else {
-      doneModalError.value = localizeError(err, {}, session.lang)
+      doneModalError.value = localizeError(asApiErrorLike(err), {}, session.lang)
     }
   } finally {
     actionPending.value = false
@@ -232,6 +245,8 @@ async function handleSkip() {
     return
   }
 
+  if (!task.value?.current?.occurrence_id) return
+
   actionPending.value = true
   actionError.value = ''
   try {
@@ -245,23 +260,24 @@ async function handleSkip() {
     }
     showSkipModal.value = false
   } catch (err) {
-    if (err?.errorCode === 'OCCURRENCE_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'OCCURRENCE_CLOSED') {
       showSkipModal.value = false
       await fetchTask()
       actionError.value = session.t('maintenance.editor.occurrenceClosedConflict')
-    } else if (err?.errorCode === 'TASK_ARCHIVED') {
+    } else if (apiErr.errorCode === 'TASK_ARCHIVED') {
       showSkipModal.value = false
       await fetchTask()
-      actionError.value = localizeError(err, {}, session.lang)
+      actionError.value = localizeError(asApiErrorLike(err), {}, session.lang)
     } else {
-      skipModalError.value = localizeError(err, {}, session.lang)
+      skipModalError.value = localizeError(asApiErrorLike(err), {}, session.lang)
     }
   } finally {
     actionPending.value = false
   }
 }
 
-function openEditLogEntryModal(entry) {
+function openEditLogEntryModal(entry: LogEntryView) {
   editingEntry.value = entry
   editLogNote.value = entry.note || ''
   editLogCost.value = entry.cost ? formatCost(entry.cost, session.lang) : ''
@@ -283,7 +299,7 @@ async function handleSaveLogEdit() {
     return
   }
 
-  const payload = {
+  const payload: LogEdit = {
     note: trimmedNote,
   }
 
@@ -303,7 +319,7 @@ async function handleSaveLogEdit() {
     showEditLogModal.value = false
     editingEntry.value = null
   } catch (err) {
-    editLogError.value = localizeError(err, {}, session.lang)
+    editLogError.value = localizeError(asApiErrorLike(err), {}, session.lang)
   } finally {
     actionPending.value = false
   }
@@ -316,7 +332,7 @@ async function handlePause() {
     task.value = await pauseMaintenanceTask(taskId.value)
     showPauseModal.value = false
   } catch (err) {
-    actionError.value = localizeError(err, {}, session.lang)
+    actionError.value = localizeError(asApiErrorLike(err), {}, session.lang)
   } finally {
     actionPending.value = false
   }
@@ -326,7 +342,7 @@ async function handleResume() {
   actionPending.value = true
   actionError.value = ''
   try {
-    const payload = {}
+    const payload: TaskResume = {}
     if (resumeDueDate.value && resumeDueDate.value !== task.value?.current?.due_date) {
       payload.next_due_date = resumeDueDate.value
       payload.occurrence_id = task.value?.current?.occurrence_id
@@ -334,12 +350,13 @@ async function handleResume() {
     task.value = await resumeMaintenanceTask(taskId.value, payload)
     showResumeModal.value = false
   } catch (err) {
-    if (err?.errorCode === 'OCCURRENCE_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'OCCURRENCE_CLOSED') {
       showResumeModal.value = false
       await fetchTask()
       actionError.value = session.t('maintenance.editor.occurrenceClosedConflict')
     } else {
-      actionError.value = localizeError(err, {}, session.lang)
+      actionError.value = localizeError(asApiErrorLike(err), {}, session.lang)
     }
   } finally {
     actionPending.value = false
@@ -353,7 +370,7 @@ async function handleArchive() {
     task.value = await archiveMaintenanceTask(taskId.value)
     showArchiveModal.value = false
   } catch (err) {
-    actionError.value = localizeError(err, {}, session.lang)
+    actionError.value = localizeError(asApiErrorLike(err), {}, session.lang)
   } finally {
     actionPending.value = false
   }

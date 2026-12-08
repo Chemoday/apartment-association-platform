@@ -1,38 +1,46 @@
-<script setup>
+<script setup lang="ts">
 import { useSessionStore } from '@/stores/session.js'
+import type { AnswerMode, ValueType } from '@/api/schema.js'
 
-const props = defineProps({
-  index: {
-    type: Number,
-    required: true,
-  },
-  question: {
-    type: Object,
-    required: true,
-  },
-  errors: {
-    type: Object,
-    default: () => ({}),
-  },
-  canRemove: {
-    type: Boolean,
-    default: true,
-  },
-  canMoveUp: {
-    type: Boolean,
-    default: false,
-  },
-  canMoveDown: {
-    type: Boolean,
-    default: false,
-  },
-})
+interface PollQuestionEditorModel {
+  text: string
+  answer_mode: AnswerMode
+  value_type: ValueType
+  required: boolean
+  min_choices: number | null
+  max_choices: number | null
+  min_value: string
+  max_value: string
+  options: string[]
+}
 
-const emit = defineEmits(['update', 'remove', 'move-up', 'move-down'])
+const props = withDefaults(
+  defineProps<{
+    index: number
+    question: PollQuestionEditorModel
+    errors?: Record<string, string>
+    canRemove?: boolean
+    canMoveUp?: boolean
+    canMoveDown?: boolean
+  }>(),
+  {
+    errors: () => ({}),
+    canRemove: true,
+    canMoveUp: false,
+    canMoveDown: false,
+  },
+)
+
+const emit = defineEmits<{
+  (e: 'update', next: PollQuestionEditorModel): void
+  (e: 'remove'): void
+  (e: 'move-up'): void
+  (e: 'move-down'): void
+}>()
 const session = useSessionStore()
 
-function patchQuestion(changes) {
-  const next = {
+function patchQuestion(changes: Partial<PollQuestionEditorModel>) {
+  const next: PollQuestionEditorModel = {
     ...props.question,
     ...changes,
   }
@@ -68,7 +76,7 @@ function patchQuestion(changes) {
   emit('update', next)
 }
 
-function updateOption(optIdx, val) {
+function updateOption(optIdx: number, val: string) {
   const opts = Array.isArray(props.question.options) ? [...props.question.options] : []
   opts[optIdx] = val
   patchQuestion({ options: opts })
@@ -78,18 +86,18 @@ function addOption() {
   const opts = Array.isArray(props.question.options) ? [...props.question.options] : []
   if (opts.length >= 20) return
   opts.push('')
-  const changes = { options: opts }
+  const changes: Partial<PollQuestionEditorModel> = { options: opts }
   if (props.question.answer_mode === 'MULTIPLE_CHOICE' && props.question.max_choices === opts.length - 1) {
     changes.max_choices = opts.length
   }
   patchQuestion(changes)
 }
 
-function removeOption(optIdx) {
+function removeOption(optIdx: number) {
   const opts = Array.isArray(props.question.options) ? [...props.question.options] : []
   if (opts.length <= 2) return
   opts.splice(optIdx, 1)
-  const changes = { options: opts }
+  const changes: Partial<PollQuestionEditorModel> = { options: opts }
   if (props.question.answer_mode === 'MULTIPLE_CHOICE') {
     if (Number(props.question.max_choices) > opts.length) {
       changes.max_choices = opts.length
@@ -101,9 +109,17 @@ function removeOption(optIdx) {
   patchQuestion(changes)
 }
 
-function resolveQuestionError(code) {
+function resolveQuestionError(code: string | undefined) {
   if (!code) return ''
   return session.t(`polls.editor.validation.${code}`)
+}
+
+function inputValue(event: Event): string {
+  return (event.target as HTMLInputElement | HTMLSelectElement | null)?.value ?? ''
+}
+
+function checkboxChecked(event: Event): boolean {
+  return Boolean((event.target as HTMLInputElement | null)?.checked)
 }
 </script>
 
@@ -167,7 +183,7 @@ function resolveQuestionError(code) {
         :value="question.text"
         :placeholder="session.t('polls.editor.questionTextPlaceholder')"
         class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3.5 py-2 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
-        @input="patchQuestion({ text: $event.target.value })"
+        @input="patchQuestion({ text: inputValue($event) })"
       />
       <p
         v-if="errors?.text"
@@ -187,7 +203,7 @@ function resolveQuestionError(code) {
           :data-testid="`question-mode-${index}`"
           :value="question.answer_mode"
           class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-2 text-sm text-on-surface focus:border-primary focus:outline-none"
-          @change="patchQuestion({ answer_mode: $event.target.value })"
+          @change="patchQuestion({ answer_mode: inputValue($event) as AnswerMode })"
         >
           <option value="SINGLE_CHOICE">
             {{ session.t('polls.editor.answerModes.SINGLE_CHOICE') }}
@@ -209,7 +225,7 @@ function resolveQuestionError(code) {
           :data-testid="`question-value-type-${index}`"
           :value="question.value_type"
           class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-2 text-sm text-on-surface focus:border-primary focus:outline-none"
-          @change="patchQuestion({ value_type: $event.target.value })"
+          @change="patchQuestion({ value_type: inputValue($event) as ValueType })"
         >
           <option value="TEXT">
             {{ session.t('polls.editor.valueTypes.TEXT') }}
@@ -230,7 +246,7 @@ function resolveQuestionError(code) {
             :data-testid="`question-required-${index}`"
             :checked="question.required !== false"
             class="h-4 w-4 rounded accent-primary focus:ring-primary"
-            @change="patchQuestion({ required: $event.target.checked })"
+            @change="patchQuestion({ required: checkboxChecked($event) })"
           />
           <span>{{ session.t('polls.editor.requiredSwitch') }}</span>
         </label>
@@ -275,7 +291,7 @@ function resolveQuestionError(code) {
             :data-testid="`question-${index}-option-${optIdx}`"
             :value="optVal"
             class="block flex-1 rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 font-mono text-sm text-on-surface focus:border-primary focus:outline-none"
-            @input="updateOption(optIdx, $event.target.value)"
+            @input="updateOption(optIdx, inputValue($event))"
           />
 
           <!-- NUMBER Option Input -->
@@ -287,7 +303,7 @@ function resolveQuestionError(code) {
             :value="optVal"
             :placeholder="session.t('polls.numberPlaceholder')"
             class="block flex-1 rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 font-mono text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
-            @input="updateOption(optIdx, $event.target.value)"
+            @input="updateOption(optIdx, inputValue($event))"
           />
 
           <!-- TEXT Option Input -->
@@ -299,7 +315,7 @@ function resolveQuestionError(code) {
             :value="optVal"
             :placeholder="session.t('polls.editor.optionPlaceholder', { n: optIdx + 1, number: optIdx + 1 })"
             class="block flex-1 rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
-            @input="updateOption(optIdx, $event.target.value)"
+            @input="updateOption(optIdx, inputValue($event))"
           />
 
           <button
@@ -336,7 +352,7 @@ function resolveQuestionError(code) {
             :max="(question.options || []).length || 20"
             :value="question.min_choices ?? 1"
             class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 font-mono text-sm text-on-surface focus:border-primary focus:outline-none"
-            @input="patchQuestion({ min_choices: Number($event.target.value) })"
+            @input="patchQuestion({ min_choices: Number(inputValue($event)) })"
           />
         </div>
 
@@ -350,7 +366,7 @@ function resolveQuestionError(code) {
             :max="(question.options || []).length || 20"
             :value="question.max_choices ?? ((question.options || []).length || 2)"
             class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 font-mono text-sm text-on-surface focus:border-primary focus:outline-none"
-            @input="patchQuestion({ max_choices: Number($event.target.value) })"
+            @input="patchQuestion({ max_choices: Number(inputValue($event)) })"
           />
         </div>
 
@@ -380,7 +396,7 @@ function resolveQuestionError(code) {
           type="date"
           :value="question.min_value || ''"
           class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 font-mono text-sm text-on-surface focus:border-primary focus:outline-none"
-          @input="patchQuestion({ min_value: $event.target.value })"
+          @input="patchQuestion({ min_value: inputValue($event) })"
         />
         <input
           v-else
@@ -389,7 +405,7 @@ function resolveQuestionError(code) {
           :value="question.min_value || ''"
           :placeholder="session.t('polls.editor.optionalBoundPlaceholder')"
           class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 font-mono text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
-          @input="patchQuestion({ min_value: $event.target.value })"
+          @input="patchQuestion({ min_value: inputValue($event) })"
         />
       </div>
 
@@ -402,7 +418,7 @@ function resolveQuestionError(code) {
           type="date"
           :value="question.max_value || ''"
           class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 font-mono text-sm text-on-surface focus:border-primary focus:outline-none"
-          @input="patchQuestion({ max_value: $event.target.value })"
+          @input="patchQuestion({ max_value: inputValue($event) })"
         />
         <input
           v-else
@@ -411,7 +427,7 @@ function resolveQuestionError(code) {
           :value="question.max_value || ''"
           :placeholder="session.t('polls.editor.optionalBoundPlaceholder')"
           class="mt-1 block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3 py-1.5 font-mono text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
-          @input="patchQuestion({ max_value: $event.target.value })"
+          @input="patchQuestion({ max_value: inputValue($event) })"
         />
       </div>
 

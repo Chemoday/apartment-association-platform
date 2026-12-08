@@ -344,6 +344,18 @@ export const APP_ROUTES: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/people/changes',
+    name: 'people-changes',
+    component: () => import('@/views/people/PeopleChangesView.vue'),
+    meta: {
+      layout: 'AppLayout',
+      roles: ['CHAIRMAN', 'BOARD'],
+      navKey: 'peopleChanges',
+      navGroup: 'management',
+      icon: 'manage_accounts',
+    },
+  },
+  {
     path: '/maintenance',
     name: 'maintenance',
     component: () => import('@/views/maintenance/MaintenanceView.vue'),
@@ -405,6 +417,16 @@ export const APP_ROUTES: RouteRecordRaw[] = [
       navKey: 'associationSettings',
       navGroup: 'management',
       icon: 'tune',
+    },
+  },
+  {
+    path: '/setup',
+    name: 'setup',
+    component: () => import('@/views/setup/SetupWizardView.vue'),
+    meta: {
+      layout: 'AppLayout',
+      roles: ['CHAIRMAN'],
+      titleKey: 'pageTitles.setup',
     },
   },
   {
@@ -493,15 +515,19 @@ export const APP_ROUTES: RouteRecordRaw[] = [
       roles: ['USER', 'BOARD', 'CHAIRMAN', 'ACCOUNTANT'],
     },
   },
-  {
-    path: '/theme-lab',
-    name: 'theme-lab',
-    component: () => import('@/views/theme/ThemeLabView.vue'),
-    meta: {
-      layout: 'AppLayout',
-      roles: ['USER', 'BOARD', 'CHAIRMAN', 'ACCOUNTANT'],
-    },
-  },
+  ...(import.meta.env?.DEV
+    ? [
+        {
+          path: '/theme-lab',
+          name: 'theme-lab',
+          component: () => import('@/views/theme/ThemeLabView.vue'),
+          meta: {
+            layout: 'AppLayout' as const,
+            roles: ['USER', 'BOARD', 'CHAIRMAN', 'ACCOUNTANT'] as BuildingRole[],
+          },
+        },
+      ]
+    : []),
   {
     path: '/forbidden',
     name: 'forbidden',

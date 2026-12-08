@@ -1,9 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
-import { ApiError } from '@/api/client.js'
+import { ApiError, asApiErrorLike } from '@/api/client.js'
+import type { LogEdit, LogEntryView, YearReport } from '@/api/schema.js'
 import {
   editMaintenanceLogEntry,
   exportMaintenanceReportCsv,
@@ -11,6 +12,7 @@ import {
   listMaintenanceLog,
   listMaintenanceTasks,
 } from '@/api/endpoints/maintenance.js'
+import type { ListMaintenanceLogParams } from '@/api/endpoints/maintenance.js'
 import {
   extractMaintenanceCsvFilename,
   fetchAllMaintenanceLogForYears,
@@ -25,18 +27,23 @@ import { localizeError } from '@/locales/index.js'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 
+interface RevokeTimerEntry {
+  url: string
+  timer: ReturnType<typeof setTimeout>
+}
+
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 const { canManageMaintenance, canViewMaintenanceLog } = useRole()
 
-const activeTab = ref(route.query.tab === 'report' ? 'report' : 'log')
+const activeTab = ref<'log' | 'report'>(route.query.tab === 'report' ? 'report' : 'log')
 
-const entries = ref([])
-const knownTasksMap = ref(new Map()) // task_id -> task_title
-const knownLogEntriesForYears = ref([]) // baseline unfiltered entries for year discovery
+const entries = ref<LogEntryView[]>([])
+const knownTasksMap = ref<Map<string, string>>(new Map()) // task_id -> task_title
+const knownLogEntriesForYears = ref<LogEntryView[]>([]) // baseline unfiltered entries for year discovery
 const loading = ref(true)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 
 const taskFilter = ref(typeof route.query.task_id === 'string' ? route.query.task_id : '')
 const fromFilter = ref('')
@@ -44,7 +51,7 @@ const toFilter = ref('')
 
 // Edit log modal state (BOARD and CHAIRMAN only)
 const showEditModal = ref(false)
-const editingEntry = ref(null)
+const editingEntry = ref<LogEntryView | null>(null)
 const editNote = ref('')
 const editCost = ref('')
 const editError = ref('')
@@ -53,12 +60,12 @@ const editPending = ref(false)
 // Yearly report state (#029)
 const currentYear = Number(getTodayDateInTallinn().slice(0, 4))
 const selectedYear = ref(currentYear)
-const reportData = ref(null)
+const reportData = ref<YearReport | null>(null)
 const reportLoading = ref(false)
-const reportError = ref(null)
+const reportError = ref<unknown>(null)
 const reportDirty = ref(false)
 const csvDownloading = ref(false)
-const csvBanner = ref(null) // { tone: 'success' | 'error', text: string }
+const csvBanner = ref<{ tone: 'success' | 'error'; text: string } | null>(null)
 
 let logRequestSeq = 0
 let reportRequestSeq = 0
@@ -67,7 +74,7 @@ let yearDiscoverySeq = 0
 let tasksRequestSeq = 0
 let editRequestSeq = 0
 let isUnmounted = false
-const revokeTimers = new Set()
+const revokeTimers = new Set<RevokeTimerEntry>()
 
 const availableReportYears = computed(() => {
   return getAvailableReportYears(knownLogEntriesForYears.value, currentYear)
@@ -89,19 +96,19 @@ const totalCostFormatted = computed(() => {
   return formatCost(rawTotal, session.lang)
 })
 
-function formatMoneyEur(costStr) {
+function formatMoneyEur(costStr: string | null | undefined) {
   const formatted = formatCost(costStr, session.lang)
   return formatted ? `${formatted} €` : '—'
 }
 
-function logKindBadgeClass(kind) {
+function logKindBadgeClass(kind: LogEntryView['kind']) {
   if (kind === 'DONE') {
     return 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700'
   }
   return 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700'
 }
 
-function recordKnownTasksFromEntries(list) {
+function recordKnownTasksFromEntries(list: LogEntryView[]) {
   const next = new Map(knownTasksMap.value)
   for (const item of list) {
     if (item?.task_id && item?.task_title) {
@@ -111,8 +118,8 @@ function recordKnownTasksFromEntries(list) {
   knownTasksMap.value = next
 }
 
-function setActiveTab(tab) {
-  const normalized = tab === 'report' ? 'report' : 'log'
+function setActiveTab(tab: 'log' | 'report') {
+  const normalized: 'log' | 'report' = tab === 'report' ? 'report' : 'log'
   if (activeTab.value === normalized) return
   activeTab.value = normalized
   const nextQuery = { ...route.query }
@@ -173,7 +180,7 @@ async function fetchLog() {
   loadError.value = null
 
   try {
-    const params = {}
+    const params: ListMaintenanceLogParams = {}
     if (taskFilter.value) params.task_id = taskFilter.value
     if (fromFilter.value) params.from = fromFilter.value
     if (toFilter.value) params.to = toFilter.value
@@ -269,7 +276,7 @@ async function handleDownloadCsv() {
       if (link.parentNode) {
         link.parentNode.removeChild(link)
       }
-      const timerEntry = {
+      const timerEntry: RevokeTimerEntry = {
         url,
         timer: setTimeout(() => {
           revokeTimers.delete(timerEntry)
@@ -287,7 +294,7 @@ async function handleDownloadCsv() {
     if (isStale()) return
     csvBanner.value = {
       tone: 'error',
-      text: localizeError(err, {}, session.lang),
+      text: localizeError(asApiErrorLike(err), {}, session.lang),
     }
   } finally {
     if (!isUnmounted && seq === csvRequestSeq) {
@@ -302,7 +309,7 @@ function clearFilters() {
   toFilter.value = ''
 }
 
-function openEditModal(entry) {
+function openEditModal(entry: LogEntryView) {
   if (!canManageMaintenance.value) return
   editingEntry.value = entry
   editNote.value = entry.note || ''
@@ -325,7 +332,7 @@ async function handleSaveEdit() {
     return
   }
 
-  const payload = {
+  const payload: LogEdit = {
     note: trimmedNote,
   }
 
@@ -353,7 +360,7 @@ async function handleSaveEdit() {
     }
   } catch (err) {
     if (isUnmounted || seq !== editRequestSeq || session.actingUserId !== expectedUserId) return
-    editError.value = localizeError(err, {}, session.lang)
+    editError.value = localizeError(asApiErrorLike(err), {}, session.lang)
   } finally {
     if (!isUnmounted && seq === editRequestSeq) {
       editPending.value = false

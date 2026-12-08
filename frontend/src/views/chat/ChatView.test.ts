@@ -20,7 +20,7 @@ const USER_IDS: Record<string, string> = {
   BOARD: DEMO_USER_IDS.BOARD,
 }
 
-test('AppNavbar, AppSidebar, AppBottomNav, and DashboardCommunityPulse share ONE GET /api/v1/chat request (#033)', async () => {
+test('AppNavbar, AppSidebar, AppBottomNav, and DashboardView share ONE GET /api/v1/chat request (#033)', async () => {
   const vite = await createClientVueViteServer()
   const { createApp, collectText, findByTestId, flushUpdates } = createFakeDomHarness()
   const originalFetch = globalThis.fetch
@@ -50,8 +50,8 @@ test('AppNavbar, AppSidebar, AppBottomNav, and DashboardCommunityPulse share ONE
     const { default: AppNavbar } = await vite.ssrLoadModule('/src/layouts/components/AppNavbar.vue')
     const { default: AppSidebar } = await vite.ssrLoadModule('/src/layouts/components/AppSidebar.vue')
     const { default: AppBottomNav } = await vite.ssrLoadModule('/src/layouts/components/AppBottomNav.vue')
-    const { default: DashboardCommunityPulse } = await vite.ssrLoadModule(
-      '/src/views/dashboard/components/DashboardCommunityPulse.vue',
+    const { default: DashboardView } = await vite.ssrLoadModule(
+      '/src/views/dashboard/DashboardView.vue',
     )
 
     let serverChatState = {
@@ -120,7 +120,7 @@ test('AppNavbar, AppSidebar, AppBottomNav, and DashboardCommunityPulse share ONE
             h(AppNavbar),
             h(AppSidebar),
             h(AppBottomNav),
-            h(DashboardCommunityPulse, { topics: [] }),
+            h(DashboardView),
           ])
       },
     })
@@ -137,7 +137,7 @@ test('AppNavbar, AppSidebar, AppBottomNav, and DashboardCommunityPulse share ONE
     // 1. Disabled: all 4 consumers mounted, ONLY ONE GET /api/v1/chat fired, all indicators hidden
     assert.equal(chatStateGetCalls, 1)
     assert.equal(findByTestId(root, 'navbar-chat-link'), null)
-    assert.equal(findByTestId(root, 'community-pulse-chat-line'), null)
+    assert.equal(findByTestId(root, 'dashboard-nav-chat'), null)
     assert.ok(findByTestId(root, 'nav-group-community'))
     assert.equal(findByTestId(root, 'nav-link-chat'), null)
 
@@ -176,10 +176,10 @@ test('AppNavbar, AppSidebar, AppBottomNav, and DashboardCommunityPulse share ONE
     await flushUpdates()
     assert.ok(findByTestId(root, 'mobile-nav-link-chat'))
 
-    // Dashboard community pulse shows active chat line without another API request
-    const pulseChatLine = findByTestId(root, 'community-pulse-chat-line')
-    assert.ok(pulseChatLine)
-    assert.match(collectText(pulseChatLine!), /Chat active: 5 messages in 10 min/)
+    // Dashboard chat action shows active chat line without another API request
+    const dashboardChatBtn = findByTestId(root, 'dashboard-nav-chat')
+    assert.ok(dashboardChatBtn)
+    assert.match(collectText(dashboardChatBtn!), /Chat active: 5 messages in 10 min/)
     assert.equal(chatStateGetCalls, 2)
 
     // 3. Accountant (can_take_part = false) hides chat UI across navbar, sidebar & dashboard
@@ -193,7 +193,7 @@ test('AppNavbar, AppSidebar, AppBottomNav, and DashboardCommunityPulse share ONE
     await flushUpdates()
     assert.equal(findByTestId(root, 'navbar-chat-link'), null)
     assert.equal(findByTestId(root, 'nav-link-chat'), null)
-    assert.equal(findByTestId(root, 'community-pulse-chat-line'), null)
+    assert.equal(findByTestId(root, 'dashboard-nav-chat'), null)
   } finally {
     stopChatStatePollingFn?.()
     resetChatStateForTestFn?.()

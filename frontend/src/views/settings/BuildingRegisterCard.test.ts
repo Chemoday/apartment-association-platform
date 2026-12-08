@@ -41,7 +41,7 @@ test('BuildingRegisterCard chairman flow, #034 reuse, error preservation (503/40
     const {
       createDemoEeBuildingFactsForCode,
       createDemoRegistryCandidates,
-    } = await vite.ssrLoadModule('/src/utils/buildingPassport.js')
+    } = await vite.ssrLoadModule('/src/mocks/domains/buildingPassportDemo.ts')
     const { default: BuildingRegisterCard } = await vite.ssrLoadModule(
       '/src/views/settings/components/BuildingRegisterCard.vue',
     )

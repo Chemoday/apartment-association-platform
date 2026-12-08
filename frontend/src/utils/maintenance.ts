@@ -594,7 +594,7 @@ export function createDefaultMaintenanceSeed(
     {
       id: 'task-heating-substation',
       title: 'Quarterly heating substation pressure & leak check',
-      instructions: 'Calibrate circulation pump pressure and check heat exchanger filters with Utilitas technician.',
+      instructions: 'Calibrate circulation pump pressure and check heat exchanger filters with the district heating technician.',
       period_unit: 'MONTH',
       period_count: 3,
       lead_days: 7,

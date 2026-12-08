@@ -1,7 +1,18 @@
-<script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+<script setup lang="ts">
+import { ref, computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  BindingView,
+  Channel,
+  ChannelAvailability,
+  LinkCodeResponse,
+  Locale,
+  NotificationEventType,
+  PreferenceView,
+} from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import { useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard.js'
 import {
   getPreferences,
   updatePreferences,
@@ -25,67 +36,71 @@ import {
   getStoredWebPushBindingId,
   detectBrowserDeviceLabel,
 } from '@/utils/webpush.js'
+import { safeHttpUrl } from '@/utils/safeUrls.js'
 import { localizeError } from '@/locales/index.js'
 import { formatShortDate } from '@/utils/dates.js'
+import BaseConfirmDialog from '@/components/base/BaseConfirmDialog.vue'
 import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import SettingsShellTabs from './components/SettingsShellTabs.vue'
 
+type PushUiState = null | 'denied' | 'unsupported' | 'not_configured' | 'error'
+
 const session = useSessionStore()
 const { buildingRole } = useRole()
 
-function formatErr(err) {
-  return localizeError(err?.errorCode || 'DEFAULT', err?.payload || {}, session.lang)
+function formatErr(err: unknown): string {
+  const apiErr = asApiErrorLike(err)
+  return localizeError(apiErr.errorCode || 'DEFAULT', apiErr.payload || {}, session.lang)
 }
 
 const loading = ref(true)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const saveError = ref('')
 const saving = ref(false)
 const saveSuccess = ref(false)
 
-const originalPreferences = ref([])
-const editedPreferences = ref([])
-const serverChannels = ref([])
-const bindings = ref([])
+const originalPreferences = ref<PreferenceView[]>([])
+const editedPreferences = ref<PreferenceView[]>([])
+const serverChannels = ref<ChannelAvailability[]>([])
+const bindings = ref<BindingView[]>([])
 
-// Demo preview toggle for inspecting NOT_LINKED Telegram & WebPush cards in demo mode
 const previewLinkedChannels = ref(false)
 
-// Language selector
-const selectedLocale = ref(session.notificationLocale ?? '')
+const selectedLocale = ref<Locale | ''>(session.notificationLocale ?? '')
 const localeSaving = ref(false)
 const localeSaved = ref(false)
 const localeError = ref('')
 
-// Telegram linking state (kept strictly in component memory)
 const telegramLoading = ref(false)
 const telegramError = ref('')
-const telegramLink = ref(null) // { code, deep_link, expires_at }
+const telegramLink = ref<LinkCodeResponse | null>(null)
 const telegramSecondsLeft = ref(0)
 const copiedCode = ref(false)
-let telegramCountdownTimer = null
-let telegramPollTimer = null
+let telegramCountdownTimer: ReturnType<typeof setInterval> | null = null
+let telegramPollTimer: ReturnType<typeof setInterval> | null = null
+let copyTimerId: ReturnType<typeof setTimeout> | null = null
+let localeTimerId: ReturnType<typeof setTimeout> | null = null
 
-// WebPush state
+const safeTelegramDeepLink = computed(() => safeHttpUrl(telegramLink.value?.deep_link))
+
 const pushSupported = isWebPushSupportedInBrowser()
 const pushLoading = ref(false)
-const pushState = ref(null) // null | 'denied' | 'unsupported' | 'not_configured' | 'error'
+const pushState = ref<PushUiState>(null)
 const pushErrorMsg = ref('')
-const storedBrowserBindingId = ref(getStoredWebPushBindingId())
+const storedBrowserBindingId = ref<string>(getStoredWebPushBindingId())
 
-// Bindings state
 const deletingBindingId = ref('')
 
 const isDemoChannelMode = computed(() => {
   return serverChannels.value.some((ch) => ch.reason === 'DEMO_MODE')
 })
 
-const effectiveChannels = computed(() => {
+const effectiveChannels = computed<ChannelAvailability[]>(() => {
   if (!previewLinkedChannels.value) {
     return serverChannels.value
   }
-  return serverChannels.value.map((ch) => {
+  return serverChannels.value.map((ch): ChannelAvailability => {
     if ((ch.channel === 'telegram' || ch.channel === 'webpush') && ch.reason === 'DEMO_MODE') {
       const hasBinding = bindings.value.some((b) => b.channel === ch.channel)
       return {
@@ -109,6 +124,8 @@ const pendingChanges = computed(() => {
 
 const hasUnsavedChanges = computed(() => pendingChanges.value.length > 0)
 
+const { showLeaveModal, confirmLeave, cancelLeave } = useUnsavedChangesGuard(hasUnsavedChanges)
+
 const telegramStatus = computed(() => findChannelStatus(effectiveChannels.value, 'telegram'))
 const webpushStatus = computed(() => findChannelStatus(effectiveChannels.value, 'webpush'))
 
@@ -123,11 +140,11 @@ const showWebPushCard = computed(() => {
   return st.reason === null || st.reason === 'NOT_LINKED'
 })
 
-const telegramBinding = computed(() => {
+const telegramBinding = computed<BindingView | null>(() => {
   return bindings.value.find((b) => b.channel === 'telegram') || null
 })
 
-const thisBrowserBinding = computed(() => {
+const thisBrowserBinding = computed<BindingView | null>(() => {
   if (storedBrowserBindingId.value) {
     const match = bindings.value.find(
       (b) => b.channel === 'webpush' && b.binding_id === storedBrowserBindingId.value,
@@ -137,6 +154,21 @@ const thisBrowserBinding = computed(() => {
   return bindings.value.find((b) => b.channel === 'webpush') || null
 })
 
+let loadSeq = 0
+let loadCtrl: AbortController | null = null
+let isUnmounted = false
+
+function abortLoadController() {
+  if (loadCtrl) {
+    try {
+      loadCtrl.abort()
+    } catch {
+      /* ignore */
+    }
+    loadCtrl = null
+  }
+}
+
 watch(
   () => session.notificationLocale,
   (val) => {
@@ -145,48 +177,75 @@ watch(
 )
 
 watch(
-  () => session.sessionRevision,
+  () => [session.actingUserId, session.sessionRevision],
   () => {
+    clearTelegramTimers()
+    telegramLink.value = null
+    telegramError.value = ''
     loadData()
   },
 )
 
-function normalizeBindings(raw) {
+function normalizeBindings(raw: BindingView[] | { items?: BindingView[] } | null | undefined): BindingView[] {
   if (Array.isArray(raw)) return raw
-  if (Array.isArray(raw?.items)) return raw.items
+  if (raw && Array.isArray(raw.items)) return raw.items
   return []
 }
 
 async function loadData() {
+  if (isUnmounted) return
+  const seq = ++loadSeq
+  abortLoadController()
+  const ctrl = new AbortController()
+  loadCtrl = ctrl
+  const startRev = session.sessionRevision
+
   loading.value = true
   loadError.value = null
   try {
     const [prefsResp, bindingsResp] = await Promise.all([
-      getPreferences(),
-      listBindings().catch(() => []),
+      getPreferences({ signal: ctrl.signal }),
+      listBindings({ signal: ctrl.signal }).catch(() => [] as BindingView[]),
     ])
+    if (isUnmounted || seq !== loadSeq || session.sessionRevision !== startRev) return
     originalPreferences.value = clonePreferences(prefsResp?.preferences || [])
     editedPreferences.value = clonePreferences(prefsResp?.preferences || [])
     serverChannels.value = prefsResp?.channels || []
     bindings.value = normalizeBindings(bindingsResp)
     storedBrowserBindingId.value = getStoredWebPushBindingId()
-  } catch (err) {
+  } catch (err: unknown) {
+    if (isUnmounted || seq !== loadSeq) return
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.name === 'AbortError' || apiErr.errorCode === 'REQUEST_ABORTED') return
     loadError.value = err
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      if (loadCtrl === ctrl) loadCtrl = null
+    }
   }
 }
 
-function getCell(eventType, channel) {
+function getCell(eventType: NotificationEventType, channel: Channel): PreferenceView | undefined {
   return findPreferenceCell(editedPreferences.value, eventType, channel)
 }
 
-function isCellDisabled(eventType, channel) {
+function isCellDisabled(eventType: NotificationEventType, channel: Channel): boolean {
   const cell = getCell(eventType, channel)
   return !canTogglePreference(cell, effectiveChannels.value)
 }
 
-function toggleCell(eventType, channel) {
+function cellAriaLabel(eventType: NotificationEventType, channel: Channel): string {
+  return `${session.t(`notificationSettings.events.${eventType}.title`)} — ${session.t(`notificationSettings.channels.${channel}`)}`
+}
+
+function cellTitle(eventType: NotificationEventType, channel: Channel): string {
+  return getCell(eventType, channel)?.mandatory
+    ? session.t('notificationSettings.matrix.mandatoryTooltip')
+    : getChannelReasonNote(channel) || ''
+}
+
+function toggleCell(eventType: NotificationEventType, channel: Channel) {
   const cell = getCell(eventType, channel)
   if (!cell || !canTogglePreference(cell, effectiveChannels.value)) return
   cell.enabled = !cell.enabled
@@ -194,7 +253,7 @@ function toggleCell(eventType, channel) {
   saveError.value = ''
 }
 
-function getChannelReasonNote(channel) {
+function getChannelReasonNote(channel: Channel): string {
   const st = findChannelStatus(effectiveChannels.value, channel)
   if (!st || st.available || !st.reason) return ''
   if (st.reason === 'DEMO_MODE') return session.t('notificationSettings.reasons.DEMO_MODE')
@@ -203,7 +262,7 @@ function getChannelReasonNote(channel) {
       ? session.t('notificationSettings.reasons.NOT_LINKED_TELEGRAM')
       : session.t('notificationSettings.reasons.NOT_LINKED_WEBPUSH')
   }
-  if (st.reason === 'NO_EMAIL_ON_FILE') {
+  if (st.reason === 'NO_EMAIL') {
     return session.t('notificationSettings.reasons.NO_EMAIL_ON_FILE')
   }
   if (st.reason === 'CHANNEL_NOT_ENABLED') {
@@ -226,7 +285,7 @@ async function handleSavePreferences() {
       serverChannels.value = resp.channels
     }
     saveSuccess.value = true
-  } catch (err) {
+  } catch (err: unknown) {
     saveError.value = formatErr(err)
   } finally {
     saving.value = false
@@ -243,11 +302,16 @@ async function handleLocaleChange() {
   localeSaving.value = true
   localeSaved.value = false
   localeError.value = ''
-  const nextLocale = selectedLocale.value === '' ? null : selectedLocale.value
+  const nextLocale: Locale | null = selectedLocale.value === '' ? null : selectedLocale.value
   try {
     await session.changeNotificationLocale(nextLocale)
     localeSaved.value = true
-  } catch (err) {
+    if (localeTimerId !== null) clearTimeout(localeTimerId)
+    localeTimerId = setTimeout(() => {
+      localeTimerId = null
+      localeSaved.value = false
+    }, 2500)
+  } catch (err: unknown) {
     localeError.value = formatErr(err)
   } finally {
     localeSaving.value = false
@@ -255,18 +319,19 @@ async function handleLocaleChange() {
 }
 
 function clearTelegramTimers() {
-  if (telegramCountdownTimer) {
+  if (telegramCountdownTimer !== null) {
     clearInterval(telegramCountdownTimer)
     telegramCountdownTimer = null
   }
-  if (telegramPollTimer) {
+  if (telegramPollTimer !== null) {
     clearInterval(telegramPollTimer)
     telegramPollTimer = null
   }
 }
 
-function startTelegramCountdownAndPolling(expiresAtIso) {
+function startTelegramCountdownAndPolling(expiresAtIso: string) {
   clearTelegramTimers()
+  const startRev = session.sessionRevision
   const updateRemaining = () => {
     const diffSec = Math.max(0, Math.floor((new Date(expiresAtIso).getTime() - Date.now()) / 1000))
     telegramSecondsLeft.value = diffSec
@@ -278,14 +343,21 @@ function startTelegramCountdownAndPolling(expiresAtIso) {
   telegramCountdownTimer = setInterval(updateRemaining, 1000)
 
   telegramPollTimer = setInterval(async () => {
+    if (isUnmounted || session.sessionRevision !== startRev) {
+      clearTelegramTimers()
+      return
+    }
     try {
       const resp = await listBindings()
+      if (isUnmounted || session.sessionRevision !== startRev) return
       bindings.value = normalizeBindings(resp)
       if (bindings.value.some((b) => b.channel === 'telegram')) {
         clearTelegramTimers()
         telegramLink.value = null
         const prefsResp = await getPreferences()
-        serverChannels.value = prefsResp?.channels || []
+        if (!isUnmounted && session.sessionRevision === startRev) {
+          serverChannels.value = prefsResp?.channels || []
+        }
       }
     } catch {
       // ignore background poll errors
@@ -294,15 +366,19 @@ function startTelegramCountdownAndPolling(expiresAtIso) {
 }
 
 async function handleCreateTelegramCode() {
+  const startRev = session.sessionRevision
   telegramLoading.value = true
   telegramError.value = ''
   copiedCode.value = false
   try {
     const resp = await createTelegramLinkCode()
+    if (isUnmounted || session.sessionRevision !== startRev) return
     telegramLink.value = resp
     startTelegramCountdownAndPolling(resp.expires_at)
-  } catch (err) {
-    if (previewLinkedChannels.value && err?.errorCode === 'CHANNEL_NOT_ENABLED') {
+  } catch (err: unknown) {
+    if (isUnmounted || session.sessionRevision !== startRev) return
+    const apiErr = asApiErrorLike(err)
+    if (previewLinkedChannels.value && apiErr.errorCode === 'CHANNEL_NOT_ENABLED') {
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
       telegramLink.value = {
         code: 'K7Q2M9XA',
@@ -314,7 +390,7 @@ async function handleCreateTelegramCode() {
       telegramError.value = formatErr(err)
     }
   } finally {
-    telegramLoading.value = false
+    if (!isUnmounted) telegramLoading.value = false
   }
 }
 
@@ -324,7 +400,9 @@ async function copyStartCommand() {
   try {
     await navigator.clipboard.writeText(text)
     copiedCode.value = true
-    setTimeout(() => {
+    if (copyTimerId !== null) clearTimeout(copyTimerId)
+    copyTimerId = setTimeout(() => {
+      copyTimerId = null
       copiedCode.value = false
     }, 2000)
   } catch {
@@ -332,7 +410,7 @@ async function copyStartCommand() {
   }
 }
 
-function formatCountdown(sec) {
+function formatCountdown(sec: number): string {
   const m = Math.floor(sec / 60)
   const s = sec % 60
   return `${m}:${String(s).padStart(2, '0')}`
@@ -348,15 +426,16 @@ async function handleEnableBrowserPush() {
       storedBrowserBindingId.value = res.binding?.binding_id || getStoredWebPushBindingId()
       const [prefsResp, bindingsResp] = await Promise.all([
         getPreferences(),
-        listBindings().catch(() => []),
+        listBindings().catch(() => [] as BindingView[]),
       ])
       serverChannels.value = prefsResp?.channels || []
       bindings.value = normalizeBindings(bindingsResp)
     } else {
       pushState.value = res.reason
     }
-  } catch (err) {
-    if (err?.errorCode === 'CHANNEL_NOT_ENABLED') {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.errorCode === 'CHANNEL_NOT_ENABLED') {
       pushState.value = 'not_configured'
     } else {
       pushState.value = 'error'
@@ -380,18 +459,18 @@ async function handleDisableBrowserPush() {
     storedBrowserBindingId.value = getStoredWebPushBindingId()
     const [prefsResp, bindingsResp] = await Promise.all([
       getPreferences(),
-      listBindings().catch(() => []),
+      listBindings().catch(() => [] as BindingView[]),
     ])
     serverChannels.value = prefsResp?.channels || []
     bindings.value = normalizeBindings(bindingsResp)
-  } catch (err) {
+  } catch (err: unknown) {
     pushErrorMsg.value = formatErr(err)
   } finally {
     pushLoading.value = false
   }
 }
 
-async function handleUnlinkBinding(binding) {
+async function handleUnlinkBinding(binding: BindingView) {
   deletingBindingId.value = binding.binding_id
   try {
     if (binding.channel === 'webpush' && binding.binding_id === storedBrowserBindingId.value) {
@@ -402,11 +481,11 @@ async function handleUnlinkBinding(binding) {
     }
     const [prefsResp, bindingsResp] = await Promise.all([
       getPreferences(),
-      listBindings().catch(() => []),
+      listBindings().catch(() => [] as BindingView[]),
     ])
     serverChannels.value = prefsResp?.channels || []
     bindings.value = normalizeBindings(bindingsResp)
-  } catch (err) {
+  } catch (err: unknown) {
     saveError.value = formatErr(err)
   } finally {
     deletingBindingId.value = ''
@@ -417,13 +496,24 @@ onMounted(() => {
   loadData()
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  isUnmounted = true
+  loadSeq += 1
+  abortLoadController()
   clearTelegramTimers()
+  if (copyTimerId !== null) {
+    clearTimeout(copyTimerId)
+    copyTimerId = null
+  }
+  if (localeTimerId !== null) {
+    clearTimeout(localeTimerId)
+    localeTimerId = null
+  }
 })
 </script>
 
 <template>
-  <div class="w-full max-w-[960px] mx-auto px-gutter py-space-lg space-y-6">
+  <div class="w-full max-w-[960px] mx-auto px-3 sm:px-gutter py-space-lg space-y-6">
     <!-- Page Header -->
     <div class="flex flex-col gap-4">
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -445,7 +535,7 @@ onUnmounted(() => {
       <!-- Demo Preview Toggle for NOT_LINKED cards -->
       <div
         v-if="isDemoChannelMode"
-        class="self-start flex items-center gap-2.5 px-3.5 py-2 rounded-lg border border-outline-variant/40 bg-surface-container-low text-on-surface text-xs"
+        class="self-start flex items-center gap-2.5 px-3.5 py-2 rounded-[var(--radius-control)] border border-outline-variant/45 bg-surface-container-low text-on-surface text-xs"
       >
         <span class="material-symbols-outlined text-[18px] text-primary shrink-0" aria-hidden="true">
           visibility
@@ -465,14 +555,14 @@ onUnmounted(() => {
 
     <!-- Loading Skeleton -->
     <div v-else-if="loading" class="space-y-4">
-      <BaseSkeleton class="h-64 w-full rounded-xl" />
-      <BaseSkeleton class="h-24 w-full rounded-xl" />
+      <BaseSkeleton class="h-64 w-full rounded-[var(--radius-card)]" />
+      <BaseSkeleton class="h-24 w-full rounded-[var(--radius-card)]" />
     </div>
 
     <template v-else>
-      <!-- Card 1: What we notify you about -->
-      <section class="rounded-xl bg-surface-container-lowest border border-surface-container shadow-xs overflow-hidden">
-        <div class="p-5 sm:p-6 border-b border-surface-container">
+      <!-- Guided Section 1: What we notify you about -->
+      <section class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 shadow-card overflow-hidden">
+        <div class="p-4 sm:p-6 border-b border-outline-variant/35">
           <h2 class="font-headline-md text-lg font-bold text-on-surface">
             {{ session.t('notificationSettings.matrix.title') }}
           </h2>
@@ -485,7 +575,7 @@ onUnmounted(() => {
         <div class="hidden md:block overflow-x-auto">
           <table class="w-full text-left border-collapse">
             <thead>
-              <tr class="border-b border-surface-container bg-surface-container-low/60">
+              <tr class="border-b border-outline-variant/40 bg-surface-container-low/60">
                 <th class="py-3.5 px-6 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                   {{ session.t('notificationSettings.matrix.eventColumn') }}
                 </th>
@@ -504,7 +594,7 @@ onUnmounted(() => {
                 </th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-surface-container">
+            <tbody class="divide-y divide-outline-variant/35">
               <tr
                 v-for="ev in visibleEvents"
                 :key="ev"
@@ -523,18 +613,15 @@ onUnmounted(() => {
                   :key="ch"
                   class="py-4 px-4 text-center align-middle"
                 >
-                  <div class="inline-flex items-center justify-center gap-1.5">
+                  <div class="inline-flex items-center justify-center gap-1.5 min-h-[44px]">
                     <button
                       type="button"
                       role="switch"
+                      :data-testid="`matrix-switch-desktop-${ev}-${ch}`"
                       :aria-checked="Boolean(getCell(ev, ch)?.enabled)"
-                      :aria-label="`${session.t(`notificationSettings.events.${ev}.title`)} — ${session.t(`notificationSettings.channels.${ch}`)}`"
+                      :aria-label="cellAriaLabel(ev, ch)"
                       :disabled="isCellDisabled(ev, ch)"
-                      :title="
-                        getCell(ev, ch)?.mandatory
-                          ? session.t('notificationSettings.matrix.mandatoryTooltip')
-                          : getChannelReasonNote(ch) || ''
-                      "
+                      :title="cellTitle(ev, ch)"
                       class="relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary/40"
                       :class="[
                         getCell(ev, ch)?.enabled ? 'bg-primary' : 'bg-surface-container-high',
@@ -562,8 +649,8 @@ onUnmounted(() => {
           </table>
         </div>
 
-        <!-- Mobile Cards (375px) -->
-        <div class="md:hidden divide-y divide-surface-container">
+        <!-- Mobile Cards -->
+        <div class="md:hidden divide-y divide-outline-variant/35">
           <div v-for="ev in visibleEvents" :key="ev" class="p-4 space-y-3">
             <div>
               <div class="font-semibold text-sm text-on-surface">
@@ -573,11 +660,11 @@ onUnmounted(() => {
                 {{ session.t(`notificationSettings.events.${ev}.description`) }}
               </div>
             </div>
-            <div class="space-y-2.5 pt-1">
+            <div class="space-y-1.5 pt-1">
               <div
                 v-for="ch in NOTIFICATION_CHANNELS"
                 :key="ch"
-                class="flex items-center justify-between gap-3 py-1"
+                class="flex items-center justify-between gap-3 min-h-[44px]"
               >
                 <div>
                   <div class="text-sm text-on-surface">
@@ -587,7 +674,7 @@ onUnmounted(() => {
                     {{ getChannelReasonNote(ch) }}
                   </div>
                 </div>
-                <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-1.5 shrink-0">
                   <span
                     v-if="getCell(ev, ch)?.mandatory"
                     class="material-symbols-outlined text-[15px] text-on-surface-variant"
@@ -599,9 +686,12 @@ onUnmounted(() => {
                   <button
                     type="button"
                     role="switch"
+                    :data-testid="`matrix-switch-mobile-${ev}-${ch}`"
                     :aria-checked="Boolean(getCell(ev, ch)?.enabled)"
+                    :aria-label="cellAriaLabel(ev, ch)"
                     :disabled="isCellDisabled(ev, ch)"
-                    class="relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200"
+                    :title="cellTitle(ev, ch)"
+                    class="relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary/40"
                     :class="[
                       getCell(ev, ch)?.enabled ? 'bg-primary' : 'bg-surface-container-high',
                       isCellDisabled(ev, ch) ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer',
@@ -619,9 +709,9 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Matrix Footer Actions -->
+        <!-- Static Footer Status -->
         <div
-          class="px-5 py-4 bg-surface-container-low/50 border-t border-surface-container flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          class="px-4 sm:px-5 py-3.5 bg-surface-container-low/50 border-t border-outline-variant/35 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
         >
           <div class="text-xs text-on-surface-variant flex items-center gap-1.5">
             <span class="material-symbols-outlined text-[15px] shrink-0" aria-hidden="true">lock</span>
@@ -637,15 +727,16 @@ onUnmounted(() => {
             <button
               v-if="hasUnsavedChanges"
               type="button"
-              class="px-3.5 py-2 text-xs font-semibold text-on-surface bg-surface-container hover:bg-surface-container-high rounded-lg transition-colors cursor-pointer"
+              class="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-on-surface bg-surface-container hover:bg-surface-container-high rounded-[var(--radius-control)] transition-colors cursor-pointer"
               @click="handleCancelPreferences"
             >
               {{ session.t('common.cancel') }}
             </button>
             <button
               type="button"
+              data-testid="notification-save-btn"
               :disabled="!hasUnsavedChanges || saving"
-              class="px-4 py-2 text-xs font-semibold text-on-primary bg-primary rounded-lg hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity cursor-pointer"
+              class="min-h-[40px] px-4 py-2 text-xs font-semibold text-on-primary bg-primary rounded-[var(--radius-control)] hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
               @click="handleSavePreferences"
             >
               {{ saving ? session.t('common.saving') : session.t('common.saveChanges') }}
@@ -654,8 +745,36 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <!-- Card 2: Language of messages -->
-      <section class="rounded-xl bg-surface-container-lowest border border-surface-container shadow-xs p-5 sm:p-6">
+      <!-- Sticky Floating Unsaved Bar -->
+      <div
+        v-if="hasUnsavedChanges"
+        data-testid="notification-unsaved-sticky-bar"
+        class="sticky bottom-3 z-20 rounded-[var(--radius-card)] border border-primary/45 bg-surface-container-low/95 backdrop-blur-xs px-4 py-3 shadow-popover flex flex-wrap items-center justify-between gap-3"
+      >
+        <span class="text-xs font-semibold text-on-surface">
+          {{ session.t('notificationSettings.matrix.unsavedChangesCount', { count: pendingChanges.length }) }}
+        </span>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-on-surface bg-surface-container-lowest border border-outline-variant/60 hover:bg-surface-container rounded-[var(--radius-control)] cursor-pointer"
+            @click="handleCancelPreferences"
+          >
+            {{ session.t('common.cancel') }}
+          </button>
+          <button
+            type="button"
+            :disabled="saving"
+            class="min-h-[40px] px-4 py-2 text-xs font-semibold text-on-primary bg-primary rounded-[var(--radius-control)] hover:brightness-95 disabled:opacity-50 cursor-pointer"
+            @click="handleSavePreferences"
+          >
+            {{ saving ? session.t('common.saving') : session.t('common.saveChanges') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Guided Section 2: Language of messages -->
+      <section class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 shadow-card p-4 sm:p-6">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div class="space-y-1">
             <h2 class="font-headline-md text-lg font-bold text-on-surface flex items-center gap-2">
@@ -674,7 +793,7 @@ onUnmounted(() => {
               v-model="selectedLocale"
               :disabled="localeSaving"
               :aria-label="session.t('notificationSettings.language.title')"
-              class="rounded-lg border border-outline-variant/40 bg-surface-container-low px-3.5 py-2 text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+              class="min-h-[40px] rounded-[var(--radius-control)] border border-outline-variant/50 bg-surface-container-low px-3.5 py-2 text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
               @change="handleLocaleChange"
             >
               <option value="">{{ session.t('notificationSettings.language.buildingDefault') }}</option>
@@ -692,10 +811,10 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <!-- Card 3a: Telegram -->
+      <!-- Guided Section 3: Telegram -->
       <section
         v-if="showTelegramCard"
-        class="rounded-xl bg-surface-container-lowest border border-surface-container shadow-xs p-5 sm:p-6 space-y-4"
+        class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 shadow-card p-4 sm:p-6 space-y-4"
       >
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
@@ -723,7 +842,7 @@ onUnmounted(() => {
             <button
               type="button"
               :disabled="deletingBindingId === telegramBinding.binding_id"
-              class="px-3 py-1.5 text-xs font-semibold text-error hover:bg-error-container/30 rounded-lg transition-colors cursor-pointer"
+              class="min-h-[40px] px-3 py-1.5 text-xs font-semibold text-error hover:bg-error-container/30 rounded-[var(--radius-control)] transition-colors cursor-pointer"
               @click="handleUnlinkBinding(telegramBinding)"
             >
               {{ session.t('notificationSettings.bindings.unlink') }}
@@ -733,8 +852,9 @@ onUnmounted(() => {
           <button
             v-else-if="!telegramLink"
             type="button"
+            data-testid="telegram-create-code-btn"
             :disabled="telegramLoading"
-            class="px-4 py-2 text-xs font-semibold text-on-primary bg-primary hover:opacity-95 rounded-lg disabled:opacity-50 transition-opacity self-start sm:self-auto cursor-pointer"
+            class="min-h-[40px] px-4 py-2 text-xs font-semibold text-on-primary bg-primary hover:brightness-95 rounded-[var(--radius-control)] disabled:opacity-50 transition-all self-start sm:self-auto cursor-pointer"
             @click="handleCreateTelegramCode"
           >
             {{
@@ -749,18 +869,20 @@ onUnmounted(() => {
           {{ telegramError }}
         </div>
 
-        <!-- Active Link Code Flow -->
+        <!-- Active Link Code Flow (only renders external anchor when URL passes safeHttpUrl!) -->
         <div
           v-if="telegramLink && !telegramBinding"
-          class="rounded-xl bg-surface-container-low border border-surface-container p-4 space-y-3"
+          class="rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/45 p-4 space-y-3"
         >
           <div v-if="telegramSecondsLeft > 0" class="space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <a
-                :href="telegramLink.deep_link"
+                v-if="safeTelegramDeepLink"
+                data-testid="telegram-deep-link"
+                :href="safeTelegramDeepLink"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-on-primary bg-primary hover:opacity-95 rounded-lg transition-opacity"
+                class="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-on-primary bg-primary hover:brightness-95 rounded-[var(--radius-control)] transition-all"
               >
                 <span>{{ session.t('notificationSettings.telegram.openTelegram') }}</span>
                 <span class="material-symbols-outlined text-[16px]" aria-hidden="true">
@@ -781,15 +903,15 @@ onUnmounted(() => {
               {{ session.t('notificationSettings.telegram.manualHint') }}
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <code
-                class="px-3 py-1.5 rounded-lg bg-surface-container-lowest border border-outline-variant/40 font-mono text-sm text-on-surface select-all"
+                class="px-3 py-1.5 rounded-[var(--radius-control)] bg-surface-container-lowest border border-outline-variant/45 font-mono text-sm text-on-surface select-all"
               >
                 /start {{ telegramLink.code }}
               </code>
               <button
                 type="button"
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-on-surface bg-surface-container hover:bg-surface-container-high rounded-lg transition-colors cursor-pointer"
+                class="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-on-surface bg-surface-container hover:bg-surface-container-high rounded-[var(--radius-control)] transition-colors cursor-pointer"
                 @click="copyStartCommand"
               >
                 <span class="material-symbols-outlined text-[15px]" aria-hidden="true">
@@ -812,7 +934,7 @@ onUnmounted(() => {
             </span>
             <button
               type="button"
-              class="px-3.5 py-1.5 text-xs font-semibold text-on-primary bg-primary hover:opacity-95 rounded-lg transition-opacity cursor-pointer"
+              class="min-h-[40px] px-3.5 py-1.5 text-xs font-semibold text-on-primary bg-primary hover:brightness-95 rounded-[var(--radius-control)] transition-all cursor-pointer"
               @click="handleCreateTelegramCode"
             >
               {{ session.t('notificationSettings.telegram.getNewCode') }}
@@ -821,10 +943,10 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <!-- Card 3b: This Browser (WebPush) -->
+      <!-- Guided Section 4: This Browser (WebPush) -->
       <section
         v-if="showWebPushCard"
-        class="rounded-xl bg-surface-container-lowest border border-surface-container shadow-xs p-5 sm:p-6 space-y-3"
+        class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 shadow-card p-4 sm:p-6 space-y-3"
       >
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
@@ -852,7 +974,7 @@ onUnmounted(() => {
             <button
               type="button"
               :disabled="pushLoading"
-              class="px-3 py-1.5 text-xs font-semibold text-error hover:bg-error-container/30 rounded-lg transition-colors cursor-pointer"
+              class="min-h-[40px] px-3 py-1.5 text-xs font-semibold text-error hover:bg-error-container/30 rounded-[var(--radius-control)] transition-colors cursor-pointer"
               @click="handleDisableBrowserPush"
             >
               {{ session.t('notificationSettings.webpush.turnOff') }}
@@ -863,7 +985,7 @@ onUnmounted(() => {
             v-else
             type="button"
             :disabled="pushLoading"
-            class="px-4 py-2 text-xs font-semibold text-on-primary bg-primary hover:opacity-95 rounded-lg disabled:opacity-50 transition-opacity self-start sm:self-auto cursor-pointer"
+            class="min-h-[40px] px-4 py-2 text-xs font-semibold text-on-primary bg-primary hover:brightness-95 rounded-[var(--radius-control)] disabled:opacity-50 transition-all self-start sm:self-auto cursor-pointer"
             @click="handleEnableBrowserPush"
           >
             {{
@@ -885,9 +1007,9 @@ onUnmounted(() => {
         </p>
       </section>
 
-      <!-- Card 4: Linked chats and devices -->
-      <section class="rounded-xl bg-surface-container-lowest border border-surface-container shadow-xs overflow-hidden">
-        <div class="p-5 sm:p-6 border-b border-surface-container">
+      <!-- Guided Section 5: Linked chats and devices -->
+      <section class="rounded-[var(--radius-card)] bg-surface-container-lowest border border-outline-variant/45 shadow-card overflow-hidden">
+        <div class="p-4 sm:p-6 border-b border-outline-variant/35">
           <h2 class="font-headline-md text-lg font-bold text-on-surface">
             {{ session.t('notificationSettings.bindings.title') }}
           </h2>
@@ -900,7 +1022,7 @@ onUnmounted(() => {
           {{ session.t('notificationSettings.bindings.empty') }}
         </div>
 
-        <ul v-else class="divide-y divide-surface-container">
+        <ul v-else class="divide-y divide-outline-variant/35">
           <li
             v-for="b in bindings"
             :key="b.binding_id"
@@ -908,7 +1030,7 @@ onUnmounted(() => {
           >
             <div class="flex items-center gap-3 min-w-0">
               <div
-                class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-on-surface shrink-0"
+                class="w-9 h-9 rounded-[var(--radius-control)] bg-surface-container flex items-center justify-center text-on-surface shrink-0"
               >
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">
                   {{ b.channel === 'telegram' ? 'send' : 'devices' }}
@@ -944,7 +1066,7 @@ onUnmounted(() => {
             <button
               type="button"
               :disabled="deletingBindingId === b.binding_id"
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-error hover:bg-error-container/30 rounded-lg disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+              class="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-error hover:bg-error-container/30 rounded-[var(--radius-control)] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
               @click="handleUnlinkBinding(b)"
             >
               <span class="material-symbols-outlined text-[16px]" aria-hidden="true">
@@ -956,5 +1078,17 @@ onUnmounted(() => {
         </ul>
       </section>
     </template>
+
+    <!-- Unsaved Matrix Changes Navigation Confirmation -->
+    <BaseConfirmDialog
+      :open="showLeaveModal"
+      :title="session.t('notificationSettings.matrix.discardLeaveTitle')"
+      :message="session.t('notificationSettings.matrix.discardLeaveBody')"
+      :confirm-label="session.t('notificationSettings.matrix.discardLeaveConfirm')"
+      :cancel-label="session.t('notificationSettings.matrix.discardLeaveCancel')"
+      tone="danger"
+      @confirm="confirmLeave"
+      @cancel="cancelLeave"
+    />
   </div>
 </template>

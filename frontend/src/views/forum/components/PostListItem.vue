@@ -1,7 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import type { PostView } from '@/api/schema.js'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import PostOriginBadge from '@/components/domain/PostOriginBadge.vue'
 import TranslateButton from '@/components/domain/TranslateButton.vue'
@@ -11,26 +12,27 @@ import { formatDateTime } from '@/utils/dates.js'
 import { isPostHidden, isPostHideable } from '@/utils/communication.js'
 import { formatTargetScopeLabel } from '@/utils/objectName.js'
 
-const props = defineProps({
-  post: {
-    type: Object,
-    required: true,
+const props = withDefaults(
+  defineProps<{
+    post: PostView
+    selected?: boolean
+    moderating?: boolean
+    moderationDisabled?: boolean
+  }>(),
+  {
+    selected: false,
+    moderating: false,
+    moderationDisabled: false,
   },
-  selected: {
-    type: Boolean,
-    default: false,
-  },
-  moderating: {
-    type: Boolean,
-    default: false,
-  },
-  moderationDisabled: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
-const emit = defineEmits(['select', 'open-detail', 'delete-post', 'hide-post', 'unhide-post'])
+const emit = defineEmits<{
+  select: [post: PostView]
+  'open-detail': [post: PostView]
+  'delete-post': [post: PostView]
+  'hide-post': [post: PostView]
+  'unhide-post': [post: PostView]
+}>()
 const session = useSessionStore()
 const { canDeleteForumTopic, canModerateForum } = useRole()
 
@@ -71,8 +73,8 @@ const categoryLabel = computed(() => {
   }
 })
 
-const categoryTone = computed(() => {
-  if (props.post.post_type === 'OFFICIAL_NOTICE') return 'primary'
+const categoryTone = computed<'warning' | 'neutral'>(() => {
+  if (props.post.post_type === 'OFFICIAL_NOTICE') return 'neutral'
   if (props.post.category === 'MAINTENANCE' || props.post.category === 'WATER_SHUTOFF') return 'warning'
   return 'neutral'
 })
@@ -137,7 +139,7 @@ const displayTimestamp = computed(() => {
           class="p-1 rounded text-on-surface-variant hover:text-warning hover:bg-warning-container/30 transition-colors disabled:opacity-50"
           :title="hidden ? session.t('forum.unhideBtn') : session.t('forum.hideBtn')"
           :aria-label="hidden ? session.t('forum.unhideBtn') : session.t('forum.hideBtn')"
-          @click.stop="emit(hidden ? 'unhide-post' : 'hide-post', post)"
+          @click.stop="hidden ? emit('unhide-post', post) : emit('hide-post', post)"
         >
           <span class="material-symbols-outlined text-[15px]" aria-hidden="true">
             {{ hidden ? 'visibility' : 'visibility_off' }}

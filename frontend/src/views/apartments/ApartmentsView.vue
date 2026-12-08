@@ -1,8 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { listApartments } from '@/api/endpoints/property.js'
+import type { ApartmentSummary } from '@/api/schema.js'
 import {
   formatBadgeObjectToken,
   formatObjectArea,
@@ -14,13 +15,13 @@ import ErrorCard from '@/components/domain/ErrorCard.vue'
 const router = useRouter()
 const session = useSessionStore()
 
-const apartments = ref([])
+const apartments = ref<ApartmentSummary[]>([])
 const loading = ref(false)
-const loadError = ref(null)
-const selectedEntrance = ref('ALL')
-const occupancyFilter = ref('ALL') // 'ALL' | 'OCCUPIED' | 'EMPTY'
+const loadError = ref<unknown>(null)
+const selectedEntrance = ref<string>('ALL')
+const occupancyFilter = ref<'ALL' | 'OCCUPIED' | 'EMPTY'>('ALL')
 const searchQuery = ref('')
-const viewMode = ref('cards') // 'cards' | 'table'
+const viewMode = ref<'cards' | 'table'>('cards')
 const currentPage = ref(1)
 const perPage = ref(24)
 
@@ -42,7 +43,7 @@ const isBoardOrChairman = computed(() =>
   ['CHAIRMAN', 'BOARD'].includes(session.me?.building_role || ''),
 )
 
-function isEmptyApartment(apt) {
+function isEmptyApartment(apt: ApartmentSummary) {
   return (
     (apt.owner_count || 0) === 0 &&
     (apt.tenant_count || 0) === 0 &&
@@ -50,14 +51,14 @@ function isEmptyApartment(apt) {
   )
 }
 
-function objectBadgeText(apt) {
+function objectBadgeText(apt: ApartmentSummary) {
   const kind = apt.apartment_kind || 'APARTMENT'
   if (kind === 'APARTMENT') return apt.apartment_number
   return formatBadgeObjectToken(kind, apt.apartment_number)
 }
 
 const entrances = computed(() => {
-  const set = new Set()
+  const set = new Set<number>()
   for (const apt of apartments.value) {
     if (apt.entrance != null) set.add(apt.entrance)
   }

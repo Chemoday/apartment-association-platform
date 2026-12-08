@@ -1,6 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type { DocumentUploadOptions, DocumentView, PostView } from '@/api/schema.js'
 import { useRole } from '@/composables/useRole.js'
 import { listPosts } from '@/api/endpoints/communication.js'
 import { listPeriods } from '@/api/endpoints/meters.js'
@@ -15,26 +17,58 @@ import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import ForbiddenView from '@/views/errors/ForbiddenView.vue'
 
+interface ReportPeriodItem {
+  code: string
+  status: string
+  due_date?: string | null
+}
+
 const DOCUMENTS_PAGE_SIZE = 50
+type ViewMode = 'split' | 'table'
+const VIEW_MODE_STORAGE_KEY = 'kortermaja_documents_view_mode'
+
+function readStoredViewMode(): ViewMode {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY)
+      if (saved === 'split' || saved === 'table') return saved
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'split'
+}
 
 const session = useSessionStore()
 const { canViewMatrix } = useRole()
+const viewMode = ref<ViewMode>(readStoredViewMode())
 
-const notices = ref([])
-const periods = ref([
+function setViewMode(mode: ViewMode) {
+  viewMode.value = mode
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode)
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+const notices = ref<PostView[]>([])
+const periods = ref<ReportPeriodItem[]>([
   { code: '2026-10', status: 'OPEN_FOR_RESIDENTS' },
   { code: '2026-09', status: 'LOCKED' },
   { code: '2026-08', status: 'LOCKED' },
 ])
 const loading = ref(false)
-const error = ref(null)
+const error = ref<unknown>(null)
 
-const documents = ref([])
+const documents = ref<DocumentView[]>([])
 const docsLoading = ref(false)
-const docsError = ref(null)
+const docsError = ref<unknown>(null)
 const selectedCategory = ref('')
 const docsOffset = ref(0)
-function defaultUploadOptions() {
+function defaultUploadOptions(): DocumentUploadOptions {
   return {
     can_upload: false,
     audiences: [],
@@ -43,23 +77,23 @@ function defaultUploadOptions() {
   }
 }
 
-const uploadOptions = ref(defaultUploadOptions())
+const uploadOptions = ref<DocumentUploadOptions>(defaultUploadOptions())
 
 const uploadModalOpen = ref(false)
-const editingDocument = ref(null)
+const editingDocument = ref<DocumentView | null>(null)
 const feedbackMessage = ref('')
 
 let isUnmounted = false
 let pageLoadSeq = 0
 let docsLoadSeq = 0
-let pageController = null
-let docsController = null
+let pageController: AbortController | null = null
+let docsController: AbortController | null = null
 
 const docsPage = computed(() => Math.floor(docsOffset.value / DOCUMENTS_PAGE_SIZE) + 1)
 const canLoadPrevDocs = computed(() => docsOffset.value > 0)
 const hasMoreDocs = computed(() => documents.value.length >= DOCUMENTS_PAGE_SIZE)
 
-function abortController(ctrl) {
+function abortController(ctrl: AbortController | null) {
   if (ctrl) {
     try {
       ctrl.abort()
@@ -69,11 +103,12 @@ function abortController(ctrl) {
   }
 }
 
-function isAbortErr(err) {
+function isAbortErr(err: unknown) {
+  const apiErr = asApiErrorLike(err)
   return (
-    err?.name === 'AbortError' ||
-    err?.errorCode === 'REQUEST_ABORTED' ||
-    err?.errorCode === 'UPLOAD_ABORTED'
+    apiErr.name === 'AbortError' ||
+    apiErr.errorCode === 'REQUEST_ABORTED' ||
+    apiErr.errorCode === 'UPLOAD_ABORTED'
   )
 }
 
@@ -196,7 +231,7 @@ async function loadDocumentsData() {
   await docsPromise
 }
 
-function handleCategoryChange(nextCategory) {
+function handleCategoryChange(nextCategory: string) {
   selectedCategory.value = nextCategory || ''
   docsOffset.value = 0
   loadDocumentsOnly({ preserveFeedback: false })
@@ -244,7 +279,9 @@ watch(
 )
 
 const isForbidden = computed(
-  () => error.value?.status === 403 || docsError.value?.status === 403,
+  () =>
+    (error.value != null && asApiErrorLike(error.value).status === 403) ||
+    (docsError.value != null && asApiErrorLike(docsError.value).status === 403),
 )
 
 onMounted(() => {
@@ -263,18 +300,65 @@ onBeforeUnmount(() => {
 <template>
   <ForbiddenView v-if="isForbidden" />
 
-  <div v-else class="w-full max-w-[1280px] mx-auto px-gutter py-space-lg space-y-6">
-    <div>
-      <span class="text-[11px] font-bold uppercase tracking-widest text-primary block mb-1">
-        {{ session.buildingName }} • Reg {{ session.buildingRegistryCode }}
-      </span>
-      <h1 class="text-2xl sm:text-3xl font-bold text-on-surface tracking-tight">
-        {{ session.t('documents.title') }}
-      </h1>
-      <p class="text-sm text-on-surface-variant mt-1">
-        {{ session.t('documents.subtitle') }}
-      </p>
-    </div>
+  <div v-else class="w-full max-w-[1280px] mx-auto px-3 sm:px-gutter py-space-lg space-y-6">
+    <header class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between border-b border-outline-variant/45 pb-4">
+      <div>
+        <span
+          v-if="session.buildingName || session.buildingRegistryCode"
+          class="text-[11px] font-bold uppercase tracking-widest text-primary block mb-1"
+        >
+          {{ session.buildingName }}
+          <template v-if="session.buildingRegistryCode">
+            <template v-if="session.buildingName"> • </template>
+            {{ session.t('common.reg') }} {{ session.buildingRegistryCode }}
+          </template>
+        </span>
+        <h1 class="font-headline-xl text-2xl sm:text-3xl font-bold text-on-surface tracking-tight">
+          {{ session.t('documents.title') }}
+        </h1>
+        <p class="text-sm text-on-surface-variant mt-1">
+          {{ session.t('documents.subtitle') }}
+        </p>
+      </div>
+
+      <div
+        data-testid="documents-view-mode-switcher"
+        role="group"
+        :aria-label="session.t('documents.viewModeLabel')"
+        class="inline-flex items-center gap-1 p-1 rounded-[var(--radius-control)] bg-surface-container-low border border-outline-variant/50 self-start lg:self-auto"
+      >
+        <button
+          type="button"
+          data-testid="documents-mode-split"
+          :aria-pressed="viewMode === 'split'"
+          class="px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+          :class="
+            viewMode === 'split'
+              ? 'bg-primary text-on-primary shadow-xs'
+              : 'text-on-surface-variant hover:text-on-surface'
+          "
+          @click="setViewMode('split')"
+        >
+          <span class="material-symbols-outlined text-[15px]">vertical_split</span>
+          <span>{{ session.t('documents.viewModeSplit') }}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="documents-mode-table"
+          :aria-pressed="viewMode === 'table'"
+          class="px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+          :class="
+            viewMode === 'table'
+              ? 'bg-primary text-on-primary shadow-xs'
+              : 'text-on-surface-variant hover:text-on-surface'
+          "
+          @click="setViewMode('table')"
+        >
+          <span class="material-symbols-outlined text-[15px]">table_rows</span>
+          <span>{{ session.t('documents.viewModeTable') }}</span>
+        </button>
+      </div>
+    </header>
 
     <BaseSkeleton v-if="loading" :lines="3" />
 
@@ -296,6 +380,7 @@ onBeforeUnmount(() => {
         :documents="documents"
         :upload-options="uploadOptions"
         :selected-category="selectedCategory"
+        :view-mode="viewMode"
         :loading="docsLoading"
         :error="docsError"
         :page="docsPage"

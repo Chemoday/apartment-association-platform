@@ -14,6 +14,8 @@ import {
 import {
   createDemoEeBuildingFactsForCode,
   createDemoRegistryCandidates,
+} from '../../mocks/domains/buildingPassportDemo.js';
+import {
   normalizeRegistrySearchQuery,
   REGISTRY_CODE_PATTERN,
   REGISTRY_QUERY_MAX_LENGTH,
@@ -26,6 +28,7 @@ export async function handlePropertyRoutes(ctx: RouteContext<SeedUser>): Promise
     // 2. GET /api/v1/property/me
     if (pathname === '/api/v1/property/me' && method === 'GET') {
       const userMems = membershipsByUser[user.user_id] || [];
+      const personRec = serverStore.buildingUsersStore.find((p) => p.user_id === user.user_id);
       return sendJson(res, 200, {
         user_id: user.user_id,
         building_id: BUILDING_ID,
@@ -33,6 +36,7 @@ export async function handlePropertyRoutes(ctx: RouteContext<SeedUser>): Promise
         privacy_display_mode: userMems[0]?.privacy_display_mode || 'FULL_NAME',
         locale: userLocales[user.user_id] ?? null,
         shared_access: computeMockSharedAccess(userMems),
+        account_close_due_at: personRec?.account_close_due_at ?? null,
         memberships: userMems,
       });
     }

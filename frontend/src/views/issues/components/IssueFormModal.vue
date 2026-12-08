@@ -1,7 +1,18 @@
-<script setup>
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+<script setup lang="ts">
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  IssueCategory,
+  IssueEdit,
+  IssueForm,
+  IssuePhoto,
+  IssueReport,
+  IssueSummary,
+  IssueView,
+  ValidationErrorItem,
+} from '@/api/schema.js'
 import { useRole } from '@/composables/useRole.js'
 import { localizeError } from '@/locales/index.js'
 import {
@@ -31,8 +42,9 @@ import {
   scaleQueuedPhotoItem,
   uploadQueuedPhotoItem,
 } from '@/utils/issuePhotoQueue.js'
+import type { PostCreateAbortReason, QueuedPhotoItem } from '@/utils/issuePhotoQueue.js'
 
-function createDefaultFormMeta() {
+function createDefaultFormMeta(): IssueForm {
   return {
     urgent_enabled: false,
     uploads_enabled: true,
@@ -41,22 +53,24 @@ function createDefaultFormMeta() {
   }
 }
 
-const props = defineProps({
-  open: {
-    type: Boolean,
-    default: false,
+const props = withDefaults(
+  defineProps<{
+    open?: boolean
+    mode?: 'create' | 'edit'
+    issue?: IssueView | null
+  }>(),
+  {
+    open: false,
+    mode: 'create',
+    issue: null,
   },
-  mode: {
-    type: String,
-    default: 'create', // 'create' | 'edit'
-  },
-  issue: {
-    type: Object,
-    default: null,
-  },
-})
+)
 
-const emit = defineEmits(['close', 'saved', 'followed'])
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'saved', issue: IssueView): void
+  (e: 'followed', issue: IssueView): void
+}>()
 
 const session = useSessionStore()
 const { isChairman, isBoard } = useRole()
@@ -66,10 +80,18 @@ const isLoadingMeta = ref(false)
 const metaLoadFailed = ref(false)
 const isSubmitting = ref(false)
 const followingIssueId = ref('')
-const formMeta = ref(createDefaultFormMeta())
-const openIssuesForCheck = ref([])
+const formMeta = ref<IssueForm>(createDefaultFormMeta())
+const openIssuesForCheck = ref<IssueSummary[]>([])
 
-const draft = ref({
+const draft = ref<{
+  category: IssueCategory
+  entrance: string
+  place: string
+  title: string
+  description: string
+  urgent: boolean
+  apartment_id: string
+}>({
   category: 'LIGHTING',
   entrance: '',
   place: '',
@@ -79,17 +101,17 @@ const draft = ref({
   apartment_id: '',
 })
 
-const fieldErrors = ref({})
+const fieldErrors = ref<Record<string, string>>({})
 const apiError = ref('')
 const rateLimitSeconds = ref(0)
 
 // #020 Photo upload queue state (create mode)
-const cameraInputRef = ref(null)
-const galleryInputRef = ref(null)
-const queuedPhotos = ref([])
+const cameraInputRef = ref<HTMLInputElement | null>(null)
+const galleryInputRef = ref<HTMLInputElement | null>(null)
+const queuedPhotos = ref<QueuedPhotoItem[]>([])
 const photoPickError = ref('')
-const createdIssue = ref(null)
-const postCreateAbortReason = ref('') // '' | 'UPLOADS_DISABLED' | 'ISSUE_ENDED' | 'PHOTO_LIMIT_REACHED' | 'FORBIDDEN'
+const createdIssue = ref<IssueView | null>(null)
+const postCreateAbortReason = ref<PostCreateAbortReason>('')
 
 const isFormUploadsEnabled = computed(() => isUploadsEnabledInForm(formMeta.value))
 const hasAnyUploadedPhoto = computed(() =>
@@ -111,10 +133,10 @@ const remainingPhotoSlots = computed(() =>
 
 let isUnmounted = false
 let submissionEpoch = 0
-let modalAbortController = null
-const scalingControllers = new Map()
+let modalAbortController: AbortController | null = null
+const scalingControllers = new Map<string, AbortController>()
 
-function abortScalingItem(localId) {
+function abortScalingItem(localId: string) {
   const ctrl = scalingControllers.get(localId)
   if (ctrl) {
     try {
@@ -154,11 +176,11 @@ function clearQueuedPhotos() {
   photoPickError.value = ''
 }
 
-function getQueuedPhoto(localId) {
+function getQueuedPhoto(localId: string) {
   return queuedPhotos.value.find((q) => q.localId === localId)
 }
 
-function updateQueuedPhoto(localId, patch) {
+function updateQueuedPhoto(localId: string, patch: Partial<QueuedPhotoItem>) {
   const idx = queuedPhotos.value.findIndex((q) => q.localId === localId)
   if (idx === -1) return
   const next = [...queuedPhotos.value]
@@ -166,7 +188,7 @@ function updateQueuedPhoto(localId, patch) {
   queuedPhotos.value = next
 }
 
-function removeQueuedPhoto(localId) {
+function removeQueuedPhoto(localId: string) {
   abortScalingItem(localId)
   const target = queuedPhotos.value.find((q) => q.localId === localId)
   if (target?.previewUrl) {
@@ -176,8 +198,8 @@ function removeQueuedPhoto(localId) {
   photoPickError.value = ''
 }
 
-async function handleModalPhotoChange(event) {
-  const input = event.target
+async function handleModalPhotoChange(event: Event) {
+  const input = event.target as HTMLInputElement | null
   const files = Array.from(input?.files || [])
   if (input) input.value = ''
   if (
@@ -224,7 +246,7 @@ async function handleModalPhotoChange(event) {
   }
 }
 
-async function uploadSingleQueuedPhoto(issueId, localId, signal) {
+async function uploadSingleQueuedPhoto(issueId: string, localId: string, signal?: AbortSignal) {
   const result = await uploadQueuedPhotoItem(issueId, localId, {
     getItem: getQueuedPhoto,
     updateItem: updateQueuedPhoto,
@@ -232,12 +254,20 @@ async function uploadSingleQueuedPhoto(issueId, localId, signal) {
     tFn: session.t,
     lang: session.lang,
   })
-  if (result.ok && result.photo && createdIssue.value?.id === issueId) {
+  if (result.ok && result.photo?.id && createdIssue.value?.id === issueId) {
     const existing = Array.isArray(createdIssue.value.photos) ? createdIssue.value.photos : []
-    if (!existing.some((p) => p.id === result.photo.id)) {
+    const uploadedPhoto: IssuePhoto = {
+      id: result.photo.id,
+      width: result.photo.width ?? null,
+      height: result.photo.height ?? null,
+      created_at: result.photo.created_at ?? '',
+      mine: Boolean(result.photo.mine),
+      can_delete: Boolean(result.photo.can_delete),
+    }
+    if (!existing.some((p) => p.id === uploadedPhoto.id)) {
       createdIssue.value = {
         ...createdIssue.value,
-        photos: [...existing, result.photo],
+        photos: [...existing, uploadedPhoto],
       }
     }
   } else if (result.removed) {
@@ -248,7 +278,7 @@ async function uploadSingleQueuedPhoto(issueId, localId, signal) {
   return result
 }
 
-async function handleRetryModalPhoto(localId) {
+async function handleRetryModalPhoto(localId: string) {
   if (
     !createdIssue.value?.id ||
     postCreateAbortReason.value !== '' ||
@@ -299,8 +329,8 @@ function finishAfterPartialUpload() {
   }
 }
 
-const apartmentLabelById = computed(() => {
-  const map = {}
+const apartmentLabelById = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {}
   for (const m of session.memberships || []) {
     map[m.apartment_id] = objectName(m.apartment_kind, m.apartment_number, session.t)
   }
@@ -373,17 +403,19 @@ async function initializeForm({ preserveDraft = false } = {}) {
 
   isLoadingMeta.value = true
   const initEpoch = submissionEpoch
+  modalAbortController = new AbortController()
+  const initSignal = modalAbortController.signal
   try {
     const [meta, openList] = await Promise.all([
-      getIssueForm(),
+      getIssueForm({ signal: initSignal }),
       props.mode === 'create'
-        ? listIssues({ status: 'OPEN', limit: 100 }).catch(() => [])
+        ? listIssues({ status: 'OPEN', limit: 100, signal: initSignal }).catch(() => [])
         : Promise.resolve([]),
     ])
-    if (isUnmounted || !props.open || initEpoch !== submissionEpoch) return
+    if (isUnmounted || !props.open || initEpoch !== submissionEpoch || initSignal.aborted) return
     formMeta.value = {
       urgent_enabled: Boolean(meta?.urgent_enabled),
-      uploads_enabled: isUploadsEnabledInForm(meta),
+      uploads_enabled: isUploadsEnabledInForm(meta as unknown as Record<string, unknown>),
       apartment_ids: Array.isArray(meta?.apartment_ids) ? meta.apartment_ids : [],
       entrances:
         Array.isArray(meta?.entrances) && meta.entrances.length > 0 ? meta.entrances : [1, 2],
@@ -403,9 +435,10 @@ async function initializeForm({ preserveDraft = false } = {}) {
         formMeta.value.apartment_ids[0]
     }
   } catch (err) {
-    if (isUnmounted || !props.open || initEpoch !== submissionEpoch) return
+    const apiErr = asApiErrorLike(err)
+    if (isUnmounted || !props.open || initEpoch !== submissionEpoch || apiErr.errorCode === 'REQUEST_ABORTED') return
     metaLoadFailed.value = true
-    apiError.value = localizeError(err, session.lang)
+    apiError.value = localizeError(apiErr, session.lang)
   } finally {
     if (initEpoch === submissionEpoch) {
       isLoadingMeta.value = false
@@ -413,9 +446,47 @@ async function initializeForm({ preserveDraft = false } = {}) {
   }
 }
 
+const showDiscardConfirm = ref(false)
+
+const isDraftDirty = computed(() => {
+  if (props.mode === 'edit' && props.issue) {
+    const originalEntrance =
+      props.issue.entrance !== null && props.issue.entrance !== undefined
+        ? String(props.issue.entrance)
+        : ''
+    return (
+      draft.value.title !== (props.issue.title || '') ||
+      draft.value.place !== (props.issue.place || '') ||
+      draft.value.description !== (props.issue.description || '') ||
+      draft.value.category !== props.issue.category ||
+      draft.value.entrance !== originalEntrance
+    )
+  }
+  return (
+    draft.value.title.trim().length > 0 ||
+    draft.value.place.trim().length > 0 ||
+    draft.value.description.trim().length > 0 ||
+    queuedPhotos.value.length > 0
+  )
+})
+
+function onModalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && props.open) {
+    event.preventDefault()
+    handleModalClose()
+  }
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', onModalKeydown)
+  }
+})
+
 watch(
   () => [props.open, props.mode, props.issue?.id, session.actingUserId],
   ([isOpen]) => {
+    showDiscardConfirm.value = false
     if (isOpen) {
       initializeForm()
     } else {
@@ -437,11 +508,53 @@ watch(
 onBeforeUnmount(() => {
   isUnmounted = true
   submissionEpoch += 1
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', onModalKeydown)
+  }
   resetModalAbortController()
   clearQueuedPhotos()
 })
 
-async function handleFollowExisting(existingIssue) {
+function applyBackendFieldErrors(err: unknown): boolean {
+  const apiErr = asApiErrorLike(err)
+  const items: ValidationErrorItem[] = Array.isArray(apiErr.fieldErrors)
+    ? apiErr.fieldErrors
+    : Array.isArray(apiErr.payload?.errors)
+      ? (apiErr.payload.errors as ValidationErrorItem[])
+      : []
+  if (items.length === 0) return false
+  const nextErrors: Record<string, string> = {}
+  for (const item of items) {
+    const loc = Array.isArray(item?.loc) ? String(item.loc[item.loc.length - 1] ?? '') : ''
+    if (!loc) continue
+    if (loc === 'title') nextErrors.title = String(item.message || 'TITLE_REQUIRED')
+    else if (loc === 'place') nextErrors.place = String(item.message || 'PLACE_TOO_LONG')
+    else if (loc === 'description') nextErrors.description = String(item.message || 'DESCRIPTION_TOO_LONG')
+    else if (loc === 'apartment_id') nextErrors.apartment_id = String(item.message || 'APARTMENT_REQUIRED')
+    else nextErrors[loc] = String(item.message || 'VALIDATION_ERROR')
+  }
+  if (Object.keys(nextErrors).length > 0) {
+    fieldErrors.value = nextErrors
+    return true
+  }
+  return false
+}
+
+function resolveFieldErrorText(field: string, codeOrMsg: string): string {
+  const key = `issues.form.errors.${codeOrMsg}`
+  const translated = session.t(key)
+  if (translated && translated !== key) return translated
+  return codeOrMsg || session.t(`issues.form.errors.${field.toUpperCase()}_REQUIRED`)
+}
+
+function clearFieldError(field: string) {
+  if (fieldErrors.value[field]) {
+    const next = { ...fieldErrors.value }
+    delete next[field]
+    fieldErrors.value = next
+  }
+}
+async function handleFollowExisting(existingIssue: IssueSummary) {
   if (!existingIssue?.id || followingIssueId.value || isCloseLocked.value) return
   followingIssueId.value = existingIssue.id
   apiError.value = ''
@@ -452,7 +565,7 @@ async function handleFollowExisting(existingIssue) {
     emit('followed', updated)
   } catch (err) {
     if (isUnmounted || !props.open || followEpoch !== submissionEpoch) return
-    apiError.value = localizeError(err, session.lang)
+    apiError.value = localizeError(asApiErrorLike(err), session.lang)
   } finally {
     if (followEpoch === submissionEpoch) {
       followingIssueId.value = ''
@@ -507,18 +620,25 @@ async function handleSubmit() {
           ? null
           : Number(draft.value.entrance)
 
-      const updated = await editIssue(props.issue.id, {
+      const editPayload: IssueEdit = {
         category: draft.value.category,
         entrance: entranceVal,
-        place: place || null,
         title,
         description,
-      })
+      }
+      if (place) {
+        editPayload.place = place
+      }
+      const updated = await editIssue(props.issue.id, editPayload)
       if (isUnmounted || !props.open || editEpoch !== submissionEpoch) return
       emit('saved', updated)
     } catch (err) {
       if (isUnmounted || !props.open || editEpoch !== submissionEpoch) return
-      apiError.value = localizeError(err, session.lang)
+      const apiErr = asApiErrorLike(err)
+      if (apiErr.errorCode === 'VALIDATION_ERROR') {
+        applyBackendFieldErrors(err)
+      }
+      apiError.value = localizeError(apiErr, session.lang)
     } finally {
       if (editEpoch === submissionEpoch) {
         isSubmitting.value = false
@@ -552,7 +672,7 @@ async function handleSubmit() {
   }
 
   try {
-    const created = await createIssue(payloadToSend, { signal })
+    const created = await createIssue(payloadToSend as IssueReport, { signal })
     if (isUnmounted || !props.open || submitEpoch !== submissionEpoch || signal.aborted) {
       return
     }
@@ -568,7 +688,12 @@ async function handleSubmit() {
       return
     }
 
-    if (!canQueuePhotoUploadsAfterCreate(created, uploadableIds.length)) {
+    if (
+      !canQueuePhotoUploadsAfterCreate(
+        created as unknown as Record<string, unknown>,
+        uploadableIds.length,
+      )
+    ) {
       postCreateAbortReason.value = 'UPLOADS_DISABLED'
       createdIssue.value = created
       return
@@ -609,21 +734,25 @@ async function handleSubmit() {
       emit('saved', savedWithPhotos)
     }
   } catch (err) {
+    const apiErr = asApiErrorLike(err)
     if (
       isUnmounted ||
       !props.open ||
       submitEpoch !== submissionEpoch ||
-      err?.errorCode === 'REQUEST_ABORTED'
+      apiErr.errorCode === 'REQUEST_ABORTED'
     ) {
       return
     }
-    if (err?.errorCode === 'RATE_LIMITED') {
-      const rawSec = Number(err?.payload?.retry_after_seconds)
+    if (apiErr.errorCode === 'RATE_LIMITED') {
+      const rawSec = Number(apiErr.payload?.retry_after_seconds)
       rateLimitSeconds.value =
         Number.isFinite(rawSec) && rawSec > 0 ? Math.ceil(rawSec) : 3600
       apiError.value = session.t('issues.form.rateLimitReached')
     } else {
-      apiError.value = localizeError(err, session.lang)
+      if (apiErr.errorCode === 'VALIDATION_ERROR') {
+        applyBackendFieldErrors(err)
+      }
+      apiError.value = localizeError(apiErr, session.lang)
     }
   } finally {
     if (submitEpoch === submissionEpoch) {
@@ -638,10 +767,20 @@ function handleModalClose() {
     finishAfterPartialUpload()
     return
   }
+  if (isDraftDirty.value && !showDiscardConfirm.value) {
+    showDiscardConfirm.value = true
+    return
+  }
+  showDiscardConfirm.value = false
   emit('close')
 }
 
-function formatLocationLabel(entrance, place) {
+function forceDiscardAndClose() {
+  showDiscardConfirm.value = false
+  emit('close')
+}
+
+function formatLocationLabel(entrance: number | null | undefined, place: string | null | undefined) {
   const base =
     entrance === null || entrance === undefined
       ? session.t('issues.locationOutside')
@@ -663,11 +802,11 @@ function formatLocationLabel(entrance, place) {
       @click.self="handleModalClose"
     >
       <div
-        class="w-full max-w-2xl rounded-2xl border border-surface-container bg-surface-container-lowest shadow-xl overflow-hidden my-8"
+        class="w-full max-w-2xl rounded-2xl border border-outline-variant/45 bg-surface-container-lowest shadow-xl overflow-hidden my-4 flex flex-col max-h-[90vh]"
       >
         <!-- Modal Header -->
         <div
-          class="flex items-center justify-between gap-4 border-b border-surface-container px-5 py-4"
+          class="flex items-center justify-between gap-4 border-b border-outline-variant/40 px-5 py-4 shrink-0"
         >
           <h2 class="text-lg font-bold text-on-surface">
             {{
@@ -851,11 +990,13 @@ function formatLocationLabel(entrance, place) {
         </div>
 
         <!-- Modal Form Body -->
-        <form v-else class="p-5 space-y-5 max-h-[80vh] overflow-y-auto" @submit.prevent="handleSubmit">
-          <!-- Common-areas scope notice with link to /messages (#004) -->
+        <form v-else class="flex-1 min-h-0 flex flex-col" @submit.prevent="handleSubmit">
+          <div class="flex-1 overflow-y-auto p-5 space-y-5">
+          <!-- Common-areas scope notice with link to /messages (#004, create mode only) -->
           <div
+            v-if="mode === 'create'"
             data-testid="issues-common-area-notice"
-            class="flex items-start gap-3 rounded-xl border border-primary/25 bg-primary-container/15 p-3.5 text-sm text-on-surface"
+            class="flex items-start gap-3 rounded-xl border border-primary/25 bg-primary-fixed/35 p-3.5 text-sm text-on-surface"
           >
             <span
               class="material-symbols-outlined text-[20px] text-primary shrink-0 mt-0.5"
@@ -869,7 +1010,7 @@ function formatLocationLabel(entrance, place) {
               <RouterLink
                 to="/messages"
                 class="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-primary underline hover:no-underline"
-                @click="emit('close')"
+                @click="forceDiscardAndClose"
               >
                 {{ session.t('issues.form.writeToBoardLink') }}
                 <span class="material-symbols-outlined text-[15px]">arrow_forward</span>
@@ -941,7 +1082,7 @@ function formatLocationLabel(entrance, place) {
               v-if="fieldErrors.apartment_id"
               class="text-xs font-medium text-error"
             >
-              {{ session.t(`issues.form.errors.${fieldErrors.apartment_id}`) }}
+              {{ resolveFieldErrorText('apartment_id', fieldErrors.apartment_id) }}
             </p>
           </div>
 
@@ -1001,21 +1142,21 @@ function formatLocationLabel(entrance, place) {
           <div
             v-if="mode === 'create' && matchingOpenIssues.length > 0"
             data-testid="issue-duplicate-suggestions"
-            class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-3"
+            class="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-container)] p-4 space-y-3"
           >
             <div class="flex items-start gap-2.5">
               <span
-                class="material-symbols-outlined text-[20px] text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
+                class="material-symbols-outlined text-[20px] text-[var(--color-warning)] shrink-0 mt-0.5"
               >
                 lightbulb
               </span>
               <div>
                 <h4
-                  class="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200"
+                  class="text-xs font-bold uppercase tracking-wider text-[var(--color-on-warning-container)]"
                 >
                   {{ session.t('issues.form.matchingIssuesTitle') }}
                 </h4>
-                <p class="mt-0.5 text-xs text-amber-800 dark:text-amber-300">
+                <p class="mt-0.5 text-xs text-[var(--color-on-warning-container)] opacity-90">
                   {{ session.t('issues.form.matchingIssuesHint') }}
                 </p>
               </div>
@@ -1025,7 +1166,7 @@ function formatLocationLabel(entrance, place) {
               <li
                 v-for="existing in matchingOpenIssues"
                 :key="existing.id"
-                class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg border border-amber-500/25 bg-surface-container-lowest p-3"
+                class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg border border-[var(--color-warning-border)] bg-surface-container-lowest p-3"
               >
                 <div class="min-w-0">
                   <RouterLink
@@ -1091,14 +1232,17 @@ function formatLocationLabel(entrance, place) {
               type="text"
               maxlength="200"
               data-testid="issue-place-input"
+              :aria-invalid="Boolean(fieldErrors.place)"
               :placeholder="session.t('issues.form.placePlaceholder')"
               class="w-full rounded-lg border border-surface-container-high bg-surface-container-low/40 px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              @input="clearFieldError('place')"
             />
             <p
               v-if="fieldErrors.place"
+              data-testid="issue-place-error"
               class="text-xs font-medium text-error"
             >
-              {{ session.t(`issues.form.errors.${fieldErrors.place}`) }}
+              {{ resolveFieldErrorText('place', fieldErrors.place) }}
             </p>
           </div>
 
@@ -1121,14 +1265,17 @@ function formatLocationLabel(entrance, place) {
               type="text"
               maxlength="120"
               data-testid="issue-title-input"
+              :aria-invalid="Boolean(fieldErrors.title)"
               :placeholder="session.t('issues.form.titlePlaceholder')"
               class="w-full rounded-lg border border-surface-container-high bg-surface-container-low/40 px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              @input="clearFieldError('title')"
             />
             <p
               v-if="fieldErrors.title"
+              data-testid="issue-title-error"
               class="text-xs font-medium text-error"
             >
-              {{ session.t(`issues.form.errors.${fieldErrors.title}`) }}
+              {{ resolveFieldErrorText('title', fieldErrors.title) }}
             </p>
           </div>
 
@@ -1151,14 +1298,17 @@ function formatLocationLabel(entrance, place) {
               rows="4"
               maxlength="2000"
               data-testid="issue-description-input"
+              :aria-invalid="Boolean(fieldErrors.description)"
               :placeholder="session.t('issues.form.descriptionPlaceholder')"
               class="w-full rounded-lg border border-surface-container-high bg-surface-container-low/40 px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              @input="clearFieldError('description')"
             />
             <p
               v-if="fieldErrors.description"
+              data-testid="issue-description-error"
               class="text-xs font-medium text-error"
             >
-              {{ session.t(`issues.form.errors.${fieldErrors.description}`) }}
+              {{ resolveFieldErrorText('description', fieldErrors.description) }}
             </p>
           </div>
 
@@ -1207,7 +1357,7 @@ function formatLocationLabel(entrance, place) {
               <!-- Selected photo previews -->
               <div
                 v-if="queuedPhotos.length > 0"
-                class="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 gap-2.5"
+                class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"
               >
                 <div
                   v-for="(item, qIdx) in queuedPhotos"
@@ -1320,54 +1470,105 @@ function formatLocationLabel(entrance, place) {
           <div
             v-if="mode === 'create' && formMeta.urgent_enabled"
             data-testid="issue-urgent-toggle-section"
-            class="flex items-start justify-between gap-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5"
+            class="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-container)] p-3.5 space-y-2.5"
           >
-            <div>
-              <label
-                for="issue-urgent-checkbox"
-                class="text-sm font-semibold text-on-surface cursor-pointer"
-              >
-                {{ session.t('issues.form.urgentLabel') }}
-              </label>
-              <p class="mt-0.5 text-xs text-on-surface-variant">
-                {{ session.t('issues.form.urgentHint') }}
-              </p>
+            <label
+              for="issue-urgent-checkbox"
+              class="flex items-start justify-between gap-4 cursor-pointer"
+            >
+              <div>
+                <span class="text-sm font-semibold text-[var(--color-on-warning-container)]">
+                  {{ session.t('issues.form.urgentLabel') }}
+                </span>
+                <p class="mt-0.5 text-xs text-[var(--color-on-warning-container)] opacity-90">
+                  {{ session.t('issues.form.urgentHint') }}
+                </p>
+              </div>
+              <input
+                id="issue-urgent-checkbox"
+                v-model="draft.urgent"
+                type="checkbox"
+                data-testid="issue-urgent-checkbox"
+                class="mt-1 h-5 w-5 rounded border-outline-variant text-primary focus:ring-primary cursor-pointer"
+              />
+            </label>
+
+            <div
+              v-if="draft.urgent"
+              data-testid="issue-urgent-disclaimer"
+              class="rounded-lg border border-error/35 bg-error-container px-3 py-2 text-xs text-on-error-container flex items-start gap-2"
+            >
+              <span class="material-symbols-outlined text-[16px] shrink-0 mt-0.5">emergency</span>
+              <div>
+                <p class="font-semibold">{{ session.t('issues.urgentDisclaimerTitle') }}</p>
+                <p class="mt-0.5">{{ session.t('issues.urgentDisclaimerBody') }}</p>
+                <RouterLink
+                  to="/building"
+                  class="mt-1 inline-flex items-center gap-1 font-semibold underline hover:no-underline"
+                  @click="forceDiscardAndClose"
+                >
+                  <span>{{ session.t('issues.urgentBuildingContactsLink') }}</span>
+                </RouterLink>
+              </div>
             </div>
-            <input
-              id="issue-urgent-checkbox"
-              v-model="draft.urgent"
-              type="checkbox"
-              data-testid="issue-urgent-checkbox"
-              class="mt-1 h-4 w-4 rounded border-surface-container-high accent-amber-600 focus:ring-amber-500"
-            />
+          </div>
           </div>
 
-          <!-- Footer Actions -->
+          <!-- Sticky Footer Actions -->
           <div
-            class="flex items-center justify-end gap-3 pt-3 border-t border-surface-container"
+            class="shrink-0 border-t border-outline-variant/40 bg-surface-container-low px-5 py-3.5"
           >
-            <button
-              type="button"
-              :disabled="isCloseLocked"
-              class="rounded-xl border border-surface-container-high bg-surface-container-low px-4 py-2 text-sm font-semibold text-on-surface hover:bg-surface-container cursor-pointer disabled:opacity-40 transition-colors"
-              @click="handleModalClose"
+            <div
+              v-if="showDiscardConfirm"
+              data-testid="issue-discard-confirm"
+              class="flex flex-wrap items-center justify-between gap-3"
             >
-              {{ session.t('common.cancel') }}
-            </button>
-            <button
-              type="submit"
-              data-testid="issue-submit-button"
-              :disabled="isSubmitting || isLoadingMeta || (mode === 'create' && metaLoadFailed) || hasScalingPhotos || hasUploadingPhotos"
-              class="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-container cursor-pointer disabled:opacity-60 transition-colors"
-            >
-              <span>
-                {{
-                  mode === 'edit'
-                    ? session.t('issues.form.saveChanges')
-                    : session.t('issues.form.submitReport')
-                }}
+              <span class="text-xs font-semibold text-on-surface">
+                {{ session.t('issues.unsavedDraftConfirm') }}
               </span>
-            </button>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-3 py-1.5 text-xs font-semibold text-on-surface hover:bg-surface-container cursor-pointer"
+                  @click="showDiscardConfirm = false"
+                >
+                  {{ session.t('common.cancel') }}
+                </button>
+                <button
+                  type="button"
+                  data-testid="issue-discard-confirm-btn"
+                  class="rounded-lg bg-error px-3 py-1.5 text-xs font-semibold text-on-error hover:opacity-90 cursor-pointer"
+                  @click="forceDiscardAndClose"
+                >
+                  {{ session.t('common.close') }}
+                </button>
+              </div>
+            </div>
+
+            <div v-else class="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                :disabled="isCloseLocked"
+                class="rounded-xl border border-outline-variant/60 bg-surface-container-lowest px-4 py-2 text-sm font-semibold text-on-surface hover:bg-surface-container cursor-pointer disabled:opacity-40 transition-colors"
+                @click="handleModalClose"
+              >
+                {{ session.t('common.cancel') }}
+              </button>
+              <button
+                type="submit"
+                data-testid="issue-submit-button"
+                :disabled="isSubmitting || isLoadingMeta || (mode === 'create' && metaLoadFailed) || hasScalingPhotos || hasUploadingPhotos"
+                class="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-container cursor-pointer disabled:opacity-60 transition-colors"
+              >
+                <span>
+                  {{
+                    mode === 'edit'
+                      ? session.t('issues.form.saveChanges')
+                      : session.t('issues.form.submitReport')
+                  }}
+                </span>
+              </button>
+            </div>
           </div>
         </form>
       </div>

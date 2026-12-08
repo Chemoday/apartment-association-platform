@@ -1,7 +1,18 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  AnswerInput,
+  AnswerView,
+  BallotRequest,
+  BallotView,
+  OptionView,
+  PollStatus,
+  PollView,
+  QuestionView,
+} from '@/api/schema.js'
 import {
   cancelPoll,
   closePoll,
@@ -27,11 +38,18 @@ import ErrorCard from '@/components/domain/ErrorCard.vue'
 import TranslateButton from '@/components/domain/TranslateButton.vue'
 import PollResults from '@/views/polls/components/PollResults.vue'
 
+interface QuestionDraftAnswer {
+  option_ids: string[]
+  value: string
+}
+
+type BoardModalAction = 'open' | 'delete' | 'extend' | 'close' | 'cancel'
+
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 
-const poll = ref(null)
+const poll = ref<PollView | null>(null)
 const pollTranslation = useEntityTranslation({
   entityType: 'POLL',
   entityId: () => poll.value?.id,
@@ -49,19 +67,19 @@ const pollQuestionTranslationMaps = computed(() =>
   indexPollQuestionTranslations(pollTranslation.translatedFields.value?.questions),
 )
 const loading = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const notFound = ref(false)
 
 const selectedApartmentId = ref('')
-const draftByQuestion = reactive({})
-const questionErrors = reactive({})
+const draftByQuestion = reactive<Record<string, QuestionDraftAnswer>>({})
+const questionErrors = reactive<Record<string, string>>({})
 const submitting = ref(false)
 const submitError = ref('')
 const savedBanner = ref(false)
 const closedNoticeBanner = ref('')
 
 // Board lifecycle modal state (#008)
-const activeBoardModal = ref(null) // 'open' | 'delete' | 'extend' | 'close' | 'cancel' | null
+const activeBoardModal = ref<BoardModalAction | null>(null)
 const extendDateInput = ref('')
 const boardActionBusy = ref(false)
 const boardActionError = ref('')
@@ -126,7 +144,7 @@ const whyCannotAnswerText = computed(() => {
   return session.t('polls.notTargetedCanNotAnswer')
 })
 
-function questionPromptText(q) {
+function questionPromptText(q: QuestionView | null | undefined) {
   if (q?.id) {
     const translated = pollQuestionTranslationMaps.value.questionTextById.get(q.id)
     if (translated !== undefined) return translated
@@ -134,15 +152,19 @@ function questionPromptText(q) {
   return q?.text || q?.prompt || ''
 }
 
-function optionDisplayValue(opt, question, langOverride) {
+function optionDisplayValue(
+  opt: OptionView | null | undefined,
+  question: QuestionView | null | undefined,
+  langOverride?: string,
+) {
   if (opt?.id) {
     const translated = pollQuestionTranslationMaps.value.optionValueById.get(opt.id)
     if (translated !== undefined) return translated
   }
-  return formatPollValue(opt?.value, question?.value_type, langOverride || session.lang)
+  return formatPollValue(opt?.value ?? '', question?.value_type ?? 'TEXT', langOverride || session.lang)
 }
 
-function formatApartmentLabel(apartmentId) {
+function formatApartmentLabel(apartmentId: string | null | undefined) {
   if (!apartmentId) return ''
   const mem = userMemberships.value.find((m) => m.apartment_id === apartmentId)
   if (mem?.apartment_number) {
@@ -151,11 +173,11 @@ function formatApartmentLabel(apartmentId) {
   return ''
 }
 
-function formatTargetScope(p) {
+function formatTargetScope(p: PollView) {
   return formatTargetScopeLabel(p, session.t)
 }
 
-function statusBadgeClass(status) {
+function statusBadgeClass(status: PollStatus) {
   if (status === 'OPEN') {
     return 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
   }
@@ -178,7 +200,7 @@ function syncDraftFromBallot() {
   if (!poll.value) return
   clearQuestionErrors()
   const ballot = activeBallotForSelection.value
-  const answersByQuestion = {}
+  const answersByQuestion: Record<string, AnswerView> = {}
   if (ballot && Array.isArray(ballot.answers)) {
     for (const ans of ballot.answers) {
       answersByQuestion[ans.question_id] = ans
@@ -194,7 +216,7 @@ function syncDraftFromBallot() {
   }
 }
 
-function selectSingleChoice(questionId, optionId) {
+function selectSingleChoice(questionId: string, optionId: string | null) {
   draftByQuestion[questionId] = {
     option_ids: optionId ? [optionId] : [],
     value: '',
@@ -203,7 +225,7 @@ function selectSingleChoice(questionId, optionId) {
   savedBanner.value = false
 }
 
-function toggleMultipleChoice(questionId, optionId, checked) {
+function toggleMultipleChoice(questionId: string, optionId: string, checked: boolean) {
   const current = draftByQuestion[questionId]?.option_ids || []
   const next = checked
     ? Array.from(new Set([...current, optionId]))
@@ -216,7 +238,7 @@ function toggleMultipleChoice(questionId, optionId, checked) {
   savedBanner.value = false
 }
 
-function updateOwnValue(questionId, val) {
+function updateOwnValue(questionId: string, val: string) {
   draftByQuestion[questionId] = {
     option_ids: [],
     value: val,
@@ -225,7 +247,17 @@ function updateOwnValue(questionId, val) {
   savedBanner.value = false
 }
 
-function resolveSavedAnswerDisplay(question, ballot) {
+function handleMultipleChoiceChange(questionId: string, optionId: string, event: Event) {
+  const checked = Boolean((event.target as HTMLInputElement | null)?.checked)
+  toggleMultipleChoice(questionId, optionId, checked)
+}
+
+function handleOwnValueInput(questionId: string, event: Event) {
+  const val = (event.target as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? ''
+  updateOwnValue(questionId, val)
+}
+
+function resolveSavedAnswerDisplay(question: QuestionView, ballot: BallotView | null | undefined) {
   if (!ballot || !Array.isArray(ballot.answers)) return []
   const ans = ballot.answers.find((a) => a.question_id === question.id)
   if (!ans) return []
@@ -237,7 +269,7 @@ function resolveSavedAnswerDisplay(question, ballot) {
         const opt = (question.options || []).find((o) => o.id === optId)
         return opt ? optionDisplayValue(opt, question) : null
       })
-      .filter(Boolean)
+      .filter((v): v is string => Boolean(v))
   }
 
   if (ans.value != null && String(ans.value).trim() !== '') {
@@ -246,8 +278,8 @@ function resolveSavedAnswerDisplay(question, ballot) {
   return []
 }
 
-function formatQuestionConstraintHint(q) {
-  const parts = []
+function formatQuestionConstraintHint(q: QuestionView) {
+  const parts: string[] = []
   if (q.answer_mode === 'MULTIPLE_CHOICE') {
     const min = q.min_choices ?? 1
     const max = q.max_choices ?? (q.options ? q.options.length : 1)
@@ -282,7 +314,7 @@ function formatQuestionConstraintHint(q) {
   return parts.join(' · ')
 }
 
-function formatValidationReason(reason, question) {
+function formatValidationReason(reason: string, question: QuestionView | null | undefined) {
   const key = `polls.validation.${reason}`
   const minChoices = question?.min_choices ?? 1
   const maxChoices = question?.max_choices ?? (question?.options?.length || 1)
@@ -330,7 +362,8 @@ async function fetchPollDetail(preserveBanner = false) {
     syncDraftFromBallot()
   } catch (err) {
     if (seq !== fetchPollDetailSeq) return
-    if (err?.status === 404 || err?.errorCode === 'POLL_NOT_FOUND') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 404 || apiErr.errorCode === 'POLL_NOT_FOUND') {
       notFound.value = true
     } else {
       loadError.value = err
@@ -342,7 +375,7 @@ async function fetchPollDetail(preserveBanner = false) {
   }
 }
 
-function openBoardActionModal(actionType) {
+function openBoardActionModal(actionType: BoardModalAction) {
   boardActionError.value = ''
   boardSuccessBanner.value = ''
   if (actionType === 'extend' && poll.value?.closes_at) {
@@ -404,12 +437,13 @@ async function confirmBoardAction() {
       boardSuccessBanner.value = session.t('polls.board.cancelledBanner')
     }
   } catch (err) {
-    const errorCode = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 409 && errorCode === 'POLL_NOT_OPEN') {
+    const apiErr = asApiErrorLike(err)
+    const errorCode = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 409 && errorCode === 'POLL_NOT_OPEN') {
       activeBoardModal.value = null
       closedNoticeBanner.value = session.t('errors.POLL_NOT_OPEN')
       await fetchPollDetail(true)
-    } else if (err?.status === 409 && errorCode === 'POLL_NOT_DRAFT') {
+    } else if (apiErr.status === 409 && errorCode === 'POLL_NOT_DRAFT') {
       activeBoardModal.value = null
       await fetchPollDetail(true)
     } else if (errorCode === 'INVALID_DEADLINE') {
@@ -420,7 +454,7 @@ async function confirmBoardAction() {
     } else if (errorCode === 'POLL_HAS_NO_ELECTORATE') {
       boardActionError.value = session.t('errors.POLL_HAS_NO_ELECTORATE')
     } else {
-      boardActionError.value = localizeError(err, {}, session.lang)
+      boardActionError.value = localizeError(apiErr, {}, session.lang)
     }
   } finally {
     boardActionBusy.value = false
@@ -439,14 +473,16 @@ async function handleSaveBallot() {
     const offendingQuestion = (poll.value.questions || []).find(
       (q) => q.id === validation.questionId,
     )
-    questionErrors[validation.questionId] = formatValidationReason(
-      validation.reason,
-      offendingQuestion,
-    )
+    if (validation.questionId) {
+      questionErrors[validation.questionId] = formatValidationReason(
+        validation.reason || 'VALUE',
+        offendingQuestion,
+      )
+    }
     return
   }
 
-  const answersPayload = []
+  const answersPayload: AnswerInput[] = []
   for (const q of poll.value.questions || []) {
     const entry = draftByQuestion[q.id]
     if (!entry) continue
@@ -470,7 +506,7 @@ async function handleSaveBallot() {
     }
   }
 
-  const payload = {
+  const payload: BallotRequest = {
     answers: answersPayload,
   }
   if (needsApartmentSelector.value && selectedApartmentId.value) {
@@ -484,21 +520,24 @@ async function handleSaveBallot() {
     syncDraftFromBallot()
     savedBanner.value = true
   } catch (err) {
-    const errorCode = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 422 && errorCode === 'INVALID_ANSWER') {
-      const qId = err?.payload?.question_id
-      const reason = err?.payload?.reason || 'VALUE'
+    const apiErr = asApiErrorLike(err)
+    const errorCode = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 422 && errorCode === 'INVALID_ANSWER') {
+      const qId =
+        typeof apiErr.payload?.question_id === 'string' ? apiErr.payload.question_id : ''
+      const reason =
+        typeof apiErr.payload?.reason === 'string' ? apiErr.payload.reason : 'VALUE'
       const offendingQuestion = (poll.value.questions || []).find((q) => q.id === qId)
       if (qId) {
         questionErrors[qId] = formatValidationReason(reason, offendingQuestion)
       } else {
         submitError.value = formatValidationReason(reason, null)
       }
-    } else if (err?.status === 409 && errorCode === 'POLL_NOT_OPEN') {
+    } else if (apiErr.status === 409 && errorCode === 'POLL_NOT_OPEN') {
       closedNoticeBanner.value = session.t('errors.POLL_NOT_OPEN')
       await fetchPollDetail(true)
     } else {
-      submitError.value = localizeError(err, {}, session.lang)
+      submitError.value = localizeError(apiErr, {}, session.lang)
     }
   } finally {
     submitting.value = false
@@ -1060,7 +1099,7 @@ onMounted(() => {
                       :value="opt.id"
                       :checked="draftByQuestion[q.id]?.option_ids?.includes(opt.id)"
                       class="h-4 w-4 rounded accent-primary focus:ring-primary"
-                      @change="toggleMultipleChoice(q.id, opt.id, $event.target.checked)"
+                      @change="handleMultipleChoiceChange(q.id, opt.id, $event)"
                     />
                     <span class="font-medium text-on-surface">
                       {{ optionDisplayValue(opt, q) }}
@@ -1079,7 +1118,7 @@ onMounted(() => {
                     maxlength="2000"
                     :placeholder="session.t('polls.textPlaceholder')"
                     class="block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3.5 py-2.5 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
-                    @input="updateOwnValue(q.id, $event.target.value)"
+                    @input="handleOwnValueInput(q.id, $event)"
                   />
                 </div>
 
@@ -1094,7 +1133,7 @@ onMounted(() => {
                     :value="draftByQuestion[q.id]?.value || ''"
                     :placeholder="session.t('polls.numberPlaceholder')"
                     class="block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3.5 py-2 font-mono text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
-                    @input="updateOwnValue(q.id, $event.target.value)"
+                    @input="handleOwnValueInput(q.id, $event)"
                   />
                 </div>
 
@@ -1109,7 +1148,7 @@ onMounted(() => {
                     :max="q.max_value || undefined"
                     :value="draftByQuestion[q.id]?.value || ''"
                     class="block w-full rounded-lg border border-surface-container-high bg-surface-container-lowest px-3.5 py-2 font-mono text-sm text-on-surface focus:border-primary focus:outline-none"
-                    @input="updateOwnValue(q.id, $event.target.value)"
+                    @input="handleOwnValueInput(q.id, $event)"
                   />
                 </div>
 

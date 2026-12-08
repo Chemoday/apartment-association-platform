@@ -1,6 +1,8 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type { DocumentAudience, DocumentView } from '@/api/schema.js'
 import { editDocument } from '@/api/endpoints/documents.js'
 import {
   DOCUMENT_AUDIENCES,
@@ -17,48 +19,53 @@ import {
 import BaseModal from '@/components/base/BaseModal.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 
-const props = defineProps({
-  open: {
-    type: Boolean,
-    default: false,
+const props = withDefaults(
+  defineProps<{
+    open?: boolean
+    document?: DocumentView | null
+    audiences?: DocumentAudience[]
+    categories?: string[]
+  }>(),
+  {
+    open: false,
+    document: null,
+    audiences: () => DOCUMENT_AUDIENCES,
+    categories: () => DOCUMENT_CATEGORIES,
   },
-  document: {
-    type: Object,
-    default: null,
-  },
-  audiences: {
-    type: Array,
-    default: () => DOCUMENT_AUDIENCES,
-  },
-  categories: {
-    type: Array,
-    default: () => DOCUMENT_CATEGORIES,
-  },
-})
+)
 
-const emit = defineEmits(['close', 'saved'])
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'saved', doc: DocumentView): void
+}>()
 
 const session = useSessionStore()
 
-const draft = ref({
+const draft = ref<{
+  title: string
+  category: string
+  audience: DocumentAudience
+  document_date: string
+}>({
   title: '',
   category: 'OTHER',
   audience: 'EVERYONE',
   document_date: '',
 })
-const fieldErrors = ref({})
+const fieldErrors = ref<Record<string, string>>({})
 const apiError = ref('')
 const saving = ref(false)
 
 let isUnmounted = false
-let editAbortController = null
+let editAbortController: AbortController | null = null
 
 const maxDate = computed(() => getMaxDocumentDate())
 
-const categoryChoices = computed(() => {
-  const base = Array.isArray(props.categories) && props.categories.length > 0
-    ? [...props.categories]
-    : [...DOCUMENT_CATEGORIES]
+const categoryChoices = computed<string[]>(() => {
+  const base: string[] =
+    Array.isArray(props.categories) && props.categories.length > 0
+      ? [...props.categories]
+      : [...DOCUMENT_CATEGORIES]
   const current = props.document?.category
   if (current && !base.includes(current)) {
     base.push(current)
@@ -66,7 +73,7 @@ const categoryChoices = computed(() => {
   return base
 })
 
-const audienceChoices = computed(() =>
+const audienceChoices = computed<DocumentAudience[]>(() =>
   Array.isArray(props.audiences) && props.audiences.length > 0
     ? props.audiences
     : DOCUMENT_AUDIENCES,
@@ -128,7 +135,7 @@ async function submitEdit() {
     return
   }
 
-  const nextErrors = {}
+  const nextErrors: Record<string, string> = {}
   if (Object.prototype.hasOwnProperty.call(patch, 'title') && !isSingleLineVisibleTitle(draft.value.title)) {
     const trimmed = String(draft.value.title || '').trim()
     nextErrors.title = !trimmed
@@ -137,10 +144,16 @@ async function submitEdit() {
         ? session.t('documents.validation.TITLE_TOO_LONG')
         : session.t('documents.validation.TITLE_INVALID')
   }
-  if (Object.prototype.hasOwnProperty.call(patch, 'category') && !categoryChoices.value.includes(patch.category)) {
+  if (
+    Object.prototype.hasOwnProperty.call(patch, 'category') &&
+    (!patch.category || !categoryChoices.value.includes(patch.category))
+  ) {
     nextErrors.category = session.t('documents.validation.CATEGORY_REQUIRED')
   }
-  if (Object.prototype.hasOwnProperty.call(patch, 'audience') && !audienceChoices.value.includes(patch.audience)) {
+  if (
+    Object.prototype.hasOwnProperty.call(patch, 'audience') &&
+    (!patch.audience || !audienceChoices.value.includes(patch.audience))
+  ) {
     nextErrors.audience = session.t('documents.validation.AUDIENCE_INVALID')
   }
   if (
@@ -172,10 +185,11 @@ async function submitEdit() {
     emit('close')
   } catch (err) {
     if (isUnmounted || !props.open) return
+    const apiErr = asApiErrorLike(err)
     if (
-      err?.name === 'AbortError' ||
-      err?.errorCode === 'REQUEST_ABORTED' ||
-      err?.errorCode === 'UPLOAD_ABORTED'
+      apiErr.name === 'AbortError' ||
+      apiErr.errorCode === 'REQUEST_ABORTED' ||
+      apiErr.errorCode === 'UPLOAD_ABORTED'
     ) {
       return
     }

@@ -1,9 +1,13 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { asApiErrorLike } from '@/api/client.js'
 import { useSessionStore } from '@/stores/session.js'
 import { passwordLogin, requestMagicLink } from '@/api/endpoints/auth.js'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
+
+type LoginTab = 'link' | 'password'
+type LoginState = 'form' | 'sent'
 
 const RESEND_COOLDOWN_SEC = 60
 
@@ -12,18 +16,18 @@ const router = useRouter()
 const session = useSessionStore()
 
 // Kept strictly in component memory — never placed in URL, store, or storage
-const loginTab = ref(route.query.tab === 'password' ? 'password' : 'link') // 'link' | 'password'
+const loginTab = ref<LoginTab>(route.query.tab === 'password' ? 'password' : 'link')
 const email = ref('')
 const password = ref('')
-const state = ref('form') // 'form' | 'sent'
+const state = ref<LoginState>('form')
 const submitting = ref(false)
 const fieldError = ref('')
 const passwordError = ref('')
-const serverError = ref(null)
+const serverError = ref<unknown>(null)
 const resendSeconds = ref(0)
 const passwordLockoutSeconds = ref(0)
-let cooldownTimer = null
-let lockoutTimer = null
+let cooldownTimer: number | null = null
+let lockoutTimer: number | null = null
 
 const formattedCooldown = computed(() => {
   const sec = Math.max(0, resendSeconds.value)
@@ -39,7 +43,7 @@ const formattedLockout = computed(() => {
   return `${mins}:${rem}`
 })
 
-function isValidEmail(val) {
+function isValidEmail(val: string): boolean {
   const trimmed = String(val || '').trim()
   if (trimmed.length < 3 || trimmed.length > 320) return false
   const atIndex = trimmed.indexOf('@')
@@ -70,7 +74,7 @@ function stopResendCooldown() {
   }
 }
 
-function startPasswordLockout(seconds) {
+function startPasswordLockout(seconds: number) {
   stopPasswordLockout()
   passwordLockoutSeconds.value = Math.max(1, Number(seconds) || 60)
   if (typeof window !== 'undefined') {
@@ -92,7 +96,7 @@ function stopPasswordLockout() {
   }
 }
 
-function switchTab(nextTab) {
+function switchTab(nextTab: LoginTab) {
   loginTab.value = nextTab
   fieldError.value = ''
   passwordError.value = ''
@@ -124,8 +128,9 @@ async function handleSubmit() {
     await requestMagicLink(trimmed)
     state.value = 'sent'
     startResendCooldown()
-  } catch (err) {
-    if (err?.status === 422 || err?.errorCode === 'VALIDATION_ERROR') {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 422 || apiErr.errorCode === 'VALIDATION_ERROR') {
       fieldError.value = session.t('auth.login.invalidEmail')
     } else {
       serverError.value = err
@@ -135,7 +140,7 @@ async function handleSubmit() {
   }
 }
 
-async function handlePasswordSubmit(trimmedEmail) {
+async function handlePasswordSubmit(trimmedEmail: string) {
   if (passwordLockoutSeconds.value > 0) return
   if (!password.value || password.value.length > 1024) {
     passwordError.value = session.t('auth.login.invalidCredentials')
@@ -151,12 +156,13 @@ async function handlePasswordSubmit(trimmedEmail) {
     password.value = ''
     await session.completeSignIn(sessionResp)
     router.push({ name: 'dashboard' })
-  } catch (err) {
-    if (err?.status === 401 || err?.errorCode === 'INVALID_CREDENTIALS') {
+  } catch (err: unknown) {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 401 || apiErr.errorCode === 'INVALID_CREDENTIALS') {
       passwordError.value = session.t('auth.login.invalidCredentials')
-    } else if (err?.status === 429 || err?.errorCode === 'RATE_LIMITED') {
-      startPasswordLockout(err?.payload?.retry_after_seconds || 60)
-    } else if (err?.status === 422 || err?.errorCode === 'VALIDATION_ERROR') {
+    } else if (apiErr.status === 429 || apiErr.errorCode === 'RATE_LIMITED') {
+      startPasswordLockout(apiErr.payload?.retry_after_seconds || 60)
+    } else if (apiErr.status === 422 || apiErr.errorCode === 'VALIDATION_ERROR') {
       fieldError.value = session.t('auth.login.invalidEmail')
     } else {
       serverError.value = err

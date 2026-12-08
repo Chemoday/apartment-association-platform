@@ -386,6 +386,27 @@ export async function handleAuthRoutes(ctx: RouteContext<SeedUser>): Promise<boo
       if (!fullName || fullName.length > 255) {
         return sendError(res, 422, 'VALIDATION_ERROR', 'Full name is required.');
       }
+      if (
+        Object.prototype.hasOwnProperty.call(body, 'privacy_display_mode') &&
+        body.privacy_display_mode !== undefined &&
+        !['APARTMENT_ONLY', 'INITIALS', 'FULL_NAME'].includes(String(body.privacy_display_mode))
+      ) {
+        return sendError(
+          res,
+          422,
+          'VALIDATION_ERROR',
+          "Input should be 'APARTMENT_ONLY', 'INITIALS' or 'FULL_NAME'",
+          {
+            errors: [
+              {
+                loc: ['body', 'privacy_display_mode'],
+                message: "Input should be 'APARTMENT_ONLY', 'INITIALS' or 'FULL_NAME'",
+                type: 'enum',
+              },
+            ],
+          },
+        );
+      }
       serverStore.activeSignedInUserId = DEMO_USERS[0].user_id;
       const nowIso = new Date().toISOString();
       serverStore.activeSessionsStore = [
@@ -1399,31 +1420,19 @@ export async function handleAuthRoutes(ctx: RouteContext<SeedUser>): Promise<boo
       if (memIdx === -1) {
         return sendError(res, 404, 'MEMBERSHIP_NOT_FOUND', 'Membership not found.');
       }
-      const [removedMem] = person.memberships.splice(memIdx, 1);
-
-      if (removedMem.relation_type === 'OWNER') {
-        const remainingOwners = serverStore.buildingUsersStore.some((p) =>
-          p.memberships.some(
-            (m) =>
-              m.apartment_number === removedMem.apartment_number &&
-              m.relation_type === 'OWNER'
-          )
+      const targetMem = person.memberships[memIdx];
+      if (targetMem.relation_type === 'OWNER') {
+        return sendError(
+          res,
+          409,
+          'FOUR_EYES_REQUIRED',
+          'Owner access cannot be ended alone. Propose ending it so another board member can confirm.'
         );
-        if (!remainingOwners) {
-          for (const inv of serverStore.buildingInvitationsStore) {
-            if (
-              inv.kind === 'TENANT' &&
-              inv.status === 'PENDING' &&
-              inv.apartment_number === removedMem.apartment_number
-            ) {
-              inv.status = 'NO_LONGER_VALID';
-            }
-          }
-        }
       }
+      person.memberships.splice(memIdx, 1);
 
       if (person.memberships.length === 0 && person.building_role === 'USER') {
-        serverStore.buildingUsersStore = serverStore.buildingUsersStore.filter((p) => p.user_id !== targetUserId);
+        person.account_close_due_at = new Date(Date.now() + 14 * 86400 * 1000).toISOString();
       }
       res.statusCode = 204;
       { res.end(); return true; }
@@ -1444,6 +1453,14 @@ export async function handleAuthRoutes(ctx: RouteContext<SeedUser>): Promise<boo
       if (!person) {
         return sendError(res, 404, 'USER_NOT_FOUND', 'User not found.');
       }
+      if (person.memberships.some((m) => m.relation_type === 'OWNER')) {
+        return sendError(
+          res,
+          409,
+          'FOUR_EYES_REQUIRED',
+          'This account holds owner access. Propose ending its owner access first.'
+        );
+      }
       if (person.building_role === 'CHAIRMAN') {
         const chairmenCount = serverStore.buildingUsersStore.filter(
           (p) => p.building_role === 'CHAIRMAN'
@@ -1458,29 +1475,678 @@ export async function handleAuthRoutes(ctx: RouteContext<SeedUser>): Promise<boo
         }
       }
       serverStore.buildingUsersStore = serverStore.buildingUsersStore.filter((p) => p.user_id !== targetUserId);
-      for (const mem of person.memberships) {
-        if (mem.relation_type === 'OWNER') {
-          const remainingOwners = serverStore.buildingUsersStore.some((p) =>
-            p.memberships.some(
-              (m) =>
-                m.apartment_number === mem.apartment_number && m.relation_type === 'OWNER'
-            )
-          );
-          if (!remainingOwners) {
-            for (const inv of serverStore.buildingInvitationsStore) {
-              if (
-                inv.kind === 'TENANT' &&
-                inv.status === 'PENDING' &&
-                inv.apartment_number === mem.apartment_number
-              ) {
-                inv.status = 'NO_LONGER_VALID';
-              }
-            }
-          }
-        }
-      }
       res.statusCode = 204;
       { res.end(); return true; }
+    }
+
+    // E16: Ending owner access (four eyes)
+    const E16_REASONS = new Set(['SALE', 'DEATH', 'REPRESENTATIVE_CHANGE', 'WRONG_PERSON', 'OTHER']);
+    const isPartyOfApartment = (userId: string, apartmentId: string): boolean => {
+      const p = serverStore.buildingUsersStore.find((u) => u.user_id === userId);
+      return Boolean(p?.memberships.some((m) => m.apartment_id === apartmentId));
+    };
+    const getBoardMembers = () =>
+      serverStore.buildingUsersStore.filter(
+        (p) => p.building_role === 'CHAIRMAN' || p.building_role === 'BOARD'
+      );
+    const getBoardFullName = (userId: string, fallback: string): string => {
+      const p = serverStore.buildingUsersStore.find((u) => u.user_id === userId);
+      return p?.full_name || p?.display_label || fallback;
+    };
+    const formatMockObjectLabel = (kind: string | undefined, num: string): string => {
+      if (kind === 'PARKING') return `Parking ${num}`;
+      if (kind === 'GARAGE') return `Garage ${num}`;
+      return `Apt. ${num}`;
+    };
+    const checkProposerEligibility = (
+      caller: { user_id: string; building_role: string },
+      apartmentId: string
+    ): 'FORBIDDEN' | 'PROPOSER_NOT_ALLOWED' | 'ACTOR_IS_PARTY' | null => {
+      if (caller.building_role !== 'CHAIRMAN' && caller.building_role !== 'BOARD') {
+        return 'FORBIDDEN';
+      }
+      const boardMembers = getBoardMembers();
+      const callerIsParty = isPartyOfApartment(caller.user_id, apartmentId);
+      if (caller.building_role === 'BOARD') {
+        const availableChairman = boardMembers.some(
+          (p) => p.building_role === 'CHAIRMAN' && !isPartyOfApartment(p.user_id, apartmentId)
+        );
+        if (availableChairman) {
+          return 'PROPOSER_NOT_ALLOWED';
+        }
+      }
+      if (callerIsParty && boardMembers.length > 1) {
+        return 'ACTOR_IS_PARTY';
+      }
+      return null;
+    };
+    const serializeEndRequest = (
+      rec: (typeof serverStore.endRequestsStore)[number],
+      callerUserId: string
+    ) => {
+      const boardMembers = getBoardMembers();
+      const otherConfirmers = boardMembers.filter(
+        (p) => p.user_id !== rec.proposed_by_user_id && !isPartyOfApartment(p.user_id, rec.apartment_id)
+      );
+      const selfConfirmableFrom =
+        rec.status === 'PENDING' && otherConfirmers.length === 0
+          ? new Date(Date.parse(rec.proposed_at) + 14 * 86400 * 1000).toISOString()
+          : null;
+      const callerIsParty = isPartyOfApartment(callerUserId, rec.apartment_id);
+      const callerIsProposer = callerUserId === rec.proposed_by_user_id;
+      const canCancel = rec.status === 'PENDING' && callerIsProposer;
+      const canReject = rec.status === 'PENDING' && !callerIsProposer && !callerIsParty;
+      const canConfirm =
+        rec.status !== 'PENDING'
+          ? false
+          : !callerIsProposer
+            ? !callerIsParty
+            : selfConfirmableFrom !== null &&
+              Date.now() >= Date.parse(selfConfirmableFrom) &&
+              (rec.mails.proposed === 'SENT' || rec.mails.proposed === 'NO_ADDRESS');
+      return {
+        request_id: rec.request_id,
+        membership_id: rec.membership_id,
+        apartment_id: rec.apartment_id,
+        apartment_label: rec.apartment_label,
+        subject_label: rec.subject_label,
+        reason_code: rec.reason_code,
+        status: rec.status,
+        proposed_by: rec.proposed_by,
+        proposed_by_is_party: rec.proposed_by_is_party,
+        proposed_at: rec.proposed_at,
+        decided_by: rec.decided_by,
+        decided_at: rec.decided_at,
+        self_confirmable_from: selfConfirmableFrom,
+        can_confirm: canConfirm,
+        can_reject: canReject,
+        can_cancel: canCancel,
+        mails: { ...rec.mails },
+      };
+    };
+
+    // E16: GET /api/v1/auth/apartments/{apartment_id}/memberships
+    const aptMembersMatch = pathname.match(/^\/api\/v1\/auth\/apartments\/([^/]+)\/memberships$/);
+    if (aptMembersMatch && method === 'GET') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      const apartmentId = decodeURIComponent(aptMembersMatch[1]);
+      const eligibilityErr = checkProposerEligibility(authedUser, apartmentId);
+      if (eligibilityErr === 'FORBIDDEN') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      if (eligibilityErr === 'PROPOSER_NOT_ALLOWED') {
+        return sendError(res, 403, 'PROPOSER_NOT_ALLOWED', 'The chairman decides this.');
+      }
+      if (eligibilityErr === 'ACTOR_IS_PARTY') {
+        return sendError(
+          res,
+          403,
+          'ACTOR_IS_PARTY',
+          'You have this object yourself: another board member decides.'
+        );
+      }
+      const relOrder: Record<string, number> = { OWNER: 0, TENANT: 1, RESIDENT: 2 };
+      const rows = serverStore.buildingUsersStore
+        .flatMap((person) =>
+          person.memberships
+            .filter((m) => m.apartment_id === apartmentId)
+            .map((m) => {
+              const pending = serverStore.endRequestsStore.find(
+                (r) => r.membership_id === m.membership_id && r.status === 'PENDING'
+              );
+              return {
+                membership_id: m.membership_id,
+                user_id: person.user_id,
+                relation_type: m.relation_type,
+                since: m.since,
+                display_label: m.display_label,
+                pending_request_id: pending ? pending.request_id : null,
+              };
+            })
+        )
+        .sort((a, b) => {
+          const ro = (relOrder[a.relation_type] ?? 9) - (relOrder[b.relation_type] ?? 9);
+          return ro !== 0 ? ro : a.since.localeCompare(b.since);
+        });
+      return sendJson(res, 200, { memberships: rows });
+    }
+
+    // E16: POST /api/v1/auth/memberships/{membership_id}/end-requests
+    const proposeEndMatch = pathname.match(/^\/api\/v1\/auth\/memberships\/([^/]+)\/end-requests$/);
+    if (proposeEndMatch && method === 'POST') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN' && authedUser.building_role !== 'BOARD') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      const membershipId = decodeURIComponent(proposeEndMatch[1]);
+      const body = await readBody(req);
+      const reasonCode = String(body.reason_code || '');
+      if (!E16_REASONS.has(reasonCode)) {
+        return sendError(res, 422, 'VALIDATION_ERROR', 'Invalid reason_code.');
+      }
+      let foundMem: (typeof serverStore.buildingUsersStore)[number]['memberships'][number] | null = null;
+      for (const person of serverStore.buildingUsersStore) {
+        const mem = person.memberships.find((m) => m.membership_id === membershipId);
+        if (mem) {
+          foundMem = mem;
+          break;
+        }
+      }
+      if (!foundMem) {
+        return sendError(res, 404, 'MEMBERSHIP_NOT_FOUND', 'Membership not found.');
+      }
+      if (foundMem.relation_type !== 'OWNER') {
+        return sendError(
+          res,
+          409,
+          'NOT_OWNER_ACCESS',
+          'Only owner memberships require a four-eyes end request.'
+        );
+      }
+      const eligibilityErr = checkProposerEligibility(authedUser, foundMem.apartment_id);
+      if (eligibilityErr === 'PROPOSER_NOT_ALLOWED') {
+        return sendError(res, 403, 'PROPOSER_NOT_ALLOWED', 'The chairman decides this.');
+      }
+      if (eligibilityErr === 'ACTOR_IS_PARTY') {
+        return sendError(
+          res,
+          403,
+          'ACTOR_IS_PARTY',
+          'You have this object yourself: another board member decides.'
+        );
+      }
+      const existingPending = serverStore.endRequestsStore.find(
+        (r) => r.membership_id === membershipId && r.status === 'PENDING'
+      );
+      if (existingPending) {
+        return sendError(
+          res,
+          409,
+          'END_REQUEST_PENDING',
+          'A change is already pending for this person.'
+        );
+      }
+      const newRecord = {
+        request_id: `018f0000-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+        membership_id: foundMem.membership_id,
+        apartment_id: foundMem.apartment_id,
+        apartment_label: formatMockObjectLabel(foundMem.apartment_kind, foundMem.apartment_number),
+        subject_label: foundMem.display_label,
+        reason_code: reasonCode as (typeof serverStore.endRequestsStore)[number]['reason_code'],
+        status: 'PENDING' as const,
+        proposed_by_user_id: authedUser.user_id,
+        proposed_by: getBoardFullName(authedUser.user_id, authedUser.building_role),
+        proposed_by_is_party: isPartyOfApartment(authedUser.user_id, foundMem.apartment_id),
+        proposed_at: new Date().toISOString(),
+        decided_by: null,
+        decided_at: null,
+        mails: {
+          proposed: 'SENT' as const,
+          confirmed: 'NOT_DUE' as const,
+        },
+      };
+      serverStore.endRequestsStore.unshift(newRecord);
+      return sendJson(res, 201, serializeEndRequest(newRecord, authedUser.user_id));
+    }
+
+    // E16: GET /api/v1/auth/end-requests
+    if (pathname === '/api/v1/auth/end-requests' && method === 'GET') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN' && authedUser.building_role !== 'BOARD') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      const statusParam = urlObj.searchParams.get('status');
+      const limit = Math.max(1, Math.min(100, Number(urlObj.searchParams.get('limit') || 50) || 50));
+      const offset = Math.max(0, Number(urlObj.searchParams.get('offset') || 0) || 0);
+      const filtered = statusParam
+        ? serverStore.endRequestsStore.filter((r) => r.status === statusParam)
+        : serverStore.endRequestsStore;
+      const sorted = [...filtered].sort((a, b) => b.proposed_at.localeCompare(a.proposed_at));
+      const page = sorted.slice(offset, offset + limit).map((r) => serializeEndRequest(r, authedUser.user_id));
+      return sendJson(res, 200, { requests: page, total: sorted.length });
+    }
+
+    // E16: POST /api/v1/auth/end-requests/{request_id}/(confirm|reject|cancel)
+    const endReqActionMatch = pathname.match(
+      /^\/api\/v1\/auth\/end-requests\/([^/]+)\/(confirm|reject|cancel)$/
+    );
+    if (endReqActionMatch && method === 'POST') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN' && authedUser.building_role !== 'BOARD') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      const [, rawReqId, action] = endReqActionMatch;
+      const reqId = decodeURIComponent(rawReqId);
+      const rec = serverStore.endRequestsStore.find((r) => r.request_id === reqId);
+      if (!rec) {
+        return sendError(res, 404, 'END_REQUEST_NOT_FOUND', 'End request not found.');
+      }
+      if (rec.status !== 'PENDING') {
+        return sendError(res, 409, 'END_REQUEST_STALE', 'This changed meanwhile; reload.');
+      }
+
+      if (action === 'cancel') {
+        if (authedUser.user_id !== rec.proposed_by_user_id) {
+          return sendError(res, 403, 'FORBIDDEN', 'Only the proposer may cancel a pending request.');
+        }
+        rec.status = 'CANCELLED';
+        rec.decided_by = getBoardFullName(authedUser.user_id, authedUser.building_role);
+        rec.decided_at = new Date().toISOString();
+        return sendJson(res, 200, serializeEndRequest(rec, authedUser.user_id));
+      }
+
+      const callerIsParty = isPartyOfApartment(authedUser.user_id, rec.apartment_id);
+      if (callerIsParty) {
+        return sendError(
+          res,
+          403,
+          'ACTOR_IS_PARTY',
+          'You have this object yourself: another board member decides.'
+        );
+      }
+
+      if (action === 'reject') {
+        if (authedUser.user_id === rec.proposed_by_user_id) {
+          return sendError(res, 403, 'FORBIDDEN', 'Proposer cannot reject their own request.');
+        }
+        rec.status = 'REJECTED';
+        rec.decided_by = getBoardFullName(authedUser.user_id, authedUser.building_role);
+        rec.decided_at = new Date().toISOString();
+        return sendJson(res, 200, serializeEndRequest(rec, authedUser.user_id));
+      }
+
+      // action === 'confirm'
+      const viewBefore = serializeEndRequest(rec, authedUser.user_id);
+      if (!viewBefore.can_confirm) {
+        return sendError(
+          res,
+          409,
+          'NOT_CONFIRMABLE_YET',
+          'Another board member confirms this, or you after 14 days.'
+        );
+      }
+      // Remove the membership and record for 14-day restore
+      let removed = false;
+      for (const person of serverStore.buildingUsersStore) {
+        const idx = person.memberships.findIndex((m) => m.membership_id === rec.membership_id);
+        if (idx !== -1) {
+          const [removedMem] = person.memberships.splice(idx, 1);
+          serverStore.endedMembershipsStore.push({
+            membership_id: removedMem.membership_id,
+            user_id: person.user_id,
+            ended_at: new Date().toISOString(),
+            ended_by_self: false,
+            restored: false,
+            membership: removedMem,
+          });
+          if (person.memberships.length === 0 && person.building_role === 'USER') {
+            person.account_close_due_at = new Date(Date.now() + 14 * 86400 * 1000).toISOString();
+          }
+          removed = true;
+          break;
+        }
+      }
+      if (!removed) {
+        return sendError(res, 409, 'END_REQUEST_STALE', 'This changed meanwhile; reload.');
+      }
+      rec.status = 'CONFIRMED';
+      rec.decided_by = getBoardFullName(authedUser.user_id, authedUser.building_role);
+      rec.decided_at = new Date().toISOString();
+      rec.mails.confirmed = 'SENT';
+      serverStore.membershipLogStore.unshift({
+        log_id: `018f0000-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+        created_at: rec.decided_at,
+        action: 'END_CONFIRMED',
+        apartment_id: rec.apartment_id,
+        apartment_label: rec.apartment_label,
+        relation_type: 'OWNER',
+        subject_label: rec.subject_label,
+        actor: rec.decided_by,
+        actor_is_party: false,
+        reason_code: rec.reason_code,
+        building_role: null,
+        end_request_id: rec.request_id,
+        corrects_log_id: null,
+      });
+      return sendJson(res, 200, serializeEndRequest(rec, authedUser.user_id));
+    }
+
+    // E16 #078: GET /api/v1/auth/membership-log
+    if (pathname === '/api/v1/auth/membership-log' && method === 'GET') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN' && authedUser.building_role !== 'BOARD') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      const aptFilter = urlObj.searchParams.get('apartment_id');
+      const limit = Math.max(1, Math.min(100, Number(urlObj.searchParams.get('limit') || 50) || 50));
+      const offset = Math.max(0, Number(urlObj.searchParams.get('offset') || 0) || 0);
+      const filtered = aptFilter
+        ? serverStore.membershipLogStore.filter((e) => e.apartment_id === aptFilter)
+        : serverStore.membershipLogStore;
+      const sorted = [...filtered].sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const page = sorted.slice(offset, offset + limit).map(({ _account_erased: _, ...entry }) => entry);
+      return sendJson(res, 200, { entries: page, total: sorted.length });
+    }
+
+    // E16 #078: POST /api/v1/auth/memberships/{membership_id}/restore
+    const restoreMemMatch = pathname.match(/^\/api\/v1\/auth\/memberships\/([^/]+)\/restore$/);
+    if (restoreMemMatch && method === 'POST') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN' && authedUser.building_role !== 'BOARD') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      const membershipId = decodeURIComponent(restoreMemMatch[1]);
+      const ended = serverStore.endedMembershipsStore.find((e) => e.membership_id === membershipId);
+      if (!ended) {
+        return sendError(res, 404, 'MEMBERSHIP_NOT_FOUND', 'Membership not found.');
+      }
+      if (ended.restored || ended.ended_by_self) {
+        return sendError(res, 409, 'NOT_RESTORABLE', 'This membership cannot be restored.');
+      }
+      if (Date.now() - Date.parse(ended.ended_at) > 14 * 86400 * 1000) {
+        return sendError(res, 409, 'RESTORE_WINDOW_PASSED', 'More than 14 days have passed.');
+      }
+      if (ended.user_id === authedUser.user_id || isPartyOfApartment(authedUser.user_id, ended.membership.apartment_id)) {
+        return sendError(res, 403, 'ACTOR_IS_PARTY', 'You have this object yourself: another board member decides.');
+      }
+      const person = serverStore.buildingUsersStore.find((p) => p.user_id === ended.user_id);
+      if (!person) {
+        return sendError(res, 409, 'NOT_RESTORABLE', 'This membership cannot be restored.');
+      }
+      person.memberships.push(ended.membership);
+      person.account_close_due_at = null;
+      ended.restored = true;
+      const relatedReq = serverStore.endRequestsStore.find(
+        (r) => r.membership_id === membershipId && r.status === 'CONFIRMED'
+      );
+      if (relatedReq) relatedReq.status = 'RESTORED';
+      serverStore.membershipLogStore.unshift({
+        log_id: `018f0000-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+        created_at: new Date().toISOString(),
+        action: 'RESTORED',
+        apartment_id: ended.membership.apartment_id,
+        apartment_label: formatMockObjectLabel(ended.membership.apartment_kind, ended.membership.apartment_number),
+        relation_type: ended.membership.relation_type,
+        subject_label: ended.membership.display_label,
+        actor: getBoardFullName(authedUser.user_id, authedUser.building_role),
+        actor_is_party: false,
+        reason_code: null,
+        building_role: null,
+        end_request_id: relatedReq ? relatedReq.request_id : null,
+        corrects_log_id: null,
+      });
+      return sendJson(res, 200, { membership_id: membershipId });
+    }
+
+    // E16 #078: GET /api/v1/auth/membership-log/corrections
+    if (pathname === '/api/v1/auth/membership-log/corrections' && method === 'GET') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN' && authedUser.building_role !== 'BOARD') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      const statusParam = urlObj.searchParams.get('status');
+      const items = (statusParam
+        ? serverStore.logCorrectionsStore.filter((c) => c.status === statusParam)
+        : serverStore.logCorrectionsStore
+      ).map((c) => ({
+        correction_id: c.correction_id,
+        log_id: c.log_id,
+        reason_code: c.reason_code,
+        status: c.status,
+      }));
+      return sendJson(res, 200, { corrections: items });
+    }
+
+    // E16 #078: POST /api/v1/auth/membership-log/{log_id}/corrections
+    const createCorrMatch = pathname.match(/^\/api\/v1\/auth\/membership-log\/([^/]+)\/corrections$/);
+    if (createCorrMatch && method === 'POST') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN' && authedUser.building_role !== 'BOARD') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      const logId = decodeURIComponent(createCorrMatch[1]);
+      const body = await readBody(req);
+      const reasonCode = String(body.reason_code || '');
+      if (!E16_REASONS.has(reasonCode)) {
+        return sendError(res, 422, 'VALIDATION_ERROR', 'Invalid reason_code.');
+      }
+      const row = serverStore.membershipLogStore.find((e) => e.log_id === logId);
+      if (!row) {
+        return sendError(res, 404, 'LOG_ENTRY_NOT_FOUND', 'Log entry not found.');
+      }
+      if (row.action !== 'ENDED' && row.action !== 'END_CONFIRMED') {
+        return sendError(res, 409, 'NOT_CORRECTABLE', 'This log entry cannot be corrected.');
+      }
+      if (row.apartment_id && isPartyOfApartment(authedUser.user_id, row.apartment_id)) {
+        return sendError(res, 403, 'ACTOR_IS_PARTY', 'You have this object yourself: another board member decides.');
+      }
+      const typedReason = reasonCode as (typeof serverStore.endRequestsStore)[number]['reason_code'];
+      if (row._account_erased) {
+        const corrId = `018f0000-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`;
+        serverStore.logCorrectionsStore.unshift({
+          correction_id: corrId,
+          log_id: logId,
+          reason_code: typedReason,
+          status: 'PENDING',
+          proposed_by_user_id: authedUser.user_id,
+          apartment_id: row.apartment_id,
+        });
+        return sendJson(res, 202, {
+          correction_id: corrId,
+          log_id: logId,
+          reason_code: typedReason,
+          status: 'PENDING',
+        });
+      }
+      serverStore.membershipLogStore.unshift({
+        log_id: `018f0000-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+        created_at: new Date().toISOString(),
+        action: 'CORRECTED',
+        apartment_id: row.apartment_id,
+        apartment_label: row.apartment_label,
+        relation_type: row.relation_type,
+        subject_label: row.subject_label,
+        actor: getBoardFullName(authedUser.user_id, authedUser.building_role),
+        actor_is_party: false,
+        reason_code: typedReason,
+        building_role: null,
+        end_request_id: row.end_request_id,
+        corrects_log_id: row.log_id,
+      });
+      return sendJson(res, 200, {
+        correction_id: null,
+        log_id: logId,
+        reason_code: typedReason,
+        status: 'CONFIRMED',
+      });
+    }
+
+    // E16 #078: POST /api/v1/auth/membership-log/corrections/{correction_id}/(confirm|reject)
+    const corrActionMatch = pathname.match(
+      /^\/api\/v1\/auth\/membership-log\/corrections\/([^/]+)\/(confirm|reject)$/
+    );
+    if (corrActionMatch && method === 'POST') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN' && authedUser.building_role !== 'BOARD') {
+        return sendError(res, 403, 'FORBIDDEN', 'Board access required.');
+      }
+      const [, rawCorrId, action] = corrActionMatch;
+      const corrId = decodeURIComponent(rawCorrId);
+      const corr = serverStore.logCorrectionsStore.find((c) => c.correction_id === corrId);
+      if (!corr) {
+        return sendError(res, 404, 'LOG_ENTRY_NOT_FOUND', 'Correction not found.');
+      }
+      if (corr.status !== 'PENDING') {
+        return sendError(res, 409, 'END_REQUEST_STALE', 'This changed meanwhile; reload.');
+      }
+      if (corr.proposed_by_user_id === authedUser.user_id) {
+        return sendError(res, 403, 'FORBIDDEN', 'Another board member must confirm or reject.');
+      }
+      if (corr.apartment_id && isPartyOfApartment(authedUser.user_id, corr.apartment_id)) {
+        return sendError(res, 403, 'ACTOR_IS_PARTY', 'You have this object yourself: another board member decides.');
+      }
+      corr.status = action === 'confirm' ? 'CONFIRMED' : 'REJECTED';
+      if (action === 'confirm') {
+        const orig = serverStore.membershipLogStore.find((e) => e.log_id === corr.log_id);
+        if (orig) {
+          serverStore.membershipLogStore.unshift({
+            log_id: `018f0000-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+            created_at: new Date().toISOString(),
+            action: 'CORRECTED',
+            apartment_id: orig.apartment_id,
+            apartment_label: orig.apartment_label,
+            relation_type: orig.relation_type,
+            subject_label: orig.subject_label,
+            actor: getBoardFullName(authedUser.user_id, authedUser.building_role),
+            actor_is_party: false,
+            reason_code: corr.reason_code,
+            building_role: null,
+            end_request_id: orig.end_request_id,
+            corrects_log_id: orig.log_id,
+          });
+        }
+      }
+      return sendJson(res, 200, {
+        correction_id: corr.correction_id,
+        log_id: corr.log_id,
+        reason_code: corr.reason_code,
+        status: corr.status,
+      });
+    }
+
+    // E16 #078: POST /api/v1/auth/memberships/{membership_id}/undo-invitation
+    const undoInvMatch = pathname.match(/^\/api\/v1\/auth\/memberships\/([^/]+)\/undo-invitation$/);
+    if (undoInvMatch && method === 'POST') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      if (authedUser.building_role !== 'CHAIRMAN') {
+        return sendError(res, 403, 'FORBIDDEN', 'Only the inviting chairman may undo an invitation.');
+      }
+      const membershipId = decodeURIComponent(undoInvMatch[1]);
+      for (const person of serverStore.buildingUsersStore) {
+        const idx = person.memberships.findIndex((m) => m.membership_id === membershipId);
+        if (idx !== -1) {
+          const mem = person.memberships[idx];
+          if (mem.invited_by_user_id !== authedUser.user_id) {
+            return sendError(res, 403, 'FORBIDDEN', 'Only the inviting chairman may undo an invitation.');
+          }
+          if (Date.now() - Date.parse(mem.since) > 72 * 3600 * 1000) {
+            return sendError(res, 409, 'UNDO_WINDOW_PASSED', 'More than 72 hours have passed.');
+          }
+          person.memberships.splice(idx, 1);
+          serverStore.endedMembershipsStore.push({
+            membership_id: mem.membership_id,
+            user_id: person.user_id,
+            ended_at: new Date().toISOString(),
+            ended_by_self: false,
+            restored: false,
+            membership: mem,
+          });
+          let closeDueAt: string | null = null;
+          if (person.memberships.length === 0 && person.building_role === 'USER') {
+            closeDueAt = new Date(Date.now() + 14 * 86400 * 1000).toISOString();
+            person.account_close_due_at = closeDueAt;
+          }
+          serverStore.membershipLogStore.unshift({
+            log_id: `018f0000-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+            created_at: new Date().toISOString(),
+            action: 'ENDED',
+            apartment_id: mem.apartment_id,
+            apartment_label: formatMockObjectLabel(mem.apartment_kind, mem.apartment_number),
+            relation_type: mem.relation_type,
+            subject_label: mem.display_label,
+            actor: getBoardFullName(authedUser.user_id, authedUser.building_role),
+            actor_is_party: false,
+            reason_code: 'WRONG_PERSON',
+            building_role: null,
+            end_request_id: null,
+            corrects_log_id: null,
+          });
+          return sendJson(res, 200, { account_close_due_at: closeDueAt });
+        }
+      }
+      return sendError(res, 404, 'MEMBERSHIP_NOT_FOUND', 'Membership not found.');
+    }
+
+    // E16 #079: POST /api/v1/auth/me/memberships/{membership_id}/end
+    const ownEndMatch = pathname.match(/^\/api\/v1\/auth\/me\/memberships\/([^/]+)\/end$/);
+    if (ownEndMatch && method === 'POST') {
+      const authedUser = getBearerAuthenticatedUser(req);
+      if (!authedUser) {
+        return sendError(res, 401, 'NOT_AUTHENTICATED', 'Sign in required.');
+      }
+      const membershipId = decodeURIComponent(ownEndMatch[1]);
+      const body = await readBody(req);
+      const reasonCode = String(body.reason_code || '');
+      if (!['SALE', 'REPRESENTATIVE_CHANGE', 'OTHER'].includes(reasonCode)) {
+        return sendError(res, 422, 'VALIDATION_ERROR', 'Invalid reason_code.');
+      }
+      const person = serverStore.buildingUsersStore.find((p) => p.user_id === authedUser.user_id);
+      if (!person) {
+        return sendError(res, 404, 'MEMBERSHIP_NOT_FOUND', 'Membership not found.');
+      }
+      const idx = person.memberships.findIndex((m) => m.membership_id === membershipId);
+      if (idx === -1) {
+        return sendError(res, 404, 'MEMBERSHIP_NOT_FOUND', 'Membership not found.');
+      }
+      const [removedMem] = person.memberships.splice(idx, 1);
+      // Supersede any pending end request for this membership
+      for (const reqItem of serverStore.endRequestsStore) {
+        if (reqItem.membership_id === membershipId && reqItem.status === 'PENDING') {
+          reqItem.status = 'SUPERSEDED';
+        }
+      }
+      serverStore.membershipLogStore.unshift({
+        log_id: `018f0000-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+        created_at: new Date().toISOString(),
+        action: 'ENDED',
+        apartment_id: removedMem.apartment_id,
+        apartment_label: formatMockObjectLabel(removedMem.apartment_kind, removedMem.apartment_number),
+        relation_type: removedMem.relation_type,
+        subject_label: removedMem.display_label,
+        actor: removedMem.relation_type === 'OWNER' ? 'Owner' : 'Resident',
+        actor_is_party: true,
+        reason_code: reasonCode as (typeof serverStore.endRequestsStore)[number]['reason_code'],
+        building_role: null,
+        end_request_id: null,
+        corrects_log_id: null,
+      });
+      const accountClosed = person.memberships.length === 0 && person.building_role === 'USER';
+      if (accountClosed) {
+        serverStore.buildingUsersStore = serverStore.buildingUsersStore.filter(
+          (p) => p.user_id !== authedUser.user_id
+        );
+      }
+      return sendJson(res, 200, { account_closed: accountClosed });
     }
 
     if (pathname === '/api/v1/auth/sessions' && method === 'GET') {

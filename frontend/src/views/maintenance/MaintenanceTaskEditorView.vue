@@ -1,8 +1,20 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  ApartmentSummary,
+  ObjectKind,
+  PeriodUnit,
+  PostCategory,
+  TargetScope,
+  TaskCreate,
+  TaskEdit,
+  TaskView,
+  NoticeDraft,
+} from '@/api/schema.js'
 import {
   createMaintenanceTask,
   editMaintenanceTask,
@@ -14,6 +26,7 @@ import {
   maxAllowedLeadDays,
   validateTaskDraft,
 } from '@/utils/maintenance.js'
+import type { MaintenanceTaskDraftInput } from '@/utils/maintenance.js'
 import { localizeError } from '@/locales/index.js'
 import TargetScopePicker from '@/components/domain/TargetScopePicker.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
@@ -29,16 +42,34 @@ const taskId = computed(() => String(route.params.taskId || ''))
 const isEditMode = computed(() => Boolean(taskId.value))
 
 const loading = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const saving = ref(false)
 const submitError = ref('')
-const serverErrors = ref({})
+const serverErrors = ref<Record<string, string>>({})
 const occurrenceClosedConflict = ref(false)
 
-const existingTask = ref(null)
-const apartments = ref([])
+const existingTask = ref<TaskView | null>(null)
+const apartments = ref<ApartmentSummary[]>([])
 
-const form = reactive({
+const form = reactive<{
+  title: string
+  instructions: string
+  period_unit: PeriodUnit
+  period_count: number
+  lead_days: number
+  due_date: string
+  has_notice: boolean
+  notice: {
+    title: string
+    body: string
+    category: PostCategory
+    target_scope: TargetScope
+    target_entrance: number | null
+    target_apartment_ids: string[]
+    target_kinds: ObjectKind[]
+    comments_enabled: boolean
+  }
+}>({
   title: '',
   instructions: '',
   period_unit: 'MONTH',
@@ -58,7 +89,7 @@ const form = reactive({
   },
 })
 
-const clientErrors = reactive({})
+const clientErrors = reactive<Record<string, string>>({})
 const baselineSnapshot = ref(JSON.stringify(form))
 
 function markFormClean() {
@@ -76,8 +107,12 @@ const {
 } = useUnsavedChangesGuard(isFormDirty)
 
 const availableEntrances = computed(() => {
-  const count = session.building?.entrances_count || session.building?.total_entrances || 2
-  const set = new Set()
+  const count =
+    session.building?.entrance_count ||
+    session.building?.entrances_count ||
+    session.building?.total_entrances ||
+    2
+  const set = new Set<number>()
   for (let i = 1; i <= count; i += 1) set.add(i)
   for (const a of apartments.value) {
     if (a.entrance) set.add(a.entrance)
@@ -89,7 +124,15 @@ const currentMaxLead = computed(() =>
   maxAllowedLeadDays(form.period_unit, form.period_count),
 )
 
-const targetModel = computed({
+interface TargetModelValue {
+  target_scope?: TargetScope
+  target_entrance?: number | null
+  target_apartment_ids?: string[] | null
+  target_kinds?: ObjectKind[] | null
+  [key: string]: unknown
+}
+
+const targetModel = computed<TargetModelValue>({
   get() {
     return {
       target_scope: form.notice.target_scope,
@@ -119,7 +162,7 @@ function clearErrors({ preserveConflictBanner = false } = {}) {
   }
 }
 
-function resolveFieldError(fieldKey) {
+function resolveFieldError(fieldKey: string) {
   const code = clientErrors[fieldKey] || serverErrors.value[fieldKey]
   if (!code) return ''
   return session.t(`maintenance.validation.${code}`) || code
@@ -136,11 +179,10 @@ async function loadData({ preserveConflictBanner = false } = {}) {
   clearErrors({ preserveConflictBanner })
 
   try {
-    const promises = [listApartments().catch(() => ({ apartments: [] }))]
-    if (isEditMode.value) {
-      promises.push(getMaintenanceTask(taskId.value))
-    }
-    const [aptsRes, taskRes] = await Promise.all(promises)
+    const [aptsRes, taskRes] = await Promise.all([
+      listApartments().catch(() => ({ apartments: [] as ApartmentSummary[] })),
+      isEditMode.value ? getMaintenanceTask(taskId.value) : Promise.resolve(null),
+    ])
     if (seq !== loadSeq || isUnmounted) return
 
     apartments.value = Array.isArray(aptsRes?.apartments) ? aptsRes.apartments : []
@@ -192,7 +234,7 @@ async function handleSubmit() {
   clearErrors()
 
   // Validate draft with domain rules
-  const draftToValidate = {
+  const draftToValidate: MaintenanceTaskDraftInput = {
     title: form.title,
     instructions: form.instructions,
     period_unit: form.period_unit,
@@ -219,7 +261,7 @@ async function handleSubmit() {
   try {
     if (isEditMode.value) {
       // Build PATCH payload with only changed fields
-      const patch = {}
+      const patch: TaskEdit = {}
       if (form.title.trim() !== (existingTask.value?.title || '')) {
         patch.title = form.title.trim()
       }
@@ -241,28 +283,49 @@ async function handleSubmit() {
         patch.occurrence_id = existingTask.value?.current?.occurrence_id
       }
 
-      const noticePayload = form.has_notice ? check.payload.notice : null
+      const noticePayload = form.has_notice
+        ? ((check.payload?.notice as NoticeDraft | undefined) ?? null)
+        : null
       patch.notice = noticePayload
 
       const saved = await editMaintenanceTask(taskId.value, patch)
       markFormClean()
       router.push(`/maintenance/${saved.id}`)
-    } else {
-      const saved = await createMaintenanceTask(check.payload)
+    } else if (check.payload) {
+      const saved = await createMaintenanceTask(check.payload as TaskCreate)
       markFormClean()
       router.push(`/maintenance/${saved.id}`)
     }
   } catch (err) {
     if (isUnmounted) return
-    const errorCode = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 409 && errorCode === 'OCCURRENCE_CLOSED') {
+    const apiErr = asApiErrorLike(err)
+    const errorCode = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 409 && errorCode === 'OCCURRENCE_CLOSED') {
       occurrenceClosedConflict.value = true
       await loadData({ preserveConflictBanner: true })
-    } else if (err?.status === 422 && err?.payload?.errors) {
-      serverErrors.value = err.payload.errors
-      submitError.value = localizeError(err, {}, session.lang)
+    } else if (apiErr.status === 422 && apiErr.payload?.errors) {
+      const rawErrors: unknown = apiErr.payload.errors
+      if (Array.isArray(rawErrors)) {
+        const mapped: Record<string, string> = {}
+        for (const item of rawErrors) {
+          if (item && typeof item === 'object') {
+            const loc = 'loc' in item && Array.isArray(item.loc) ? item.loc : []
+            const field = loc.length > 0 ? String(loc[loc.length - 1] ?? '') : ''
+            const msg = 'message' in item && typeof item.message === 'string' ? item.message : ''
+            if (field && msg) mapped[field] = msg
+          }
+        }
+        serverErrors.value = mapped
+      } else if (rawErrors && typeof rawErrors === 'object') {
+        const mapped: Record<string, string> = {}
+        for (const [k, v] of Object.entries(rawErrors)) {
+          if (typeof v === 'string') mapped[k] = v
+        }
+        serverErrors.value = mapped
+      }
+      submitError.value = localizeError(apiErr, {}, session.lang)
     } else {
-      submitError.value = localizeError(err, {}, session.lang)
+      submitError.value = localizeError(apiErr, {}, session.lang)
     }
   } finally {
     if (!isUnmounted) {

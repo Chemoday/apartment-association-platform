@@ -1,8 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { createBoardTopic, listBoardTopics } from '@/api/endpoints/communication.js'
+import type { PostCategory, PostView } from '@/api/schema.js'
 import { formatDateTime, formatRelativeTime } from '@/utils/dates.js'
 import { localizeError } from '@/locales/index.js'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
@@ -12,9 +14,9 @@ import ErrorCard from '@/components/domain/ErrorCard.vue'
 const router = useRouter()
 const session = useSessionStore()
 
-const topics = ref([])
+const topics = ref<PostView[]>([])
 const loading = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 
 const isBoardOrChairman = computed(() =>
   ['CHAIRMAN', 'BOARD'].includes(session.me?.building_role || ''),
@@ -22,14 +24,14 @@ const isBoardOrChairman = computed(() =>
 
 // Compose new board topic form state
 const showComposer = ref(false)
-const draftCategory = ref('GENERAL')
+const draftCategory = ref<PostCategory>('GENERAL')
 const draftTitle = ref('')
 const draftBody = ref('')
 const draftCommentsEnabled = ref(true)
 const submitting = ref(false)
 const submitError = ref('')
 
-const categories = ['GENERAL', 'MAINTENANCE', 'WATER_SHUTOFF', 'MARKETPLACE']
+const categories: PostCategory[] = ['GENERAL', 'MAINTENANCE', 'WATER_SHUTOFF', 'MARKETPLACE']
 
 const trimmedTitle = computed(() => draftTitle.value.trim())
 const trimmedBody = computed(() => draftBody.value.trim())
@@ -100,7 +102,8 @@ async function handleCreateTopic() {
       await fetchTopics()
     }
   } catch (err) {
-    submitError.value = localizeError(err.errorCode, err.payload, session.lang)
+    const apiErr = asApiErrorLike(err)
+    submitError.value = localizeError(apiErr.errorCode || '', apiErr.payload ?? undefined, session.lang)
   } finally {
     submitting.value = false
   }

@@ -1,7 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type { IssuePhoto, IssueStatus, IssueSummary, IssueView } from '@/api/schema.js'
 import { localizeError } from '@/locales/index.js'
 import {
   getIssue,
@@ -25,7 +27,7 @@ const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 
-const issue = ref(null)
+const issue = ref<IssueView | null>(null)
 const issueTranslation = useEntityTranslation({
   entityType: 'ISSUE',
   entityId: () => issue.value?.id,
@@ -40,7 +42,7 @@ const displayIssueDescription = computed(
 )
 const isLoading = ref(true)
 const notFound = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const actionError = ref('')
 const conflictNotice = ref('')
 
@@ -55,7 +57,7 @@ const isBoardOrChairman = computed(() =>
   ['CHAIRMAN', 'BOARD'].includes(session.me?.building_role || ''),
 )
 
-function statusBadgeClass(status) {
+function statusBadgeClass(status: IssueStatus) {
   if (status === 'REPORTED') {
     return 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
   }
@@ -68,7 +70,7 @@ function statusBadgeClass(status) {
   return 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
 }
 
-function formatLocation(item) {
+function formatLocation(item: Pick<IssueSummary, 'entrance' | 'place'> | null | undefined) {
   if (!item) return ''
   const base =
     item.entrance === null || item.entrance === undefined
@@ -77,7 +79,7 @@ function formatLocation(item) {
   return item.place ? `${base} · ${item.place}` : base
 }
 
-function formatDateTime(isoStr) {
+function formatDateTime(isoStr: string | null | undefined) {
   if (!isoStr) return ''
   try {
     return new Intl.DateTimeFormat(session.lang || 'en', {
@@ -95,7 +97,7 @@ function formatDateTime(isoStr) {
 
 let detailLoadSeq = 0
 let detailRefreshSeq = 0
-let detailAbortController = null
+let detailAbortController: AbortController | null = null
 
 function abortDetailFetch() {
   detailRefreshSeq += 1
@@ -141,8 +143,9 @@ async function loadDetail({ preserveNotices = false } = {}) {
     }
     issue.value = loaded
   } catch (err) {
-    if (seq !== detailLoadSeq || err?.errorCode === 'REQUEST_ABORTED') return
-    if (err?.status === 404 || err?.errorCode === 'ISSUE_NOT_FOUND') {
+    const apiErr = asApiErrorLike(err)
+    if (seq !== detailLoadSeq || apiErr.errorCode === 'REQUEST_ABORTED') return
+    if (apiErr.status === 404 || apiErr.errorCode === 'ISSUE_NOT_FOUND') {
       notFound.value = true
       issue.value = null
     } else {
@@ -182,7 +185,7 @@ async function refreshIssueQuietly() {
   }
 }
 
-function handlePhotoUploaded(photo) {
+function handlePhotoUploaded(photo: IssuePhoto | null | undefined) {
   if (!issue.value || !photo?.id) {
     refreshIssueQuietly()
     return
@@ -198,7 +201,7 @@ function handlePhotoUploaded(photo) {
   refreshIssueQuietly()
 }
 
-function handlePhotoDeleted(photoId) {
+function handlePhotoDeleted(photoId: string) {
   if (!issue.value) return
   const nextPhotos = (issue.value.photos || []).filter((p) => p.id !== photoId)
   issue.value = {
@@ -209,7 +212,7 @@ function handlePhotoDeleted(photoId) {
   refreshIssueQuietly()
 }
 
-function handlePhotoGone(photoId) {
+function handlePhotoGone(photoId: string) {
   if (!issue.value) return
   const nextPhotos = (issue.value.photos || []).filter((p) => p.id !== photoId)
   issue.value = {
@@ -223,7 +226,7 @@ function invalidateBackgroundRefreshes() {
   detailRefreshSeq += 1
 }
 
-async function handleToggleFollow(shouldFollow) {
+async function handleToggleFollow(shouldFollow: boolean) {
   if (!issue.value || isFollowBusy.value) return
   isFollowBusy.value = true
   actionError.value = ''
@@ -236,7 +239,7 @@ async function handleToggleFollow(shouldFollow) {
     invalidateBackgroundRefreshes()
     issue.value = updated
   } catch (err) {
-    actionError.value = localizeError(err, session.lang)
+    actionError.value = localizeError(asApiErrorLike(err), session.lang)
   } finally {
     isFollowBusy.value = false
   }
@@ -254,14 +257,14 @@ async function handleConfirmWithdraw() {
     issue.value = updated
     showWithdrawConfirm.value = false
   } catch (err) {
-    actionError.value = localizeError(err, session.lang)
+    actionError.value = localizeError(asApiErrorLike(err), session.lang)
     showWithdrawConfirm.value = false
   } finally {
     isWithdrawing.value = false
   }
 }
 
-function handleEdited(updated) {
+function handleEdited(updated?: IssueView) {
   showEditModal.value = false
   invalidateBackgroundRefreshes()
   if (updated) {
@@ -271,11 +274,11 @@ function handleEdited(updated) {
   }
 }
 
-function handleBoardUpdated(updated) {
+function handleBoardUpdated(updated: IssueView) {
   issue.value = updated
 }
 
-async function handleBoardConflictReload(message) {
+async function handleBoardConflictReload(message: string) {
   conflictNotice.value = message
   await loadDetail({ preserveNotices: true })
 }

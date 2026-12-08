@@ -1,62 +1,45 @@
-<script setup>
+<script setup lang="ts">
 import { useSessionStore } from '@/stores/session.js'
+import type { CommentView, PostType } from '@/api/schema.js'
 import CommentListItem from './CommentListItem.vue'
 
-defineProps({
-  comments: {
-    type: Array,
-    default: () => [],
+withDefaults(
+  defineProps<{
+    comments?: CommentView[]
+    postType?: PostType | string | null
+    postOrigin?: string | null
+    postHidden?: boolean
+    nowMs?: number
+    moderatingCommentId?: string | null
+    moderationDisabled?: boolean
+    editingCommentId?: string | null
+    savingEditCommentId?: string | null
+    editCommentError?: string
+    closedEditCommentIds?: Set<string>
+  }>(),
+  {
+    comments: () => [],
+    postType: null,
+    postOrigin: null,
+    postHidden: false,
+    nowMs: () => Date.now(),
+    moderatingCommentId: null,
+    moderationDisabled: false,
+    editingCommentId: null,
+    savingEditCommentId: null,
+    editCommentError: '',
+    closedEditCommentIds: () => new Set<string>(),
   },
-  postType: {
-    type: String,
-    default: null,
-  },
-  postOrigin: {
-    type: String,
-    default: null,
-  },
-  postHidden: {
-    type: Boolean,
-    default: false,
-  },
-  nowMs: {
-    type: Number,
-    default: () => Date.now(),
-  },
-  moderatingCommentId: {
-    type: String,
-    default: null,
-  },
-  moderationDisabled: {
-    type: Boolean,
-    default: false,
-  },
-  editingCommentId: {
-    type: String,
-    default: null,
-  },
-  savingEditCommentId: {
-    type: String,
-    default: null,
-  },
-  editCommentError: {
-    type: String,
-    default: '',
-  },
-  closedEditCommentIds: {
-    type: Object,
-    default: () => new Set(),
-  },
-})
+)
 
-const emit = defineEmits([
-  'hide-comment',
-  'unhide-comment',
-  'start-edit-comment',
-  'cancel-edit-comment',
-  'save-edit-comment',
-  'clear-comment-edit-error',
-])
+const emit = defineEmits<{
+  'hide-comment': [comment: CommentView]
+  'unhide-comment': [comment: CommentView]
+  'start-edit-comment': [comment: CommentView]
+  'cancel-edit-comment': []
+  'save-edit-comment': [payload: { comment: CommentView; body: string }]
+  'clear-comment-edit-error': []
+}>()
 
 const session = useSessionStore()
 </script>
@@ -87,7 +70,7 @@ const session = useSessionStore()
       @hide-comment="emit('hide-comment', $event)"
       @unhide-comment="emit('unhide-comment', $event)"
       @start-edit="emit('start-edit-comment', $event)"
-      @cancel-edit="emit('cancel-edit-comment', $event)"
+      @cancel-edit="emit('cancel-edit-comment')"
       @save-edit="emit('save-edit-comment', $event)"
       @clear-edit-error="emit('clear-comment-edit-error')"
     />

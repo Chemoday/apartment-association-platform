@@ -297,3 +297,37 @@ test('initializeSession distinguishes demo-on, demo-off (404 and []), and backen
     globalThis.fetch = originalFetch
   }
 })
+
+test('session store never invents building fallbacks and preserves 0 apartment_count (#075)', () => {
+  setActivePinia(createPinia())
+  const session = useSessionStore()
+
+  // Before building loads: neutral empty values, no Sõpruse 12 or 80123456
+  assert.equal(session.buildingName, '')
+  assert.equal(session.buildingRegistryCode, '')
+  assert.equal(session.buildingAddress, '')
+  assert.equal(session.knownBuildingApartmentsCount, null)
+  assert.equal(session.buildingApartmentsCount, 0)
+  assert.equal(session.buildingEntrancesCount, null)
+  assert.equal(session.buildingHeatedArea, '')
+
+  // Real empty association (e.g. KÜ Test 5 with 0 apartments and null registry_code)
+  session.building = {
+    building_id: 'b-real',
+    name: 'KÜ Test 5',
+    registry_code: null,
+    address: 'Testi 5, Tallinn',
+    apartment_count: 0,
+    entrance_count: 0,
+    heated_area_m2: null,
+    registry_facts: null,
+  } as any
+
+  assert.equal(session.buildingName, 'KÜ Test 5')
+  assert.equal(session.buildingRegistryCode, '')
+  assert.equal(session.buildingAddress, 'Testi 5, Tallinn')
+  assert.equal(session.knownBuildingApartmentsCount, 0)
+  assert.equal(session.buildingApartmentsCount, 0)
+  assert.equal(session.buildingEntrancesCount, 0)
+  assert.equal(session.buildingHeatedArea, '')
+})

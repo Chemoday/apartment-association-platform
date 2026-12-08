@@ -1,5 +1,12 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref } from 'vue'
+import type {
+  MasterMeterRow,
+  MatrixApartment,
+  PeriodStatus,
+  ReadingResponse,
+  ResourceBalance,
+} from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import {
@@ -9,34 +16,28 @@ import {
 import BaseModal from '@/components/base/BaseModal.vue'
 import MeterCard from './MeterCard.vue'
 
-const props = defineProps({
-  balances: {
-    type: Array,
-    default: () => [],
+const props = withDefaults(
+  defineProps<{
+    balances?: ResourceBalance[]
+    masterMeters?: MasterMeterRow[]
+    apartments?: MatrixApartment[]
+    periodCode: string
+    periodStatus?: PeriodStatus | ''
+    filteredByKind?: boolean
+  }>(),
+  {
+    balances: () => [],
+    masterMeters: () => [],
+    apartments: () => [],
+    periodStatus: 'OPEN_FOR_RESIDENTS',
+    filteredByKind: false,
   },
-  masterMeters: {
-    type: Array,
-    default: () => [],
-  },
-  apartments: {
-    type: Array,
-    default: () => [],
-  },
-  periodCode: {
-    type: String,
-    required: true,
-  },
-  periodStatus: {
-    type: String,
-    default: 'OPEN_FOR_RESIDENTS',
-  },
-  filteredByKind: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
-const emit = defineEmits(['master-saved', 'open-history'])
+const emit = defineEmits<{
+  'master-saved': [reading: ReadingResponse]
+  'open-history': [readingId: string, label: string]
+}>()
 
 const session = useSessionStore()
 const { canSubmitAnyMeter } = useRole()
@@ -89,7 +90,7 @@ const counts = computed(() => {
   }
 })
 
-function handleMasterSaved(reading) {
+function handleMasterSaved(reading: ReadingResponse) {
   emit('master-saved', reading)
 }
 </script>

@@ -14,8 +14,13 @@ import { handleDocumentsRoutes } from './routes/documents.js';
 import { handleMaintenanceRoutes } from './routes/maintenance.js';
 import { handleChatRoutes } from './routes/chat.js';
 import { handleTranslationRoutes } from './routes/translations.js';
+import {
+  handleSetupRoutes,
+  resetMockSetupStateForTest,
+  setMockSetupStateForTest,
+} from './routes/setup.js';
 
-export { resetApiMiddlewareStateForTest };
+export { resetApiMiddlewareStateForTest, resetMockSetupStateForTest, setMockSetupStateForTest };
 
 function selectRouteHandler(pathname: string): RouteHandler<SeedUser> | null {
   if (pathname.startsWith('/api/v1/property/')) return handlePropertyRoutes;
@@ -37,6 +42,9 @@ function selectRouteHandler(pathname: string): RouteHandler<SeedUser> | null {
   if (pathname === '/api/v1/chat' || pathname.startsWith('/api/v1/chat/')) return handleChatRoutes;
   if (pathname === '/api/v1/translations' || pathname.startsWith('/api/v1/translations/')) {
     return handleTranslationRoutes;
+  }
+  if (pathname === '/api/v1/setup' || pathname.startsWith('/api/v1/setup/')) {
+    return handleSetupRoutes;
   }
   return null;
 }

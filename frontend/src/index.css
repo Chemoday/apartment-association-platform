@@ -44,6 +44,15 @@
   --color-error-container: #fce8e6;
   --color-on-error-container: #831b15;
 
+  /* Semantic Warning & Success */
+  --color-warning: #9a5b08;
+  --color-warning-container: #fef3d6;
+  --color-on-warning-container: #5c3404;
+  --color-warning-border: #e5c37a;
+  --color-success: #1b6b45;
+  --color-success-container: #dcf3e6;
+  --color-on-success-container: #11472d;
+
   /* Fixed Tonal Accents */
   --color-primary-fixed: #d9eae1;
   --color-primary-fixed-dim: #b8d5c7;

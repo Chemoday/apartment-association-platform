@@ -1,33 +1,30 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue'
+import type { AnomalyPopupInfo } from '@/utils/anomalyFlow.js'
 import BaseModal from '@/components/base/BaseModal.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import { useSessionStore } from '@/stores/session.js'
 
-const props = defineProps({
-  anomaly: {
-    type: Object, // null | { step: 1 | 2, delta: string, average?: string | null, limit?: string | null }
-    default: null,
+const props = withDefaults(
+  defineProps<{
+    anomaly?: AnomalyPopupInfo | null
+    pendingValue?: string
+    unit: string
+    meterLabel?: string
+    submitting?: boolean
+  }>(),
+  {
+    anomaly: null,
+    pendingValue: '',
+    meterLabel: '',
+    submitting: false,
   },
-  pendingValue: {
-    type: String,
-    default: '',
-  },
-  unit: {
-    type: String,
-    required: true,
-  },
-  meterLabel: {
-    type: String,
-    default: '',
-  },
-  submitting: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
-defineEmits(['confirm', 'cancel'])
+const emit = defineEmits<{
+  confirm: [step: number]
+  cancel: []
+}>()
 
 const session = useSessionStore()
 const displayUnit = computed(() => (props.unit === 'm3' ? 'm³' : props.unit))
@@ -39,6 +36,12 @@ const modalTitle = computed(() => {
   }
   return session.t('anomalyModal.step2Title')
 })
+
+function handleConfirm() {
+  if (props.anomaly) {
+    emit('confirm', props.anomaly.step)
+  }
+}
 </script>
 
 <template>
@@ -66,7 +69,11 @@ const modalTitle = computed(() => {
       <!-- Step 1 Content -->
       <template v-if="anomaly.step === 1">
         <p class="font-body-sm text-body-sm text-on-surface leading-relaxed">
-          {{ session.t('anomalyModal.step1Intro') }}
+          {{
+            anomaly.average
+              ? session.t('anomalyModal.step1Intro')
+              : session.t('anomalyModal.step1IntroNoAvg')
+          }}
         </p>
 
         <div class="p-space-md rounded-xl bg-surface-container-low border border-surface-container space-y-2 text-xs">
@@ -129,7 +136,7 @@ const modalTitle = computed(() => {
       <BaseButton
         variant="danger"
         :loading="submitting"
-        @click="$emit('confirm', anomaly.step)"
+        @click="handleConfirm"
       >
         {{
           anomaly?.step === 1

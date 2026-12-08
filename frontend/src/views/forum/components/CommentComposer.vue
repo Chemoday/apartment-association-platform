@@ -1,34 +1,39 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onBeforeUnmount, watch } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { addComment } from '@/api/endpoints/communication.js'
+import type {
+  AuthorBadgeDTO,
+  CommentCreateRequest,
+  CommentView,
+  PostDetail,
+  PostView,
+} from '@/api/schema.js'
 import { localizeError } from '@/locales/index.js'
 import { getEligibleAuthorMemberships } from '@/utils/communication.js'
 import { objectName } from '@/utils/objectName.js'
 import BaseButton from '@/components/base/BaseButton.vue'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 
-const props = defineProps({
-  postId: {
-    type: String,
-    required: true,
+const props = withDefaults(
+  defineProps<{
+    postId: string
+    postTarget?: PostView | PostDetail | null
+    disabled?: boolean
+    omitAuthorApartment?: boolean
+  }>(),
+  {
+    postTarget: null,
+    disabled: false,
+    omitAuthorApartment: false,
   },
-  postTarget: {
-    type: Object,
-    default: null,
-  },
-  disabled: {
-    type: Boolean,
-    default: false,
-  },
-  omitAuthorApartment: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
-const emit = defineEmits(['added'])
+const emit = defineEmits<{
+  added: [comment: CommentView]
+}>()
 const session = useSessionStore()
 const { buildingRole } = useRole()
 
@@ -36,8 +41,8 @@ const body = ref('')
 const submitting = ref(false)
 const errorMsg = ref('')
 const sentSuccess = ref(false)
-const selectedApartmentId = ref(null)
-let successTimer = null
+const selectedApartmentId = ref<string | null>(null)
+let successTimer: ReturnType<typeof setTimeout> | null = null
 
 const eligibleMemberships = computed(() => {
   if (props.omitAuthorApartment) return []
@@ -59,12 +64,12 @@ watch(
     selectedApartmentId.value =
       activeId && mems.some((m) => m.apartment_id === activeId)
         ? activeId
-        : mems[0].apartment_id
+        : (mems[0]?.apartment_id ?? null)
   },
   { immediate: true },
 )
 
-const previewBadge = computed(() => {
+const previewBadge = computed<AuthorBadgeDTO>(() => {
   const chosen = eligibleMemberships.value.find(
     (m) => m.apartment_id === selectedApartmentId.value,
   )
@@ -116,7 +121,7 @@ async function handleSubmit() {
 
   submitting.value = true
   try {
-    const payload = { body: body.value.trim() }
+    const payload: CommentCreateRequest = { body: body.value.trim() }
     if (
       !props.omitAuthorApartment &&
       selectedApartmentId.value &&
@@ -129,14 +134,15 @@ async function handleSubmit() {
     triggerSuccessFeedback()
     emit('added', comment)
   } catch (err) {
-    const code = err?.errorCode || (err?.status === 403 ? 'FORBIDDEN' : null)
-    errorMsg.value = localizeError(code, err?.payload, session.lang)
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || (apiErr.status === 403 ? 'FORBIDDEN' : '')
+    errorMsg.value = localizeError(code, apiErr.payload ?? undefined, session.lang)
   } finally {
     submitting.value = false
   }
 }
 
-function handleKeydown(e) {
+function handleKeydown(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
     e.preventDefault()
     handleSubmit()

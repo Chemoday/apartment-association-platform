@@ -1,35 +1,34 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
 import BaseModal from '@/components/base/BaseModal.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import { HIDE_REASON_MAX_LENGTH, validateHideReason } from '@/utils/communication.js'
 
-const props = defineProps({
-  open: {
-    type: Boolean,
-    required: true,
+const props = withDefaults(
+  defineProps<{
+    open: boolean
+    targetType?: 'post' | 'comment'
+    saving?: boolean
+    errorMsg?: string
+  }>(),
+  {
+    targetType: 'post',
+    saving: false,
+    errorMsg: '',
   },
-  targetType: {
-    type: String,
-    default: 'post', // 'post' | 'comment'
-  },
-  saving: {
-    type: Boolean,
-    default: false,
-  },
-  errorMsg: {
-    type: String,
-    default: '',
-  },
-})
+)
 
-const emit = defineEmits(['close', 'submit', 'clear-error'])
+const emit = defineEmits<{
+  close: []
+  submit: [reason: string]
+  'clear-error': []
+}>()
 const session = useSessionStore()
 
 const reason = ref('')
 const localError = ref('')
-const reasonInputRef = ref(null)
+const reasonInputRef = ref<HTMLTextAreaElement | null>(null)
 
 const modalTitle = computed(() =>
   props.targetType === 'comment'

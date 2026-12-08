@@ -1,5 +1,6 @@
-<script setup>
+<script setup lang="ts">
 import { computed } from 'vue'
+import type { MatrixApartment } from '@/api/schema.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useRole } from '@/composables/useRole.js'
 import { formatSignedDelta, sumMeterValues } from '@/utils/meterValue.js'
@@ -12,18 +13,20 @@ import {
 } from '@/utils/objectName.js'
 import StatusChip from '@/components/domain/StatusChip.vue'
 
-const props = defineProps({
-  apartment: {
-    type: Object, // MatrixApartment
-    required: true,
+const props = withDefaults(
+  defineProps<{
+    apartment: MatrixApartment
+    isMyApartment?: boolean
+  }>(),
+  {
+    isMyApartment: false,
   },
-  isMyApartment: {
-    type: Boolean,
-    default: false,
-  },
-})
+)
 
-defineEmits(['open-history', 'edit-apartment'])
+defineEmits<{
+  'open-history': [readingId: string, label: string]
+  'edit-apartment': [apartment: MatrixApartment]
+}>()
 
 const session = useSessionStore()
 const { canSubmitAnyMeter } = useRole()
@@ -48,38 +51,51 @@ const hotOrigins = computed(() => collectMeterStartOrigins(hotMeters.value))
 const otherOrigins = computed(() => collectMeterStartOrigins(otherMeters.value))
 
 const coldValue = computed(() => {
-  const vals = coldMeters.value.filter((m) => m.reading?.value).map((m) => m.reading.value)
+  const vals = coldMeters.value
+    .map((m) => m.reading?.value)
+    .filter((v): v is string => Boolean(v))
   return vals.length ? sumMeterValues(vals) : null
 })
 
 const coldDelta = computed(() => {
   const deltas = coldMeters.value
-    .filter((m) => m.reading?.consumption_delta && m.reading.previous_origin !== 'START')
-    .map((m) => m.reading.consumption_delta)
+    .map((m) =>
+      m.reading?.consumption_delta && m.reading.previous_origin !== 'START'
+        ? m.reading.consumption_delta
+        : null,
+    )
+    .filter((d): d is string => Boolean(d))
   return deltas.length ? sumMeterValues(deltas) : null
 })
 
 const hotValue = computed(() => {
-  const vals = hotMeters.value.filter((m) => m.reading?.value).map((m) => m.reading.value)
+  const vals = hotMeters.value
+    .map((m) => m.reading?.value)
+    .filter((v): v is string => Boolean(v))
   return vals.length ? sumMeterValues(vals) : null
 })
 
 const hotDelta = computed(() => {
   const deltas = hotMeters.value
-    .filter((m) => m.reading?.consumption_delta && m.reading.previous_origin !== 'START')
-    .map((m) => m.reading.consumption_delta)
+    .map((m) =>
+      m.reading?.consumption_delta && m.reading.previous_origin !== 'START'
+        ? m.reading.consumption_delta
+        : null,
+    )
+    .filter((d): d is string => Boolean(d))
   return deltas.length ? sumMeterValues(deltas) : null
 })
 
 const totalWaterDelta = computed(() => {
   const allWaterDeltas = props.apartment.meters
-    .filter(
-      (m) =>
-        (m.resource_type === 'COLD_WATER' || m.resource_type === 'HOT_WATER') &&
-        m.reading?.consumption_delta &&
-        m.reading.previous_origin !== 'START',
+    .map((m) =>
+      (m.resource_type === 'COLD_WATER' || m.resource_type === 'HOT_WATER') &&
+      m.reading?.consumption_delta &&
+      m.reading.previous_origin !== 'START'
+        ? m.reading.consumption_delta
+        : null,
     )
-    .map((m) => m.reading.consumption_delta)
+    .filter((d): d is string => Boolean(d))
   return allWaterDeltas.length ? sumMeterValues(allWaterDeltas) : '0.000'
 })
 

@@ -479,3 +479,51 @@ test('Mock server supports demoDisabled switch returning 404 on /api/v1/demo/use
   assert.equal(parsed.error_code, 'NOT_FOUND')
 })
 
+test('Registration payload omits privacy_display_mode for STAFF and mock server rejects null with 422 (#074)', async () => {
+  const { buildRegistrationPayload } = await import('../api/endpoints/auth.js')
+
+  const staffPayload = buildRegistrationPayload({
+    registrationToken: 'reg-staff-1',
+    fullName: '  First Chairman  ',
+    phone: ' +3725000000 ',
+    locale: 'et',
+    invitationKind: 'STAFF',
+    privacyDisplayMode: 'INITIALS',
+  })
+  assert.equal('privacy_display_mode' in staffPayload, false)
+  assert.equal(staffPayload.full_name, 'First Chairman')
+  assert.equal(staffPayload.phone, '+3725000000')
+
+  const ownerPayload = buildRegistrationPayload({
+    registrationToken: 'reg-owner-1',
+    fullName: 'Kati Kask',
+    phone: '',
+    locale: 'en',
+    invitationKind: 'OWNER',
+    privacyDisplayMode: 'FULL_NAME',
+  })
+  assert.equal(ownerPayload.privacy_display_mode, 'FULL_NAME')
+  assert.equal(ownerPayload.phone, null)
+
+  // Mock server accepts STAFF payload (without privacy_display_mode) and OWNER payload
+  const staffRes = await callApi('POST', '/api/v1/auth/registration', { body: staffPayload })
+  assert.equal(staffRes.status, 200)
+  assert.equal(staffRes.json.status, 'SIGNED_IN')
+
+  const ownerRes = await callApi('POST', '/api/v1/auth/registration', { body: ownerPayload })
+  assert.equal(ownerRes.status, 200)
+  assert.equal(ownerRes.json.status, 'SIGNED_IN')
+
+  // Mock server rejects privacy_display_mode: null with 422 VALIDATION_ERROR
+  const badRes = await callApi('POST', '/api/v1/auth/registration', {
+    body: {
+      ...staffPayload,
+      privacy_display_mode: null,
+    },
+  })
+  assert.equal(badRes.status, 422)
+  assert.equal(badRes.json.error_code, 'VALIDATION_ERROR')
+  assert.equal(badRes.json.errors?.[0]?.loc?.[1], 'privacy_display_mode')
+})
+
+

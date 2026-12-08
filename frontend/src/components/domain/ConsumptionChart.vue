@@ -175,7 +175,7 @@ function barAccessibleLabel(bar: ChartBar, unit: string): string {
     <!-- Header & Optional Controls Slot -->
     <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
       <div>
-        <h2 class="font-title-md text-title-md font-bold text-on-surface flex items-center gap-2">
+        <h2 class="font-headline-md text-headline-md font-bold text-on-surface flex items-center gap-2">
           <span class="material-symbols-outlined text-[20px] text-primary">bar_chart</span>
           <span>{{ resolvedTitle }}</span>
         </h2>

@@ -1,12 +1,25 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { LocationQuery } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  BuildingRole,
+  EndReason,
+  EndRequestView,
+  InvitationView,
+  ObjectKind,
+  PersonMembershipView,
+  PersonView,
+  StaffRole,
+} from '@/api/schema.js'
 import {
   closeAccount,
   endMembership,
   listPeople,
   setRole,
+  undoInvitationMembership,
 } from '@/api/endpoints/auth.js'
 import {
   createInvitation,
@@ -20,28 +33,34 @@ import { OBJECT_KINDS, objectKindLabel, objectName, objectShortName } from '@/ut
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import JoinRequestsPanel from './components/JoinRequestsPanel.vue'
 import JoinDecisionsPanel from './components/JoinDecisionsPanel.vue'
+import ProposeEndRequestModal, {
+  type PreselectedOwnerMembership,
+} from './components/ProposeEndRequestModal.vue'
+
+type PeopleTab = 'people' | 'invitations' | 'join-requests' | 'join-decisions'
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 
-const validTabs = ['people', 'invitations', 'join-requests', 'join-decisions']
-const initialTab =
-  typeof route.query.tab === 'string' && validTabs.includes(route.query.tab)
-    ? route.query.tab
-    : 'people'
-const activeTab = ref(initialTab)
+const validTabs: readonly PeopleTab[] = ['people', 'invitations', 'join-requests', 'join-decisions']
+function isPeopleTab(value: unknown): value is PeopleTab {
+  return typeof value === 'string' && (validTabs as readonly string[]).includes(value)
+}
+
+const initialTab: PeopleTab = isPeopleTab(route.query.tab) ? route.query.tab : 'people'
+const activeTab = ref<PeopleTab>(initialTab)
 const searchQuery = ref('')
 const bannerMessage = ref('')
 
-const people = ref([])
-const invitations = ref([])
+const people = ref<PersonView[]>([])
+const invitations = ref<InvitationView[]>([])
 const loading = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const quickDemoSigningIn = ref(false)
 
-const peopleById = computed(() => {
-  const map = {}
+const peopleById = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {}
   for (const p of people.value) {
     if (p?.user_id && p?.display_label) {
       map[p.user_id] = p.display_label
@@ -50,7 +69,7 @@ const peopleById = computed(() => {
   return map
 })
 
-async function handleJoinRequestDecided(msg) {
+async function handleJoinRequestDecided(msg: string) {
   showBanner(msg)
   await loadPeopleAndInvitations()
 }
@@ -87,9 +106,9 @@ const pendingInvitationsCount = computed(
   () => invitations.value.filter((i) => i.status === 'PENDING').length,
 )
 
-let bannerTimer = null
+let bannerTimer: ReturnType<typeof setTimeout> | null = null
 
-function showBanner(msg) {
+function showBanner(msg: string) {
   bannerMessage.value = msg
   if (bannerTimer) {
     clearTimeout(bannerTimer)
@@ -136,8 +155,8 @@ async function handleQuickDemoSignInChairman() {
   }
 }
 
-function applyRouteQuery(query) {
-  if (typeof query?.tab === 'string' && validTabs.includes(query.tab)) {
+function applyRouteQuery(query: LocationQuery) {
+  if (isPeopleTab(query?.tab)) {
     activeTab.value = query.tab
   }
   const inviteApt =
@@ -145,7 +164,9 @@ function applyRouteQuery(query) {
   if (inviteApt) {
     const inviteKindRaw =
       typeof query?.inviteKind === 'string' ? query.inviteKind.toUpperCase() : 'APARTMENT'
-    const inviteKind = OBJECT_KINDS.includes(inviteKindRaw) ? inviteKindRaw : 'APARTMENT'
+    const inviteKind: ObjectKind = (OBJECT_KINDS as readonly string[]).includes(inviteKindRaw)
+      ? (inviteKindRaw as ObjectKind)
+      : 'APARTMENT'
     openInviteOwner()
     inviteOwnerForm.apartmentNumber = inviteApt
     inviteOwnerForm.apartmentKind = inviteKind
@@ -179,12 +200,12 @@ watch(
 )
 
 // Modal 1: Change Role (PUT /auth/users/{id}/role; 409 LAST_CHAIRMAN guard)
-const roleModalPerson = ref(null)
-const selectedNewRole = ref('USER')
+const roleModalPerson = ref<PersonView | null>(null)
+const selectedNewRole = ref<BuildingRole>('USER')
 const roleModalError = ref('')
 const roleSaving = ref(false)
 
-const buildingRoles = ['USER', 'BOARD', 'ACCOUNTANT', 'CHAIRMAN']
+const buildingRoles: readonly BuildingRole[] = ['USER', 'BOARD', 'ACCOUNTANT', 'CHAIRMAN']
 
 const roleClosesAccountWarning = computed(() => {
   if (!roleModalPerson.value) return false
@@ -192,7 +213,7 @@ const roleClosesAccountWarning = computed(() => {
   return membershipsCount === 0 && selectedNewRole.value === 'USER'
 })
 
-function openChangeRoleModal(person) {
+function openChangeRoleModal(person: PersonView) {
   roleModalPerson.value = person
   selectedNewRole.value = person.building_role
   roleModalError.value = ''
@@ -227,25 +248,119 @@ async function submitChangeRole() {
       await loadPeopleAndInvitations()
     }
   } catch (err) {
-    const code = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 404 || code === 'USER_NOT_FOUND') {
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 404 || code === 'USER_NOT_FOUND') {
       roleModalPerson.value = null
       showBanner(session.t('people.alreadyChangedReloaded'))
       await loadPeopleAndInvitations()
     } else {
-      roleModalError.value = localizeError(err)
+      roleModalError.value = localizeError(asApiErrorLike(err))
     }
   } finally {
     roleSaving.value = false
   }
 }
 
-// Modal 2: End Membership (DELETE /auth/users/{id}/memberships/{membership_id})
-const endMembershipModal = ref(null)
+// Modal 2: End Membership (DELETE /auth/users/{id}/memberships/{membership_id} for TENANT/RESIDENT; E16 proposal for OWNER)
+const endMembershipModal = ref<{ person: PersonView; membership: PersonMembershipView } | null>(
+  null,
+)
 const endMembershipBusy = ref(false)
 
-function openEndMembershipModal(person, membership) {
+// E16: Propose ending owner access modal (preselected)
+const proposeEndTarget = ref<PreselectedOwnerMembership | null>(null)
+const proposeEndOpen = computed(() => proposeEndTarget.value !== null)
+
+function openProposeEndForMembership(
+  person: PersonView,
+  membership: PersonMembershipView,
+  defaultReason: EndReason = 'SALE',
+) {
+  proposeEndTarget.value = {
+    membershipId: membership.membership_id,
+    objectLabel: objectName(membership.apartment_kind, membership.apartment_number, session.t),
+    subjectLabel: membership.display_label || person.display_label,
+    defaultReason,
+  }
+}
+
+async function handleOwnerEndProposed(created: EndRequestView) {
+  proposeEndTarget.value = null
+  showBanner(
+    session.t('people.changes.banners.proposed', {
+      subject: created.subject_label,
+      object: created.apartment_label,
+    }),
+  )
+  await loadPeopleAndInvitations()
+}
+
+function openEndMembershipModal(person: PersonView, membership: PersonMembershipView) {
+  if (membership.relation_type === 'OWNER') {
+    openProposeEndForMembership(person, membership)
+    return
+  }
   endMembershipModal.value = { person, membership }
+}
+
+// E16 #078: Undo mistaken invitation within 72 hours (chairman's own invitation)
+const SEVENTY_TWO_HOURS_MS = 72 * 3600 * 1000
+const hiddenUndoMembershipIds = ref<Set<string>>(new Set())
+const undoModal = ref<{ person: PersonView; membership: PersonMembershipView } | null>(null)
+const undoBusy = ref(false)
+
+function canUndoMistakenInvitation(membership: PersonMembershipView): boolean {
+  if (!membership.invited_email) return false
+  if (hiddenUndoMembershipIds.value.has(membership.membership_id)) return false
+  const sinceMs = Date.parse(membership.since)
+  if (!Number.isFinite(sinceMs)) return false
+  return Date.now() - sinceMs < SEVENTY_TWO_HOURS_MS
+}
+
+function openUndoModal(person: PersonView, membership: PersonMembershipView) {
+  undoModal.value = { person, membership }
+}
+
+async function confirmUndoInvitation() {
+  if (!undoModal.value || undoBusy.value) return
+  const { person, membership } = undoModal.value
+  undoBusy.value = true
+  try {
+    const res = await undoInvitationMembership(membership.membership_id)
+    undoModal.value = null
+    const objectLabel = objectName(membership.apartment_kind, membership.apartment_number, session.t)
+    if (res?.account_close_due_at) {
+      showBanner(
+        session.t('people.changes.undo.successPausedBanner', {
+          label: person.display_label,
+          object: objectLabel,
+          date: formatShortDate(res.account_close_due_at, session.lang),
+        }),
+      )
+    } else {
+      showBanner(
+        session.t('people.changes.undo.successBanner', {
+          label: person.display_label,
+          object: objectLabel,
+        }),
+      )
+    }
+    await loadPeopleAndInvitations()
+  } catch (err) {
+    undoModal.value = null
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (code === 'UNDO_WINDOW_PASSED') {
+      const next = new Set(hiddenUndoMembershipIds.value)
+      next.add(membership.membership_id)
+      hiddenUndoMembershipIds.value = next
+    }
+    showBanner(localizeError(apiErr))
+    await loadPeopleAndInvitations()
+  } finally {
+    undoBusy.value = false
+  }
 }
 
 async function confirmEndMembership() {
@@ -253,10 +368,16 @@ async function confirmEndMembership() {
   const { person, membership } = endMembershipModal.value
   endMembershipBusy.value = true
   try {
-    const res = await endMembership(person.user_id, membership.membership_id)
+    const res: unknown = await endMembership(person.user_id, membership.membership_id)
     endMembershipModal.value = null
+    const accountClosed = Boolean(
+      res &&
+        typeof res === 'object' &&
+        'account_closed' in res &&
+        (res as { account_closed?: boolean }).account_closed,
+    )
     const wasLastMembershipForUser =
-      res?.account_closed ||
+      accountClosed ||
       ((person.memberships || []).length === 1 && person.building_role === 'USER')
     if (wasLastMembershipForUser) {
       showBanner(
@@ -275,15 +396,20 @@ async function confirmEndMembership() {
     await loadPeopleAndInvitations()
   } catch (err) {
     endMembershipModal.value = null
-    const code = err?.errorCode || err?.payload?.error_code
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (code === 'FOUR_EYES_REQUIRED') {
+      openProposeEndForMembership(person, membership)
+      return
+    }
     if (
-      err?.status === 404 ||
+      apiErr.status === 404 ||
       code === 'USER_NOT_FOUND' ||
       code === 'MEMBERSHIP_NOT_FOUND'
     ) {
       showBanner(session.t('people.alreadyChangedReloaded'))
     } else {
-      showBanner(localizeError(err))
+      showBanner(localizeError(apiErr))
     }
     await loadPeopleAndInvitations()
   } finally {
@@ -292,13 +418,29 @@ async function confirmEndMembership() {
 }
 
 // Modal 3: Close Account (DELETE /auth/users/{id})
-const closeAccountPerson = ref(null)
+const closeAccountPerson = ref<PersonView | null>(null)
 const closeAccountError = ref('')
+const closeAccountNeedsFourEyes = ref(false)
 const closeAccountBusy = ref(false)
 
-function openCloseAccountModal(person) {
+function openCloseAccountModal(person: PersonView) {
   closeAccountPerson.value = person
   closeAccountError.value = ''
+  closeAccountNeedsFourEyes.value = false
+}
+
+function proposeFromCloseAccountModal() {
+  const person = closeAccountPerson.value
+  if (!person) return
+  const ownerMem = (person.memberships || []).find((m) => m.relation_type === 'OWNER')
+  closeAccountPerson.value = null
+  closeAccountError.value = ''
+  closeAccountNeedsFourEyes.value = false
+  if (ownerMem) {
+    openProposeEndForMembership(person, ownerMem)
+  } else {
+    void router.push({ name: 'people-changes' })
+  }
 }
 
 async function confirmCloseAccount() {
@@ -306,6 +448,7 @@ async function confirmCloseAccount() {
   const target = closeAccountPerson.value
   closeAccountBusy.value = true
   closeAccountError.value = ''
+  closeAccountNeedsFourEyes.value = false
   try {
     await closeAccount(target.user_id)
     closeAccountPerson.value = null
@@ -316,13 +459,19 @@ async function confirmCloseAccount() {
     )
     await loadPeopleAndInvitations()
   } catch (err) {
-    const code = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 404 || code === 'USER_NOT_FOUND') {
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (code === 'FOUR_EYES_REQUIRED') {
+      closeAccountNeedsFourEyes.value = true
+      closeAccountError.value = localizeError(apiErr)
+      return
+    }
+    if (apiErr.status === 404 || code === 'USER_NOT_FOUND') {
       closeAccountPerson.value = null
       showBanner(session.t('people.alreadyChangedReloaded'))
       await loadPeopleAndInvitations()
     } else {
-      closeAccountError.value = localizeError(err)
+      closeAccountError.value = localizeError(apiErr)
     }
   } finally {
     closeAccountBusy.value = false
@@ -331,20 +480,68 @@ async function confirmCloseAccount() {
 
 // Modal 4: Invite Owner
 const showInviteOwnerModal = ref(false)
-const inviteOwnerForm = reactive({
+const inviteOwnerForm = reactive<{
+  contact: string
+  apartmentKind: ObjectKind
+  apartmentNumber: string
+  isSale: boolean
+}>({
   contact: '',
   apartmentKind: 'APARTMENT',
   apartmentNumber: '05',
+  isSale: false,
 })
 const inviteOwnerError = ref('')
 const inviteOwnerBusy = ref(false)
+
+interface ExistingOwnerMatch {
+  person: PersonView
+  membership: PersonMembershipView
+}
+
+const normalizedInviteAptNumber = computed(() => {
+  const apt = inviteOwnerForm.apartmentNumber.trim()
+  return inviteOwnerForm.apartmentKind === 'APARTMENT' && /^\d$/.test(apt)
+    ? apt.padStart(2, '0')
+    : apt
+})
+
+const existingOwnersForInviteTarget = computed<ExistingOwnerMatch[]>(() => {
+  const targetNum = normalizedInviteAptNumber.value.toLowerCase()
+  if (!targetNum) return []
+  const matches: ExistingOwnerMatch[] = []
+  for (const person of people.value) {
+    for (const mem of person.memberships || []) {
+      const memKind = mem.apartment_kind || 'APARTMENT'
+      if (
+        mem.relation_type === 'OWNER' &&
+        memKind === inviteOwnerForm.apartmentKind &&
+        String(mem.apartment_number || '').trim().toLowerCase() === targetNum
+      ) {
+        matches.push({ person, membership: mem })
+      }
+    }
+  }
+  return matches
+})
+
+const postInviteSaleOffer = ref<{
+  objectLabel: string
+  owners: ExistingOwnerMatch[]
+} | null>(null)
 
 function openInviteOwner() {
   inviteOwnerForm.contact = ''
   inviteOwnerForm.apartmentKind = 'APARTMENT'
   inviteOwnerForm.apartmentNumber = '05'
+  inviteOwnerForm.isSale = false
   inviteOwnerError.value = ''
   showInviteOwnerModal.value = true
+}
+
+function openProposeFromSaleOffer(match: ExistingOwnerMatch) {
+  postInviteSaleOffer.value = null
+  openProposeEndForMembership(match.person, match.membership, 'SALE')
 }
 
 async function submitInviteOwner() {
@@ -362,10 +559,10 @@ async function submitInviteOwner() {
   inviteOwnerBusy.value = true
   inviteOwnerError.value = ''
   try {
-    const normalizedNumber =
-      inviteOwnerForm.apartmentKind === 'APARTMENT' && /^\d$/.test(apt)
-        ? apt.padStart(2, '0')
-        : apt
+    const normalizedNumber = normalizedInviteAptNumber.value
+    const priorOwners = [...existingOwnersForInviteTarget.value]
+    const shouldOfferSaleEnd = priorOwners.length > 0 && inviteOwnerForm.isSale
+    const invitedObjectLabel = objectName(inviteOwnerForm.apartmentKind, normalizedNumber, session.t)
     await createInvitation({
       kind: 'OWNER',
       email: trimmed,
@@ -376,8 +573,14 @@ async function submitInviteOwner() {
     activeTab.value = 'invitations'
     showBanner(session.t('people.banners.invitationSent'))
     await loadPeopleAndInvitations()
+    if (shouldOfferSaleEnd) {
+      postInviteSaleOffer.value = {
+        objectLabel: invitedObjectLabel,
+        owners: priorOwners,
+      }
+    }
   } catch (err) {
-    inviteOwnerError.value = localizeError(err)
+    inviteOwnerError.value = localizeError(asApiErrorLike(err))
   } finally {
     inviteOwnerBusy.value = false
   }
@@ -385,7 +588,10 @@ async function submitInviteOwner() {
 
 // Modal 5: Invite Staff
 const showInviteStaffModal = ref(false)
-const inviteStaffForm = reactive({
+const inviteStaffForm = reactive<{
+  contact: string
+  buildingRole: StaffRole
+}>({
   contact: '',
   buildingRole: 'BOARD',
 })
@@ -419,45 +625,47 @@ async function submitInviteStaff() {
     showBanner(session.t('people.banners.invitationSent'))
     await loadPeopleAndInvitations()
   } catch (err) {
-    inviteStaffError.value = localizeError(err)
+    inviteStaffError.value = localizeError(asApiErrorLike(err))
   } finally {
     inviteStaffBusy.value = false
   }
 }
 
-async function handleResendInvitation(inv) {
+async function handleResendInvitation(inv: InvitationView) {
   try {
     await resendInvitation(inv.invitation_id)
     showBanner(session.t('people.banners.invitationResent'))
     await loadPeopleAndInvitations()
   } catch (err) {
-    const code = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 404 || code === 'INVITATION_NOT_FOUND') {
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 404 || code === 'INVITATION_NOT_FOUND') {
       showBanner(session.t('people.alreadyChangedReloaded'))
     } else {
-      showBanner(localizeError(err))
+      showBanner(localizeError(asApiErrorLike(err)))
     }
     await loadPeopleAndInvitations()
   }
 }
 
-async function handleCancelInvitation(invId) {
+async function handleCancelInvitation(invId: string) {
   try {
     await deleteInvitation(invId)
     showBanner(session.t('people.banners.invitationCancelled'))
     await loadPeopleAndInvitations()
   } catch (err) {
-    const code = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 404 || code === 'INVITATION_NOT_FOUND') {
+    const apiErr = asApiErrorLike(err)
+    const code = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 404 || code === 'INVITATION_NOT_FOUND') {
       showBanner(session.t('people.alreadyChangedReloaded'))
     } else {
-      showBanner(localizeError(err))
+      showBanner(localizeError(asApiErrorLike(err)))
     }
     await loadPeopleAndInvitations()
   }
 }
 
-function openInvitationPreviewLink(inv) {
+function openInvitationPreviewLink(inv: InvitationView) {
   if (inv.kind === 'STAFF') {
     const role = inv.building_role || 'BOARD'
     router.push({ name: 'login-link', hash: `#demo-register-staff-${role}` })
@@ -489,7 +697,7 @@ function openInvitationPreviewLink(inv) {
         </p>
       </div>
 
-      <!-- Action Buttons: Invite Owner & Invite Staff -->
+      <!-- Action Buttons: Invite Owner, Invite Staff & Changes of People -->
       <div v-if="session.isSignedIn" class="flex flex-wrap items-center gap-2.5 shrink-0">
         <button
           type="button"
@@ -506,6 +714,14 @@ function openInvitationPreviewLink(inv) {
         >
           <span class="material-symbols-outlined text-[17px]" aria-hidden="true">badge</span>
           <span>{{ session.t('people.actions.inviteStaff') }}</span>
+        </button>
+        <button
+          type="button"
+          class="px-3.5 py-2.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface font-label-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+          @click="router.push({ name: 'people-changes' })"
+        >
+          <span class="material-symbols-outlined text-[17px]" aria-hidden="true">manage_accounts</span>
+          <span>{{ session.t('people.changes.title') }}</span>
         </button>
       </div>
     </div>
@@ -750,11 +966,25 @@ function openInvitationPreviewLink(inv) {
                     }}
                   </span>
                   <button
+                    v-if="canUndoMistakenInvitation(mem)"
+                    type="button"
+                    class="ml-1 text-[11px] font-semibold text-amber-800 hover:underline cursor-pointer"
+                    :data-testid="`membership-undo-btn-${mem.membership_id}`"
+                    @click="openUndoModal(person, mem)"
+                  >
+                    {{ session.t('people.changes.undo.btn') }}
+                  </button>
+                  <button
                     type="button"
                     class="ml-1 text-[11px] font-semibold text-error hover:underline cursor-pointer"
+                    :data-testid="`membership-end-btn-${mem.membership_id}`"
                     @click="openEndMembershipModal(person, mem)"
                   >
-                    {{ session.t('people.actions.endMembership') }}
+                    {{
+                      mem.relation_type === 'OWNER'
+                        ? session.t('people.changes.proposeOwnerAccessBtn')
+                        : session.t('people.actions.endMembership')
+                    }}
                   </button>
                 </div>
               </div>
@@ -1084,9 +1314,24 @@ function openInvitationPreviewLink(inv) {
             </li>
           </ul>
 
-          <p v-if="closeAccountError" class="text-xs font-medium text-error">
-            {{ closeAccountError }}
-          </p>
+          <div
+            v-if="closeAccountError"
+            class="rounded-lg bg-error-container/25 border border-error/30 p-3 space-y-2"
+            data-testid="close-account-error"
+          >
+            <p class="text-xs font-medium text-error">
+              {{ closeAccountError }}
+            </p>
+            <button
+              v-if="closeAccountNeedsFourEyes"
+              type="button"
+              data-testid="close-account-propose-btn"
+              class="px-3 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer"
+              @click="proposeFromCloseAccountModal"
+            >
+              {{ session.t('people.changes.proposeOwnerAccessBtn') }}
+            </button>
+          </div>
 
           <div class="flex items-center justify-end gap-2.5 pt-2">
             <button
@@ -1170,6 +1415,39 @@ function openInvitationPreviewLink(inv) {
                   class="w-full px-3.5 py-2.5 rounded-lg bg-surface-container-low border border-outline-variant/50 text-sm text-on-surface focus:outline-none focus:border-primary"
                 />
               </div>
+            </div>
+
+            <div
+              v-if="existingOwnersForInviteTarget.length > 0"
+              class="rounded-lg bg-amber-50 border border-amber-300/70 p-3 space-y-2 text-xs text-amber-950"
+              data-testid="invite-owner-sale-prompt"
+            >
+              <div class="font-bold">
+                {{ session.t('people.changes.salePrompt.title') }}
+              </div>
+              <p class="leading-relaxed">
+                {{
+                  session.t('people.changes.salePrompt.existingOwnersHint', {
+                    object: objectName(
+                      inviteOwnerForm.apartmentKind,
+                      normalizedInviteAptNumber,
+                      session.t,
+                    ),
+                    owners: existingOwnersForInviteTarget
+                      .map((o) => o.membership.display_label || o.person.display_label)
+                      .join(', '),
+                  })
+                }}
+              </p>
+              <label class="flex items-start gap-2 cursor-pointer font-semibold">
+                <input
+                  v-model="inviteOwnerForm.isSale"
+                  type="checkbox"
+                  data-testid="invite-owner-is-sale-checkbox"
+                  class="mt-0.5 rounded border-amber-400"
+                />
+                <span>{{ session.t('people.changes.salePrompt.checkboxLabel') }}</span>
+              </label>
             </div>
 
             <div class="rounded-lg bg-surface-container-low border border-surface-container p-3 text-xs text-on-surface-variant leading-relaxed">
@@ -1282,5 +1560,113 @@ function openInvitationPreviewLink(inv) {
         </div>
       </div>
     </Teleport>
+
+    <!-- MODAL 6 (E16): Post-invite Sale Offer to propose ending current owner access -->
+    <Teleport to="body">
+      <div
+        v-if="postInviteSaleOffer"
+        class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        data-testid="post-invite-sale-modal"
+      >
+        <div class="w-full max-w-md rounded-xl bg-surface-container-lowest border border-surface-container p-6 shadow-xl space-y-4">
+          <h3 class="font-headline-md text-lg font-bold text-on-surface">
+            {{ session.t('people.changes.salePrompt.afterInviteTitle') }}
+          </h3>
+          <p class="text-xs text-on-surface-variant leading-relaxed">
+            {{
+              session.t('people.changes.salePrompt.afterInviteDesc', {
+                object: postInviteSaleOffer.objectLabel,
+              })
+            }}
+          </p>
+          <div class="space-y-2">
+            <div
+              v-for="match in postInviteSaleOffer.owners"
+              :key="match.membership.membership_id"
+              class="p-3 rounded-lg bg-surface-container-low border border-surface-container flex items-center justify-between gap-2"
+            >
+              <span class="text-xs font-semibold text-on-surface">
+                {{ match.membership.display_label || match.person.display_label }}
+              </span>
+              <button
+                type="button"
+                :data-testid="`sale-offer-propose-${match.membership.membership_id}`"
+                class="px-3 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer"
+                @click="openProposeFromSaleOffer(match)"
+              >
+                {{ session.t('people.changes.proposeOwnerAccessBtn') }}
+              </button>
+            </div>
+          </div>
+          <div class="flex items-center justify-end pt-1">
+            <button
+              type="button"
+              class="px-4 py-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors cursor-pointer"
+              @click="postInviteSaleOffer = null"
+            >
+              {{ session.t('people.changes.salePrompt.skipBtn') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- MODAL 7 (E16 #078): Undo Mistaken Invitation -->
+    <Teleport to="body">
+      <div
+        v-if="undoModal"
+        class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        data-testid="undo-invitation-modal"
+      >
+        <div class="w-full max-w-md rounded-xl bg-surface-container-lowest border border-surface-container p-6 shadow-xl space-y-4">
+          <h3 class="font-headline-md text-lg font-bold text-on-surface">
+            {{ session.t('people.changes.undo.modalTitle') }}
+          </h3>
+          <p class="text-sm text-on-surface-variant leading-relaxed">
+            {{
+              session.t('people.changes.undo.modalDesc', {
+                label: undoModal.person.display_label,
+                object: objectName(
+                  undoModal.membership.apartment_kind,
+                  undoModal.membership.apartment_number,
+                  session.t,
+                ),
+              })
+            }}
+          </p>
+          <div class="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              :disabled="undoBusy"
+              class="px-4 py-2 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-semibold cursor-pointer"
+              @click="undoModal = null"
+            >
+              {{ session.t('common.cancel') }}
+            </button>
+            <button
+              type="button"
+              :disabled="undoBusy"
+              data-testid="undo-execute-btn"
+              class="px-4 py-2 rounded-lg bg-error text-on-error text-xs font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer"
+              @click="confirmUndoInvitation"
+            >
+              {{ session.t('people.changes.undo.confirmBtn') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- MODAL 8 (E16): Propose Ending Owner Access -->
+    <ProposeEndRequestModal
+      :open="proposeEndOpen"
+      :preselected="proposeEndTarget"
+      @close="proposeEndTarget = null"
+      @proposed="handleOwnerEndProposed"
+    />
   </div>
 </template>

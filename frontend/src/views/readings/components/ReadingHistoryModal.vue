@@ -1,5 +1,6 @@
-<script setup>
-import { watch } from 'vue'
+<script setup lang="ts">
+import { computed, watch } from 'vue'
+import { asApiErrorLike } from '@/api/client.js'
 import { getReadingHistory } from '@/api/endpoints/meters.js'
 import { useApiResource } from '@/composables/useApiResource.js'
 import { useSessionStore } from '@/stores/session.js'
@@ -10,21 +11,30 @@ import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 
-const props = defineProps({
-  readingId: {
-    type: String,
-    default: '',
+const props = withDefaults(
+  defineProps<{
+    readingId?: string
+    titleLabel?: string
+  }>(),
+  {
+    readingId: '',
+    titleLabel: '',
   },
-  titleLabel: {
-    type: String,
-    default: '',
-  },
-})
+)
 
-defineEmits(['close'])
+defineEmits<{
+  close: []
+}>()
 
 const session = useSessionStore()
 const { data: history, loading, error, execute, reset } = useApiResource(getReadingHistory)
+
+const isReadingNotVisible = computed<boolean>(() => {
+  if (!error.value) return false
+  const apiErr = asApiErrorLike(error.value)
+  const code = apiErr.errorCode || apiErr.payload?.error_code
+  return apiErr.status === 404 || code === 'READING_NOT_FOUND'
+})
 
 watch(
   () => props.readingId,
@@ -63,6 +73,14 @@ watch(
 
     <div v-if="loading" class="py-4">
       <BaseSkeleton :lines="4" />
+    </div>
+
+    <div
+      v-else-if="isReadingNotVisible"
+      class="p-space-md rounded-xl bg-surface-container-low border border-surface-container text-sm text-on-surface-variant"
+      data-testid="history-not-visible"
+    >
+      {{ session.t('historyModal.notVisible') }}
     </div>
 
     <ErrorCard
@@ -128,8 +146,11 @@ watch(
           <span class="font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">
             {{ session.t('historyModal.ledgerIntegrity') }}
           </span>
-          <span class="font-label-lg text-label-lg text-on-surface block font-bold">
-            KÜ Sõpruse 12 Audit Log
+          <span
+            v-if="session.buildingName"
+            class="font-label-lg text-label-lg text-on-surface block font-bold"
+          >
+            {{ session.buildingName }}
           </span>
         </div>
         <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-lowest shadow-2xs text-secondary font-label-md text-label-md font-semibold">

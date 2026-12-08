@@ -1,6 +1,7 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from 'vue'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { exportPeriodCsv } from '@/api/endpoints/meters.js'
 import { localizeError } from '@/locales/index.js'
 import { formatPeriodLabel } from '@/utils/dates.js'
@@ -8,18 +9,26 @@ import BaseCard from '@/components/base/BaseCard.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import StatusChip from '@/components/domain/StatusChip.vue'
 
-defineProps({
-  periods: {
-    type: Array,
-    default: () => [],
+interface ReportPeriodItem {
+  code: string
+  status: string
+  due_date?: string | null
+}
+
+withDefaults(
+  defineProps<{
+    periods?: ReportPeriodItem[]
+  }>(),
+  {
+    periods: () => [],
   },
-})
+)
 
 const session = useSessionStore()
-const downloadingCode = ref(null)
+const downloadingCode = ref<string | null>(null)
 const errorMsg = ref('')
 
-async function handleExport(periodCode) {
+async function handleExport(periodCode: string) {
   errorMsg.value = ''
   downloadingCode.value = periodCode
   try {
@@ -38,7 +47,8 @@ async function handleExport(periodCode) {
     document.body.removeChild(link)
     URL.revokeObjectURL(url)
   } catch (err) {
-    errorMsg.value = localizeError(err.errorCode, err.payload, session.lang)
+    const apiErr = asApiErrorLike(err)
+    errorMsg.value = localizeError(apiErr.errorCode || 'INTERNAL_ERROR', apiErr.payload || {}, session.lang)
   } finally {
     downloadingCode.value = null
   }

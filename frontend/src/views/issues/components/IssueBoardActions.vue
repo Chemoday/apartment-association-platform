@@ -1,7 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type { BoardStatus, IssueStatus, IssueSummary, IssueView } from '@/api/schema.js'
 import { localizeError } from '@/locales/index.js'
 import { listIssues, changeIssueStatus, clearIssueUrgent } from '@/api/endpoints/issues.js'
 import {
@@ -12,36 +14,29 @@ import {
 } from '@/utils/issues.js'
 import AuthorBadge from '@/components/domain/AuthorBadge.vue'
 
-const props = defineProps({
-  issue: {
-    type: Object,
-    required: true,
-  },
-  isOpenStatus: {
-    type: Boolean,
-    required: true,
-  },
-  statusBadgeClass: {
-    type: Function,
-    required: true,
-  },
-  formatLocation: {
-    type: Function,
-    required: true,
-  },
-})
+const props = defineProps<{
+  issue: IssueView
+  isOpenStatus: boolean
+  statusBadgeClass: (status: IssueStatus) => string
+  formatLocation: (item: Pick<IssueSummary, 'entrance' | 'place'> | null | undefined) => string
+}>()
 
-const emit = defineEmits(['updated', 'action-error', 'conflict-reload', 'before-mutation'])
+const emit = defineEmits<{
+  (e: 'updated', issue: IssueView): void
+  (e: 'action-error', message: string): void
+  (e: 'conflict-reload', message: string): void
+  (e: 'before-mutation'): void
+}>()
 
 const session = useSessionStore()
 
 const isBoardActionBusy = ref(false)
-const pendingBoardMoveStatus = ref('') // 'IN_PROGRESS' | 'WAITING_FOR_CONTRACTOR' | 'RESOLVED' | 'REOPEN' | ''
+const pendingBoardMoveStatus = ref<BoardStatus | 'REOPEN' | ''>('')
 const showDeclineModal = ref(false)
 const showClearUrgentModal = ref(false)
 const showDuplicateModal = ref(false)
 const duplicateSearchQuery = ref('')
-const duplicateCandidatesRaw = ref([])
+const duplicateCandidatesRaw = ref<IssueSummary[]>([])
 const isLoadingDuplicates = ref(false)
 const selectedOriginalId = ref('')
 const duplicateModalError = ref('')
@@ -64,14 +59,14 @@ const rankedDuplicateCandidates = computed(() =>
     : [],
 )
 
-function boardMoveButtonLabel(moveStatus) {
+function boardMoveButtonLabel(moveStatus: string) {
   if (isReopenMove.value && moveStatus === 'IN_PROGRESS') {
     return session.t('issues.board.actions.REOPEN')
   }
   return session.t(`issues.board.actions.${moveStatus}`)
 }
 
-function boardMoveButtonIcon(moveStatus) {
+function boardMoveButtonIcon(moveStatus: string) {
   if (isReopenMove.value && moveStatus === 'IN_PROGRESS') return 'restart_alt'
   if (moveStatus === 'IN_PROGRESS') return 'handyman'
   if (moveStatus === 'WAITING_FOR_CONTRACTOR') return 'engineering'
@@ -81,7 +76,7 @@ function boardMoveButtonIcon(moveStatus) {
   return 'swap_horiz'
 }
 
-function handleClickBoardMove(targetStatus) {
+function handleClickBoardMove(targetStatus: string) {
   emit('action-error', '')
   if (targetStatus === 'DUPLICATE') {
     openDuplicateModal()
@@ -92,7 +87,9 @@ function handleClickBoardMove(targetStatus) {
     return
   }
   pendingBoardMoveStatus.value =
-    isReopenMove.value && targetStatus === 'IN_PROGRESS' ? 'REOPEN' : targetStatus
+    isReopenMove.value && targetStatus === 'IN_PROGRESS'
+      ? 'REOPEN'
+      : (targetStatus as BoardStatus)
 }
 
 async function openDuplicateModal() {
@@ -110,17 +107,18 @@ async function openDuplicateModal() {
       selectedOriginalId.value = ranked[0].id
     }
   } catch (err) {
-    duplicateModalError.value = localizeError(err, session.lang)
+    duplicateModalError.value = localizeError(asApiErrorLike(err), session.lang)
   } finally {
     isLoadingDuplicates.value = false
   }
 }
 
-function handleBoardTransitionError(err) {
-  if (err?.status === 409 && err?.errorCode === 'INVALID_ISSUE_TRANSITION') {
+function handleBoardTransitionError(err: unknown) {
+  const apiErr = asApiErrorLike(err)
+  if (apiErr.status === 409 && apiErr.errorCode === 'INVALID_ISSUE_TRANSITION') {
     emit('conflict-reload', session.t('issues.board.transitionConflictReloaded'))
   } else {
-    emit('action-error', localizeError(err, session.lang))
+    emit('action-error', localizeError(apiErr, session.lang))
   }
 }
 
@@ -129,7 +127,7 @@ async function handleConfirmStandardMove() {
   isBoardActionBusy.value = true
   emit('action-error', '')
   emit('before-mutation')
-  const targetStatus =
+  const targetStatus: BoardStatus =
     pendingBoardMoveStatus.value === 'REOPEN' ? 'IN_PROGRESS' : pendingBoardMoveStatus.value
   try {
     const updated = await changeIssueStatus(props.issue.id, { status: targetStatus })
@@ -181,11 +179,12 @@ async function handleConfirmDuplicate() {
     emit('updated', updated)
     showDuplicateModal.value = false
   } catch (err) {
-    if (err?.status === 409 && err?.errorCode === 'INVALID_ISSUE_TRANSITION') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 409 && apiErr.errorCode === 'INVALID_ISSUE_TRANSITION') {
       showDuplicateModal.value = false
       handleBoardTransitionError(err)
     } else {
-      duplicateModalError.value = localizeError(err, session.lang)
+      duplicateModalError.value = localizeError(apiErr, session.lang)
     }
   } finally {
     isBoardActionBusy.value = false

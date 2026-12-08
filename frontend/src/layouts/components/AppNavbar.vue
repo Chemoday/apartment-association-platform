@@ -36,20 +36,33 @@ const chatCountLabel = computed<string>(() => {
       <RouterLink to="/" class="flex md:hidden flex-col group min-w-0">
         <div class="flex items-center gap-1.5 min-w-0">
           <span class="font-headline-md text-base font-semibold tracking-tight text-on-surface whitespace-nowrap truncate">
-            {{ session.buildingName }}
+            {{ session.buildingName || session.t('dashboard.portalBadge') }}
           </span>
-          <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label-md text-[11px] font-semibold shrink-0">
-            {{ session.building?.district || 'Tallinn' }}
+          <span
+            v-if="session.building?.district"
+            class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label-md text-[11px] font-semibold shrink-0"
+          >
+            {{ session.building.district }}
           </span>
         </div>
       </RouterLink>
 
-      <div class="hidden md:flex items-center gap-2 min-w-0 text-xs text-on-surface-variant">
+      <div
+        v-if="session.buildingAddress || session.building?.district"
+        class="hidden md:flex items-center gap-2 min-w-0 text-xs text-on-surface-variant"
+      >
         <AppIcon name="location_on" :size="15" class="text-primary" />
-        <span class="font-medium text-on-surface truncate">{{ session.buildingAddress }}</span>
-        <span class="text-outline-variant" aria-hidden="true">·</span>
-        <span class="font-label-md text-[11px] px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container shrink-0">
-          {{ session.building?.district || 'Tallinn' }}
+        <span v-if="session.buildingAddress" class="font-medium text-on-surface truncate">{{ session.buildingAddress }}</span>
+        <span
+          v-if="session.buildingAddress && session.building?.district"
+          class="text-outline-variant"
+          aria-hidden="true"
+        >·</span>
+        <span
+          v-if="session.building?.district"
+          class="font-label-md text-[11px] px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container shrink-0"
+        >
+          {{ session.building.district }}
         </span>
       </div>
     </div>

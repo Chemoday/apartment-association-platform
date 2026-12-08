@@ -1,7 +1,17 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
+import { asApiErrorLike } from '@/api/client.js'
+import type {
+  AnswerMode,
+  ApartmentSummary,
+  Eligibility,
+  ObjectKind,
+  PollUnit,
+  TargetScope,
+  ValueType,
+} from '@/api/schema.js'
 import { createPollDraft, getPoll, replacePollDraft } from '@/api/endpoints/governance.js'
 import { listApartments } from '@/api/endpoints/property.js'
 import { isoToLocalDateInput, validatePollDraft } from '@/utils/pollValidation.js'
@@ -11,6 +21,18 @@ import TargetScopePicker from '@/components/domain/TargetScopePicker.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
 import BaseConfirmDialog from '@/components/base/BaseConfirmDialog.vue'
 import { useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard.js'
+
+interface PollQuestionEditorModel {
+  text: string
+  answer_mode: AnswerMode
+  value_type: ValueType
+  required: boolean
+  min_choices: number | null
+  max_choices: number | null
+  min_value: string
+  max_value: string
+  options: string[]
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -23,16 +45,16 @@ const isEditMode = computed(() => Boolean(route.params.pollId))
 const pollId = computed(() => String(route.params.pollId || ''))
 
 const loading = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const notEditableError = ref(false)
-const apartments = ref([])
+const apartments = ref<ApartmentSummary[]>([])
 
 function defaultDeadlineDate() {
   const dt = new Date(Date.now() + 14 * 86400 * 1000)
   return dt.toISOString().slice(0, 10)
 }
 
-function makeEmptyQuestion() {
+function makeEmptyQuestion(): PollQuestionEditorModel {
   return {
     text: '',
     answer_mode: 'SINGLE_CHOICE',
@@ -46,7 +68,18 @@ function makeEmptyQuestion() {
   }
 }
 
-const form = reactive({
+const form = reactive<{
+  title: string
+  description: string
+  target_scope: TargetScope
+  target_entrance: number | null
+  target_apartment_ids: string[]
+  target_kinds: ObjectKind[]
+  eligibility: Eligibility
+  unit: PollUnit
+  closes_date: string
+  questions: PollQuestionEditorModel[]
+}>({
   title: '',
   description: '',
   target_scope: 'ALL_BUILDING',
@@ -59,9 +92,9 @@ const form = reactive({
   questions: [makeEmptyQuestion()],
 })
 
-const fieldErrors = reactive({})
-const questionErrors = reactive({})
-const serverValidationDetails = ref([])
+const fieldErrors = reactive<Record<string, string>>({})
+const questionErrors = reactive<Record<number, Record<string, string>>>({})
+const serverValidationDetails = ref<string[]>([])
 const submitError = ref('')
 const saving = ref(false)
 const baselineSnapshot = ref(JSON.stringify(form))
@@ -81,8 +114,12 @@ const {
 } = useUnsavedChangesGuard(isFormDirty)
 
 const availableEntrances = computed(() => {
-  const count = session.building?.entrances_count || session.building?.total_entrances || 2
-  const set = new Set()
+  const count =
+    session.building?.entrance_count ||
+    session.building?.entrances_count ||
+    session.building?.total_entrances ||
+    2
+  const set = new Set<number>()
   for (let i = 1; i <= count; i += 1) set.add(i)
   for (const a of apartments.value) {
     if (a.entrance) set.add(a.entrance)
@@ -90,7 +127,15 @@ const availableEntrances = computed(() => {
   return Array.from(set).sort((a, b) => a - b)
 })
 
-const targetModel = computed({
+interface TargetModelValue {
+  target_scope?: TargetScope
+  target_entrance?: number | null
+  target_apartment_ids?: string[] | null
+  target_kinds?: ObjectKind[] | null
+  [key: string]: unknown
+}
+
+const targetModel = computed<TargetModelValue>({
   get() {
     return {
       target_scope: form.target_scope,
@@ -111,25 +156,17 @@ const targetModel = computed({
 
 function clearErrors() {
   for (const k of Object.keys(fieldErrors)) delete fieldErrors[k]
-  for (const k of Object.keys(questionErrors)) delete questionErrors[k]
+  for (const k of Object.keys(questionErrors)) delete questionErrors[Number(k)]
   serverValidationDetails.value = []
   submitError.value = ''
 }
 
-function resolveFieldError(code) {
+function resolveFieldError(code: string | undefined) {
   if (!code) return ''
   return session.t(`polls.editor.validation.${code}`)
 }
 
-function toggleTargetApartment(aptId, checked) {
-  const current = Array.isArray(form.target_apartment_ids) ? [...form.target_apartment_ids] : []
-  form.target_apartment_ids = checked
-    ? Array.from(new Set([...current, aptId]))
-    : current.filter((id) => id !== aptId)
-  delete fieldErrors.target
-}
-
-function updateQuestion(idx, nextQuestion) {
+function updateQuestion(idx: number, nextQuestion: PollQuestionEditorModel) {
   form.questions.splice(idx, 1, nextQuestion)
   delete questionErrors[idx]
 }
@@ -139,13 +176,13 @@ function addQuestion() {
   form.questions.push(makeEmptyQuestion())
 }
 
-function removeQuestion(idx) {
+function removeQuestion(idx: number) {
   if (form.questions.length <= 1) return
   form.questions.splice(idx, 1)
   clearErrors()
 }
 
-function moveQuestion(idx, delta) {
+function moveQuestion(idx: number, delta: number) {
   const targetIdx = idx + delta
   if (targetIdx < 0 || targetIdx >= form.questions.length) return
   const copy = [...form.questions]
@@ -166,11 +203,10 @@ async function loadInitialData() {
   notEditableError.value = false
 
   try {
-    const promises = [listApartments().catch(() => ({ apartments: [] }))]
-    if (isEditMode.value) {
-      promises.push(getPoll(pollId.value))
-    }
-    const [aptsRes, existingPoll] = await Promise.all(promises)
+    const [aptsRes, existingPoll] = await Promise.all([
+      listApartments().catch(() => ({ apartments: [] as ApartmentSummary[] })),
+      isEditMode.value ? getPoll(pollId.value) : Promise.resolve(null),
+    ])
     if (seq !== loadSeq || isUnmounted) return
 
     apartments.value = Array.isArray(aptsRes?.apartments) ? aptsRes.apartments : []
@@ -250,22 +286,31 @@ async function handleSaveDraft() {
     router.push({ name: 'poll-detail', params: { pollId: saved.id } })
   } catch (err) {
     if (isUnmounted) return
-    const errorCode = err?.errorCode || err?.payload?.error_code
-    if (err?.status === 422 && errorCode === 'INVALID_TARGET') {
+    const apiErr = asApiErrorLike(err)
+    const errorCode = apiErr.errorCode || apiErr.payload?.error_code
+    if (apiErr.status === 422 && errorCode === 'INVALID_TARGET') {
       fieldErrors.target = 'INVALID_TARGET'
-    } else if (err?.status === 422 && errorCode === 'INVALID_DEADLINE') {
+    } else if (apiErr.status === 422 && errorCode === 'INVALID_DEADLINE') {
       fieldErrors.closes_at = 'INVALID_DEADLINE'
-    } else if (err?.status === 422 && errorCode === 'VALIDATION_ERROR') {
-      if (Array.isArray(err?.payload?.errors)) {
-        serverValidationDetails.value = err.payload.errors.map(
-          (item) => `${item.field || 'poll'}: ${item.message || item.type || 'invalid'}`,
-        )
+    } else if (apiErr.status === 422 && errorCode === 'VALIDATION_ERROR') {
+      const rawErrors = apiErr.payload?.errors
+      if (Array.isArray(rawErrors)) {
+        serverValidationDetails.value = rawErrors.map((item) => {
+          const itemObj = item as unknown as Record<string, unknown>
+          const field =
+            Array.isArray(item.loc) && item.loc.length > 0
+              ? item.loc.join('.')
+              : typeof itemObj.field === 'string' && itemObj.field
+                ? itemObj.field
+                : 'poll'
+          return `${field}: ${item.message || item.type || 'invalid'}`
+        })
       }
-      submitError.value = localizeError(err, {}, session.lang)
-    } else if (err?.status === 409 && errorCode === 'POLL_NOT_DRAFT') {
+      submitError.value = localizeError(apiErr, {}, session.lang)
+    } else if (apiErr.status === 409 && errorCode === 'POLL_NOT_DRAFT') {
       notEditableError.value = true
     } else {
-      submitError.value = localizeError(err, {}, session.lang)
+      submitError.value = localizeError(apiErr, {}, session.lang)
     }
   } finally {
     if (!isUnmounted) {

@@ -1,30 +1,34 @@
-<script setup>
+<script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session.js'
 import { setUnread, unread } from '@/composables/useUnreadCount.js'
+import { asApiErrorLike } from '@/api/client.js'
 import { getFeed, markAllRead, markRead } from '@/api/endpoints/notifications.js'
 import { getMaintenanceTask } from '@/api/endpoints/maintenance.js'
+import type { NotificationView } from '@/api/schema.js'
 import { buildNotificationDescriptor, formatNotificationText } from '@/utils/notificationText.js'
 import { formatDateTime, formatRelativeTime } from '@/utils/dates.js'
 import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import ErrorCard from '@/components/domain/ErrorCard.vue'
+
+type NotificationsTab = 'all' | 'unread'
 
 const PAGE_SIZE = 50
 
 const router = useRouter()
 const session = useSessionStore()
 
-const activeTab = ref('all') // 'all' | 'unread'
-const items = ref([])
+const activeTab = ref<NotificationsTab>('all')
+const items = ref<NotificationView[]>([])
 const loading = ref(false)
 const loadingMore = ref(false)
 const hasMore = ref(false)
-const loadError = ref(null)
+const loadError = ref<unknown>(null)
 const markingAll = ref(false)
-const taskTitles = ref({})
+const taskTitles = ref<Record<string, string | null>>({})
 
-function resolveMaintenanceTitles(batch) {
+function resolveMaintenanceTitles(batch: NotificationView[]) {
   for (const item of batch) {
     if (item.event_type === 'MAINTENANCE_DUE' && item.subject_id) {
       const id = item.subject_id
@@ -88,13 +92,13 @@ async function fetchPage(reset = true) {
   }
 }
 
-function switchTab(tab) {
+function switchTab(tab: NotificationsTab) {
   if (activeTab.value === tab) return
   activeTab.value = tab
   fetchPage(true)
 }
 
-async function handleSelectItem(item) {
+async function handleSelectItem(item: NotificationView) {
   const desc = buildNotificationDescriptor(item, session.lang)
   const wasUnread = !item.read_at
   try {
@@ -107,7 +111,8 @@ async function handleSelectItem(item) {
       items.value = items.value.filter((i) => i.id !== item.id)
     }
   } catch (err) {
-    if (err?.status === 404 || err?.errorCode === 'NOTIFICATION_NOT_FOUND') {
+    const apiErr = asApiErrorLike(err)
+    if (apiErr.status === 404 || apiErr.errorCode === 'NOTIFICATION_NOT_FOUND') {
       items.value = items.value.filter((i) => i.id !== item.id)
       return
     }
@@ -137,9 +142,9 @@ async function handleMarkAllRead() {
   }
 }
 
-function getItemUi(item) {
-  const title = taskTitles.value[item.subject_id]
-  const effectiveItem =
+function getItemUi(item: NotificationView) {
+  const title = item.subject_id ? taskTitles.value[item.subject_id] : undefined
+  const effectiveItem: NotificationView =
     item.event_type === 'MAINTENANCE_DUE' && title
       ? { ...item, params: { ...item.params, title } }
       : item

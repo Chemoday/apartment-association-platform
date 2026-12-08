@@ -168,6 +168,7 @@ export interface MeResponse {
   privacy_display_mode: DisplayMode
   locale: Locale | null
   shared_access?: boolean
+  account_close_due_at?: string | null
   memberships: MembershipView[]
 }
 
@@ -1783,6 +1784,270 @@ export interface TranslationView {
   content_version: string
   fields: TranslatedFields
 }
+
+// --- Building Setup Wizard (Epic E13 / R7, #076) ------------------------------------------------
+
+export type SetupState = 'OPEN' | 'FILLED' | 'NOT_AVAILABLE'
+
+export type SetupReason = 'DEMO_INSTALLATION' | 'NO_BUILDING'
+
+export type DraftSource = 'REGISTER' | 'COUNT'
+
+export type ProblemCode =
+  | 'REQUIRED'
+  | 'NOT_WHOLE_NUMBER'
+  | 'NOT_A_NUMBER'
+  | 'OUT_OF_RANGE'
+  | 'TOO_MANY_DECIMALS'
+  | 'TOO_LARGE'
+  | 'NOT_POSITIVE'
+  | 'NOT_ONE_LINE'
+  | 'TOO_LONG'
+  | 'NOT_FOR_BUILDING_METER'
+  | 'UNKNOWN_KIND'
+  | 'ENTRANCE_NOT_ALLOWED'
+  | 'SAME_NUMBER'
+  | 'SAME_LABEL'
+  | 'OBJECT_DIFFERS'
+  | 'UNKNOWN_RESOURCE'
+  | 'UNIT_NOT_ALLOWED'
+  | 'SPREADSHEET_EXPONENT'
+  | 'DUPLICATE_LOCATION'
+  | 'NO_OBJECTS'
+
+export type RegisterWarningCode = 'REGISTER_HAS_MORE' | 'NOT_IN_REGISTER' | 'AREA_DIFFERS'
+
+export interface ColumnInfo {
+  name: string
+  required: boolean
+}
+
+export interface RegisterInfo {
+  enabled: boolean
+  has_block: boolean
+}
+
+export interface ResourceInfo {
+  type: ResourceType
+  units: MeterUnit[]
+  default_unit: MeterUnit
+  default_limit: string
+  building_default_limit: string
+}
+
+export interface SetupStateResponse {
+  state: SetupState
+  reason: SetupReason | null
+  register: RegisterInfo
+  columns: ColumnInfo[]
+  resources: ResourceInfo[]
+}
+
+export interface SetupRow {
+  ref: number
+  cells: Record<string, string>
+}
+
+export interface LeftOutView {
+  number: string | null
+  reason: string
+}
+
+export interface DraftRequest {
+  source: DraftSource
+  apartments?: number | null
+  entrances?: string | null
+  parking?: number
+  garages?: number
+  meters?: string
+  building_meters?: boolean
+}
+
+export interface DraftResponse {
+  rows: SetupRow[]
+  left_out: LeftOutView[]
+}
+
+export interface CsvResponse {
+  rows: SetupRow[]
+  ignored_columns: string[]
+}
+
+export interface RowsRequest {
+  rows: SetupRow[]
+}
+
+export interface ProblemView {
+  ref: number
+  column: string
+  code: ProblemCode
+  message: string
+  details: Record<string, string | string[]>
+}
+
+export interface RegisterWarningView {
+  code: RegisterWarningCode
+  numbers: string[]
+  area_m2?: string | null
+  register_area_m2?: string | null
+}
+
+export interface SetupCounts {
+  apartments?: number
+  parking?: number
+  garages?: number
+  apartment_meters?: number
+  building_meters?: number
+  rounded_areas?: number
+}
+
+export interface CheckResponse {
+  ok: boolean
+  problems: ProblemView[]
+  warnings: RegisterWarningView[]
+  counts: SetupCounts
+}
+
+export interface ApplyResponse {
+  counts: SetupCounts
+}
+
+// --- Epic E16: Ending owner access, membership log, restore & corrections ---
+
+export type EndReason =
+  | 'SALE'
+  | 'DEATH'
+  | 'REPRESENTATIVE_CHANGE'
+  | 'WRONG_PERSON'
+  | 'OTHER'
+
+export type OwnEndReason = 'SALE' | 'REPRESENTATIVE_CHANGE' | 'OTHER'
+
+export type EndRequestStatus =
+  | 'PENDING'
+  | 'CONFIRMED'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'SUPERSEDED'
+  | 'RESTORED'
+
+export type MailState = 'NOT_DUE' | 'SENDING' | 'SENT' | 'RETRYING' | 'NO_ADDRESS'
+
+export type CorrectionStatus = 'PENDING' | 'CONFIRMED' | 'REJECTED'
+
+export type MembershipAction =
+  | 'OPENED'
+  | 'REOPENED'
+  | 'RAISED'
+  | 'ENDED'
+  | 'END_PROPOSED'
+  | 'END_CONFIRMED'
+  | 'END_REJECTED'
+  | 'END_CANCELLED'
+  | 'ACCOUNT_CLOSED'
+  | 'RESTORED'
+  | 'CORRECTED'
+  | 'ROLE_CHANGED'
+
+export interface EndRequestCreate {
+  reason_code: EndReason
+}
+
+export interface EndRequestMails {
+  proposed: MailState
+  confirmed: MailState
+}
+
+export interface EndRequestView {
+  request_id: string
+  membership_id: string
+  apartment_id: string
+  apartment_label: string
+  subject_label: string
+  reason_code: EndReason
+  status: EndRequestStatus
+  proposed_by: string
+  proposed_by_is_party: boolean
+  proposed_at: string
+  decided_by: string | null
+  decided_at: string | null
+  self_confirmable_from: string | null
+  can_confirm: boolean
+  can_reject: boolean
+  can_cancel: boolean
+  mails: EndRequestMails
+}
+
+export interface EndRequestsResponse {
+  requests: EndRequestView[]
+  total: number
+}
+
+export interface ObjectMemberView {
+  membership_id: string
+  user_id: string
+  relation_type: RelationType
+  since: string
+  display_label: string
+  pending_request_id: string | null
+}
+
+export interface ObjectMembersResponse {
+  memberships: ObjectMemberView[]
+}
+
+export interface OwnEndRequest {
+  reason_code: OwnEndReason
+}
+
+export interface OwnEndResponse {
+  account_closed: boolean
+}
+
+export interface UndoResponse {
+  account_close_due_at: string | null
+}
+
+export interface RestoreResponse {
+  membership_id: string
+}
+
+export interface CorrectionCreate {
+  reason_code: EndReason
+}
+
+export interface CorrectionView {
+  correction_id: string | null
+  log_id: string
+  reason_code: EndReason
+  status: CorrectionStatus
+}
+
+export interface CorrectionsResponse {
+  corrections: CorrectionView[]
+}
+
+export interface MembershipLogEntryView {
+  log_id: string
+  created_at: string
+  action: MembershipAction
+  apartment_id: string | null
+  apartment_label: string | null
+  relation_type: RelationType | null
+  subject_label: string
+  actor: string | null
+  actor_is_party: boolean
+  reason_code: EndReason | null
+  building_role: BuildingRole | null
+  end_request_id: string | null
+  corrects_log_id: string | null
+}
+
+export interface MembershipLogResponse {
+  entries: MembershipLogEntryView[]
+  total: number
+}
+
 
 
 
