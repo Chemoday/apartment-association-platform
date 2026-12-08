@@ -925,3 +925,18 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
   pad the chart with empty months before it, and do not call it "no data". The hints
   (`average_delta`, `previous_delta`) count only those months, so they are `null` more often; the
   anomaly popup's `average_delta` can be `null` too.
+
+## 25. Service contacts (backend task 007, docs/API.md section 1)
+
+- **Everyone sees them, signed in or not:** `GET /property/contacts` needs no token. Show the list
+  on the page before sign-in (instead of any made-up footer) and in the dashboard's emergency
+  services card. Keep the order of the answer: emergency dispatch first.
+- **One tap to call:** `phone` is E.164 (`+3726001234`) or a short service number (`112`, `1343`);
+  both work as `tel:<phone>`, so `safeTelHref()` must accept 3 to 6 digits without `+`.
+- **`details`** is free text (hours, e-mail, website), line breaks kept; show it as text, links
+  for what you recognise. `name` and `details` are not translated; the `kind` label is (by key).
+- **The chairman's editor** (add, change, delete, reorder by `position`): warn in the form that
+  the phone and the details become public on the internet, so no private number. While the list
+  has no `EMERGENCY_DISPATCH`, show the chairman a hint to add one. Errors: `422
+  CONTACT_INCOMPLETE` "Add a phone or details (the emergency dispatch needs a phone)"; `409
+  CONTACT_LIMIT_REACHED` "At most 50 contacts"; `404 CONTACT_NOT_FOUND`: reload the list.

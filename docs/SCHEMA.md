@@ -180,6 +180,28 @@ The daily quota of register calls of the installation (docs/API.md section 1).
 - Migration 029 adds the two `certificate_*` columns above, `ENERGY_CERTIFICATE_EXPIRING` to the `event_type` checks of
   `notif_preferences` and `notif_deliveries`, and `building` to `subject_type` (section 5).
 
+### Table: `property_service_contacts` (backend task 007; migration 045)
+The contacts of the services residents call (docs/API.md section 1, "Service contacts"). Public:
+anyone reads them without signing in.
+
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PK` | |
+| `building_id` | `UUID` | `FK(property_buildings.id) ON DELETE CASCADE, NOT NULL` | |
+| `kind` | `VARCHAR(32)` | `NOT NULL, CHECK IN (...)` | `EMERGENCY_DISPATCH`, `ELEVATOR`, `PLUMBER`, `ELECTRICIAN`, `HEATING`, `LOCKSMITH`, `MANAGEMENT`, `OTHER` |
+| `name` | `VARCHAR(120)` | `NOT NULL` | The service, as the chairman typed it |
+| `phone` | `VARCHAR(32)` | `NULLABLE` | E.164, or a short service number of 3-6 digits |
+| `details` | `VARCHAR(500)` | `NULLABLE` | Free text: hours, e-mail, website |
+| `position` | `INTEGER` | `NOT NULL, CHECK 0..999` | Order within the list |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL` | Ties of `position` go by it |
+| `updated_at` | `TIMESTAMPTZ` | `NOT NULL` | |
+| `updated_by_user_id` | `UUID` | `FK(core_users.id) ON DELETE SET NULL, NULLABLE` | Who added or last changed it (never returned) |
+
+- `CHECK (phone IS NOT NULL OR details IS NOT NULL)` and `CHECK (kind <> 'EMERGENCY_DISPATCH' OR
+  phone IS NOT NULL)`: the rules of `422 CONTACT_INCOMPLETE`.
+- Index `(building_id, position)`. At most 50 rows per building, counted by the service under a
+  transaction lock of the building.
+
 ## 3. Module: `meters` (Devices, Periods, Readings & Audit History)
 
 ### Table: `meters_devices`
