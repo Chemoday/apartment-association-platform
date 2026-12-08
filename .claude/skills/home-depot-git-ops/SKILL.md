@@ -115,9 +115,11 @@ the quote.
 
 ## Other GitHub operations
 
-The token is scoped to this repository, so any `gh` subcommand works
-against it the same way, using the same `bash -ic '<command>'` wrapper
-for auth. Run these from inside this project's directory so `gh` resolves
+The token is one for every repository of the project, so it can reach
+more than this repository: the scope is the rule of this skill, not the
+token. Never force-push, never delete a repository, and never delete a
+remote branch you did not create. Any `gh` subcommand works against this
+repository with the same `bash -ic '<command>'` wrapper for auth. Run these from inside this project's directory so `gh` resolves
 the correct repo implicitly — don't pass an explicit `--repo`/`-R` flag
 pointing at a different repo:
 
