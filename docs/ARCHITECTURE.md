@@ -68,6 +68,7 @@ builds the whole app. Tests over the imports keep the direction (`tests/core/tes
 | `BuildingService` | buildings and objects: the building card, apartments, apartment cards, references, locks, the paper mark, reading deadlines, creating the first building and its apartments | meters, issues, auth, the filling of the building |
 | `MembershipService` | changes to people for `auth` (4.2): creating users, opening and ending memberships, roles, closing accounts, the people lock | auth |
 | `PeopleService` | reads about people for `auth` (4.2): active users by id or e-mail, memberships, owners and tenants, people of the building, connection rows | auth, communication |
+| `ServiceContactService` | the service contacts: the public list without sign-in and the chairman's changes (docs/API.md section 1) | the property router |
 
 Module `auth` splits its invitations the same way (`auth/invitations/`, 4.1). Module `meters` has seven services; five of them share a `ReadingStore` (`meters/service/store.py`: periods and their locks, targets, histories, the audit row, the reading event and the clock):
 

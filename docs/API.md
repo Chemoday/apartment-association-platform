@@ -13,7 +13,7 @@ All responses include `X-Trace-Id` header populated by OpenTelemetry middleware 
 
 Error `message` texts are **English only**. They are meant for developers and logs; the frontend shows localized texts chosen by `error_code`. The backend contains no Russian at all: author badges are English too (`Apt. 14`, `Chairman`).
 
-Every `/api/v1` endpoint requires an authenticated user, except `GET /api/v1/demo/users` (section 5), the Telegram webhook (section 6, called by Telegram with its own secret), the one-click unsubscribe of section 6 (authorized by the token in its link) and the sign-in endpoints of section 7 *(planned, E7)*:
+Every `/api/v1` endpoint requires an authenticated user, except `GET /api/v1/demo/users` (section 5), the service contacts `GET /api/v1/property/contacts` (section 1), the Telegram webhook (section 6, called by Telegram with its own secret), the one-click unsubscribe of section 6 (authorized by the token in its link) and the sign-in endpoints of section 7 *(planned, E7)*:
 - `Authorization: Bearer <jwt>`: HS256 token with `sub = <user uuid>` and `exp`. It is accepted only when `JWT_SECRET_KEY` is configured. *(Planned, E7:)* the key becomes required; the app issues the token at sign-in (section 7) with the claims `sid` and `auth_time` and a lifetime of 15 minutes, and rejects a token whose session was revoked. Tokens without `sid` (minted by tests) are accepted only with `AUTH_ALLOW_SESSIONLESS_TOKENS=true`.
 - `X-Demo-User-Id: <user uuid>`: accepted only when `DEMO_MODE_ENABLED=true` (local Docker, tests and the public demo). If both headers are sent, the Bearer token wins. It never authenticates the account endpoints of section 7.
 
@@ -71,6 +71,8 @@ Section 12 (uploaded files) adds `UPLOAD_INTERRUPTED` (400), `UPLOADS_DISABLED` 
 Section 7 adds `INVALID_CREDENTIALS`, `SESSION_EXPIRED` (401), `CSRF_CHECK_FAILED`, `REAUTHENTICATION_REQUIRED` (403), `SESSION_NOT_FOUND`, `INVITATION_NOT_FOUND`, `USER_NOT_FOUND` (404), `EMAIL_ALREADY_REGISTERED`, `TENANT_LIMIT_REACHED`, `INVITATION_ALREADY_PENDING`, `INVITATION_ACCEPTED`, `INVITATION_NO_LONGER_VALID`, `LAST_CHAIRMAN` (409) and `PASSWORD_TOO_WEAK` (422); it reuses `RATE_LIMITED` (429) of section 6. `INVALID_CREDENTIALS`, `REAUTHENTICATION_REQUIRED` and `PASSWORD_TOO_WEAK` exist since A5.
 
 Epic E16 (section 7, "Ending owner access") adds `ACTOR_IS_PARTY`, `PROPOSER_NOT_ALLOWED` (403), `END_REQUEST_NOT_FOUND`, `LOG_ENTRY_NOT_FOUND` (404), `FOUR_EYES_REQUIRED`, `END_REQUEST_PENDING`, `END_REQUEST_STALE`, `NOT_CONFIRMABLE_YET`, `NOT_OWNER_ACCESS`, `UNDO_WINDOW_PASSED`, `NOT_UNDOABLE`, `RESTORE_WINDOW_PASSED`, `NOT_RESTORABLE`, `NOT_CORRECTABLE` (409).
+
+The service contacts (section 1) add `CONTACT_NOT_FOUND` (404), `CONTACT_LIMIT_REACHED` (409) and `CONTACT_INCOMPLETE` (422).
 
 Section 14 (the building chat) adds `CHAT_DISABLED` (409) and reuses `FORBIDDEN` (403), `INVALID_AUTHOR_APARTMENT` (422) and `RATE_LIMITED` (429).
 
@@ -608,6 +610,69 @@ the building out in one transaction. Answer `200 {"counts": {...}}` as in `check
 `422 LAYOUT_INVALID` with `problems` as in `check`, nothing written. Filled meanwhile (another
 tab, the command): `409 SETUP_NOT_OPEN`. Like the command, it publishes no events; the new meters
 are due a reading in the current month.
+
+### Service contacts (backend task 007)
+Contacts of the services residents call: the emergency dispatch, the elevator, the plumber,
+the management and so on. The chairman keeps the list; **anyone may read it without signing
+in**, so the page before sign-in and the dashboard show the same list. The backend returns a
+plain list; the client lays it out. A contact describes a service, never a resident: the client
+warns the chairman in the form that a phone typed here becomes public.
+
+The contact object (`ServiceContact`):
+```json
+{
+  "contact_id": "uuid",
+  "kind": "EMERGENCY_DISPATCH",
+  "name": "Elevator rescue 24/7",
+  "phone": "+3726001234",
+  "details": "Mon-Fri 8-17, info@example.com",
+  "position": 0
+}
+```
+- `kind`: `EMERGENCY_DISPATCH` | `ELEVATOR` | `PLUMBER` | `ELECTRICIAN` | `HEATING` |
+  `LOCKSMITH` | `MANAGEMENT` | `OTHER`. The client translates the kind by its key; `name` and
+  `details` are the chairman's own text and are never translated.
+- `name`: required, 1-120 characters (free text, section 0).
+- `phone`: `null`, a number with its country code (section 0, "Phone numbers": stored and returned
+  in E.164), or a **short service number** of 3 to 6 digits without `+` (`112`, `1343`), stored
+  as typed. Either form can be dialled as `tel:<phone>`.
+- `details`: `null` or free text of at most 500 characters, line breaks kept: opening hours, an
+  e-mail address, a website, what the service is for. The client may make links of what it
+  recognises; the backend does not parse it.
+- A contact has a `phone`, `details` or both. A contact of kind `EMERGENCY_DISPATCH` must have a
+  `phone`. Otherwise `422 CONTACT_INCOMPLETE`.
+- `position` (0-999) orders contacts within the list: `EMERGENCY_DISPATCH` contacts always come
+  first, then all others; each group by `position`, then by when the contact was added.
+
+#### `GET /api/v1/property/contacts` (no sign-in)
+The contacts of the installation's building (one building per installation),
+in the order above; in demo mode too. `404 NOT_FOUND` while the installation has no building.
+```json
+{ "contacts": [ { "contact_id": "uuid", "kind": "EMERGENCY_DISPATCH", "name": "...", "phone": "112", "details": null, "position": 0 } ] }
+```
+- An empty list is normal (a new installation). While no contact is `EMERGENCY_DISPATCH`, the
+  client shows the chairman a hint to add the emergency dispatch; residents see nothing.
+- Who changed a contact and when is stored, but never returned.
+
+#### `POST /api/v1/property/contacts`
+(Requires role: `CHAIRMAN`.) Adds a contact; answer `201` with the contact object.
+```json
+{ "kind": "PLUMBER", "name": "Plumber", "phone": "+372 600 1234", "details": "Weekdays 8-17", "position": 3 }
+```
+- `phone`, `details` and `position` may be left out. A blank `phone` or `details` is `null`.
+  Without `position` the contact goes after the last one (the highest `position` + 1, at most
+  999).
+- At most **50** contacts per building: one more is `409 CONTACT_LIMIT_REACHED`.
+
+#### `PATCH /api/v1/property/contacts/{contact_id}`
+(Requires role: `CHAIRMAN`.) Changes the fields sent; answer `200` with the contact object.
+`phone: null` or `details: null` removes it; `kind`, `name` and `position` cannot be `null`.
+The rule of a phone or details is checked on the result (`422 CONTACT_INCOMPLETE`). A contact
+that does not exist, or one of another building, is `404 CONTACT_NOT_FOUND`.
+
+#### `DELETE /api/v1/property/contacts/{contact_id}`
+(Requires role: `CHAIRMAN`.) Answer `204`. Any contact may be deleted, the last emergency
+dispatch too. An unknown contact is `404 CONTACT_NOT_FOUND`.
 
 ### Apartment cards (epic E8, task P1)
 (Requires role: `CHAIRMAN` or `BOARD`.) The board looks after an apartment without seeing who

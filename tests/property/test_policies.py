@@ -1,8 +1,10 @@
-"""Unit tests for the pure privacy masker (no database)."""
+"""Unit tests for the pure rules of module property: the privacy masker and the service
+contacts (no database)."""
 
 import pytest
 
 from src.modules.property.policies import (
+    contact_problem,
     format_author_badge,
     format_initials,
     format_named_badge,
@@ -16,6 +18,7 @@ from src.modules.property.schemas import (
     ObjectRef,
     RelationType,
     RoleBadge,
+    ServiceContactKind,
 )
 
 
@@ -161,3 +164,20 @@ def test_a_board_topic_author_is_named_without_an_apartment() -> None:
     }
     assert format_named_badge("", BuildingRole.BOARD).display_label == "Board"
     assert format_named_badge("Former resident", BuildingRole.USER).role_badge == RoleBadge.RESIDENT
+
+
+@pytest.mark.parametrize(
+    ("kind", "phone", "details", "complete"),
+    [
+        (ServiceContactKind.PLUMBER, "112", None, True),
+        (ServiceContactKind.PLUMBER, None, "Weekdays", True),
+        (ServiceContactKind.PLUMBER, None, None, False),
+        (ServiceContactKind.EMERGENCY_DISPATCH, "112", None, True),
+        (ServiceContactKind.EMERGENCY_DISPATCH, None, "Call the desk", False),
+        (ServiceContactKind.EMERGENCY_DISPATCH, None, None, False),
+    ],
+)
+def test_a_service_contact_needs_a_phone_or_details_and_the_dispatch_a_phone(
+    kind: ServiceContactKind, phone: str | None, details: str | None, complete: bool
+) -> None:
+    assert (contact_problem(kind, phone=phone, details=details) is None) is complete

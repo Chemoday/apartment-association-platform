@@ -8,7 +8,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, model_validator
 
-from src.core.validation import clean_required_text
+from src.core.validation import clean_required_text, refuse_nulls
 from src.modules.property.schemas import AuthorBadgeDTO
 
 DOCUMENTS_PAGE_MAX = 100
@@ -88,9 +88,7 @@ class DocumentEdit(BaseModel):
 
     @model_validator(mode="after")
     def _no_null_for_required_fields(self) -> "DocumentEdit":
-        for field in ("title", "category", "audience"):
-            if field in self.model_fields_set and getattr(self, field) is None:
-                raise ValueError(f"{field} cannot be null")
+        refuse_nulls(self, ("title", "category", "audience"))
         return self
 
 

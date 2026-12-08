@@ -15,6 +15,7 @@ from src.modules.property.schemas import (
     ObjectRef,
     RelationType,
     RoleBadge,
+    ServiceContactKind,
     object_label,
 )
 
@@ -105,3 +106,15 @@ def format_named_badge(full_name: str, building_role: BuildingRole) -> AuthorBad
         display_label=" ".join(full_name.split()) or BUILDING_ROLE_LABELS[building_role],
         role_badge=resolve_role_badge(None, building_role),
     )
+
+
+def contact_problem(
+    kind: ServiceContactKind, *, phone: str | None, details: str | None
+) -> str | None:
+    """Why a service contact is incomplete, or None (docs/API.md section 1, "Service contacts"):
+    it needs a phone or details, and the emergency dispatch a phone."""
+    if phone is None and details is None:
+        return "A contact needs a phone or details."
+    if kind == ServiceContactKind.EMERGENCY_DISPATCH and phone is None:
+        return "An emergency dispatch contact needs a phone."
+    return None

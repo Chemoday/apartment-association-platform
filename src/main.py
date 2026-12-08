@@ -65,6 +65,7 @@ from src.modules.notifications.router import webhook_router as notifications_web
 from src.modules.notifications.scheduler import Scheduler, run_scheduler_loop
 from src.modules.notifications.service import NotificationsSubscriber
 from src.modules.property.registry_watch import RegistryWatch, run_watch_loop
+from src.modules.property.router import public_router as property_public_router
 from src.modules.property.router import router as property_router
 from src.modules.translation.flight import Flights
 from src.modules.translation.janitor import run_janitor_loop as run_translation_janitor_loop
@@ -207,6 +208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.INSTANCE_TIMEZONE,
     )
     app.include_router(property_router)
+    app.include_router(property_public_router)
     app.include_router(meters_router)
     app.include_router(communication_router)
     app.include_router(governance_router)
