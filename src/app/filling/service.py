@@ -62,10 +62,9 @@ async def setup_status(session: AsyncSession) -> SetupStatus:
     if not await is_real_installation(session):
         return SetupStatus(SetupState.NOT_AVAILABLE, SetupReason.DEMO_INSTALLATION)
     buildings = BuildingService(session)
-    building_ids = await buildings.building_ids()
-    if not building_ids:
+    building_id = await buildings.installation_building_id()
+    if building_id is None:
         return SetupStatus(SetupState.NOT_AVAILABLE, SetupReason.NO_BUILDING)
-    building_id = building_ids[0]
     target = FillingTarget(building_id, await buildings.building_country(building_id))
     meters = MeterDeviceService(session)
     if await buildings.has_apartments(building_id) or await meters.has_meters(building_id):

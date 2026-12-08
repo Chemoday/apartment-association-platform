@@ -10,7 +10,7 @@ from typing import Annotated
 
 import phonenumbers
 from fastapi import Query
-from pydantic import AfterValidator, BeforeValidator, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
 # C0 control characters except tab, line feed and carriage return, plus DEL.
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -125,6 +125,44 @@ def _optional_phone(value: str | None) -> str | None:
 OptionalPhoneNumber = Annotated[
     _PhoneText | None, BeforeValidator(_blank_to_no_phone), AfterValidator(_optional_phone)
 ]
+
+
+# A phone of a service (docs/API.md section 1, "Service contacts"): a number with its country
+# code as above, or a short service number of 3 to 6 digits ("112", "1343"), kept as typed.
+SHORT_PHONE_PATTERN = r"^[0-9]{3,6}$"
+SERVICE_PHONE_PATTERN = f"^({PHONE_PATTERN[1:-1]}|{SHORT_PHONE_PATTERN[1:-1]})$"
+
+
+def _optional_service_phone(value: str | None) -> str | None:
+    if value is None or re.fullmatch(SHORT_PHONE_PATTERN, value):
+        return value
+    return canonical_phone(value)
+
+
+_ServicePhoneText = Annotated[
+    str,
+    AfterValidator(clean_text),
+    AfterValidator(plain_phone_text),
+    Field(
+        max_length=PHONE_MAX_LENGTH,
+        pattern=SERVICE_PHONE_PATTERN,
+        json_schema_extra={"pattern": SERVICE_PHONE_PATTERN},
+    ),
+]
+
+# An optional phone of a service: null or a blank text is no phone.
+OptionalServicePhone = Annotated[
+    _ServicePhoneText | None,
+    BeforeValidator(_blank_to_no_phone),
+    AfterValidator(_optional_service_phone),
+]
+
+
+def refuse_nulls(model: BaseModel, fields: tuple[str, ...]) -> None:
+    """For a partial update (PATCH): the fields that may be left out but never be null."""
+    for field in fields:
+        if field in model.model_fields_set and getattr(model, field) is None:
+            raise ValueError(f"{field} cannot be null")
 
 
 # The offset of a page of any list (docs/BACKEND_CONVENTIONS.md 3): far enough for every real

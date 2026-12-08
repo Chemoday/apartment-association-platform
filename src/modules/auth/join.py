@@ -240,10 +240,10 @@ class JoinService:
 
     async def _building(self) -> uuid.UUID:
         """The installation's building (one per installation today, BACKLOG B-1)."""
-        ids = await self.buildings.building_ids()
-        if not ids:
+        building_id = await self.buildings.installation_building_id()
+        if building_id is None:
             raise demo_not_found()
-        return ids[0]
+        return building_id
 
     async def privacy_notice(self, locale: str | None) -> PrivacyNotice:
         building_id = await self._building()

@@ -233,6 +233,12 @@ class BuildingService:
         command of the first chairman needs it)."""
         return list(await self.session.scalars(select(Building.id).order_by(Building.id)))
 
+    async def installation_building_id(self) -> uuid.UUID | None:
+        """The installation's building (one per installation today, BACKLOG B-1); None before
+        it is created. The one place that picks it, for the pages without sign-in and the
+        filling of the building."""
+        return await self.session.scalar(select(Building.id).order_by(Building.id).limit(1))
+
     async def building_name(self, building_id: uuid.UUID) -> str | None:
         """The association's name (the join page and sheets of E13 R4c); None for no building."""
         return await self.session.scalar(select(Building.name).where(Building.id == building_id))

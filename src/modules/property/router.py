@@ -24,11 +24,17 @@ from src.modules.property.schemas import (
     RegistrySearchRequest,
     RegistrySearchResponse,
     RegistryState,
+    ServiceContactCreate,
+    ServiceContactEdit,
+    ServiceContactList,
+    ServiceContactView,
 )
 from src.modules.property.service import (
     BuildingService,
     ProfileService,
+    ServiceContactService,
     get_building_service,
+    get_contact_service,
     get_profile_service,
 )
 
@@ -197,4 +203,77 @@ async def registry_clear(
 ) -> Response:
     """Remove the accepted block and the proposal."""
     await registry.clear(user)
+    return Response(status_code=204)
+
+
+# --- Service contacts (docs/API.md section 1; backend task 007) --------------------------------
+
+Contacts = Annotated[ServiceContactService, Depends(get_contact_service)]
+_CONTACT_NOT_FOUND = {404: ["CONTACT_NOT_FOUND"]}
+
+
+# The one route of this module without sign-in: its own router, so no 401 is documented for it.
+public_router = APIRouter(
+    prefix="/api/v1/property",
+    tags=["property"],
+    responses=error_responses({404: ["NOT_FOUND"], 500: ["INTERNAL_SERVER_ERROR"]}),
+)
+
+
+@public_router.get("/contacts", response_model=ServiceContactList)
+async def list_contacts(contacts: Contacts) -> ServiceContactList:
+    """No sign-in: the service contacts of the installation's building."""
+    return await contacts.public_list()
+
+
+@router.post(
+    "/contacts",
+    status_code=201,
+    response_model=ServiceContactView,
+    responses=error_responses(
+        {
+            403: ["FORBIDDEN"],
+            409: ["CONTACT_LIMIT_REACHED"],
+            422: ["VALIDATION_ERROR", "CONTACT_INCOMPLETE"],
+        }
+    ),
+)
+async def add_contact(
+    body: ServiceContactCreate, contacts: Contacts, user: CurrentUserDTO = Depends(chairman_only)
+) -> ServiceContactView:
+    return await contacts.create(user, body)
+
+
+@router.patch(
+    "/contacts/{contact_id}",
+    response_model=ServiceContactView,
+    responses=error_responses(
+        {
+            403: ["FORBIDDEN"],
+            **_CONTACT_NOT_FOUND,
+            422: ["VALIDATION_ERROR", "CONTACT_INCOMPLETE"],
+        }
+    ),
+)
+async def change_contact(
+    contact_id: uuid.UUID,
+    body: ServiceContactEdit,
+    contacts: Contacts,
+    user: CurrentUserDTO = Depends(chairman_only),
+) -> ServiceContactView:
+    return await contacts.edit(user, contact_id, body)
+
+
+@router.delete(
+    "/contacts/{contact_id}",
+    status_code=204,
+    response_class=Response,
+    responses=error_responses(
+        {403: ["FORBIDDEN"], **_CONTACT_NOT_FOUND, 422: ["VALIDATION_ERROR"]}
+    ),
+)
+async def delete_contact(
+    contact_id: uuid.UUID, contacts: Contacts, user: CurrentUserDTO = Depends(chairman_only)
+) -> Response:
+    await contacts.delete(user, contact_id)
     return Response(status_code=204)

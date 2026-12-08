@@ -6,6 +6,7 @@ from src.core.database import DbSession
 from src.modules.property.service.audience import AudienceService
 from src.modules.property.service.badges import UNKNOWN_AUTHOR_BADGE, AuthorBadgeService, AuthorKey
 from src.modules.property.service.buildings import BuildingService
+from src.modules.property.service.contacts import ServiceContactService
 from src.modules.property.service.end_requests import EndRequestService
 from src.modules.property.service.memberships import LastChairmanError, MembershipService
 from src.modules.property.service.people import PeopleService
@@ -22,9 +23,11 @@ __all__ = [
     "MembershipService",
     "PeopleService",
     "ProfileService",
+    "ServiceContactService",
     "UNKNOWN_AUTHOR_BADGE",
     "account_counts",
     "get_building_service",
+    "get_contact_service",
     "get_profile_service",
 ]
 
@@ -35,3 +38,7 @@ def get_profile_service(session: DbSession) -> ProfileService:
 
 def get_building_service(session: DbSession) -> BuildingService:
     return BuildingService(session)
+
+
+def get_contact_service(session: DbSession) -> ServiceContactService:
+    return ServiceContactService(session)

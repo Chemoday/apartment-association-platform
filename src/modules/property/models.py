@@ -26,7 +26,11 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.core.database import Base, uuid_pk, varchar_enum
+from src.core.validation import PHONE_MAX_LENGTH
 from src.modules.property.schemas import (
+    CONTACT_DETAILS_MAX_LENGTH,
+    CONTACT_NAME_MAX_LENGTH,
+    CONTACT_POSITION_MAX,
     BuildingRole,
     CorrectionStatus,
     DisplayMode,
@@ -36,6 +40,7 @@ from src.modules.property.schemas import (
     MembershipAction,
     ObjectKind,
     RelationType,
+    ServiceContactKind,
 )
 
 # An apartment has an entrance, a floor and an area; another kind has no entrance (epic E14).
@@ -358,3 +363,46 @@ class RegistryCallDay(Base):
 
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     calls: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class ServiceContact(Base):
+    """A contact of a service residents call; public (docs/API.md section 1, task 007)."""
+
+    __tablename__ = "property_service_contacts"
+    __table_args__ = (
+        CheckConstraint(
+            "phone IS NOT NULL OR details IS NOT NULL",
+            name="ck_property_service_contacts_phone_or_details",
+        ),
+        CheckConstraint(
+            "kind <> 'EMERGENCY_DISPATCH' OR phone IS NOT NULL",
+            name="ck_property_service_contacts_emergency_phone",
+        ),
+        CheckConstraint(
+            f"position BETWEEN 0 AND {CONTACT_POSITION_MAX}",
+            name="ck_property_service_contacts_position",
+        ),
+        Index("ix_property_service_contacts_building_position", "building_id", "position"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    building_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("property_buildings.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[ServiceContactKind] = mapped_column(
+        varchar_enum(ServiceContactKind, "ck_property_service_contacts_kind"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(CONTACT_NAME_MAX_LENGTH), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(PHONE_MAX_LENGTH), nullable=True)
+    details: Mapped[str | None] = mapped_column(String(CONTACT_DETAILS_MAX_LENGTH), nullable=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Set in Python, not by the database: rows added in one transaction keep their order.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id", ondelete="SET NULL"), nullable=True
+    )

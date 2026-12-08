@@ -28,7 +28,14 @@ from pydantic import (
     model_validator,
 )
 
-from src.core.validation import clean_required_text, clean_text
+from src.core.validation import (
+    OptionalServicePhone,
+    clean_required_text,
+    clean_text,
+    optional_safe_text,
+    refuse_nulls,
+    safe_text,
+)
 from src.plugins.registry import RegistryFacts
 
 
@@ -854,3 +861,69 @@ class CorrectionDTO(BaseModel):
     reason_code: EndReason
     status: CorrectionStatus
     proposed_by: uuid.UUID
+
+
+# --- Service contacts (docs/API.md section 1, "Service contacts"; backend task 007) ------------
+
+
+class ServiceContactKind(StrEnum):
+    """What a service contact is for; the client translates it by its key."""
+
+    EMERGENCY_DISPATCH = "EMERGENCY_DISPATCH"
+    ELEVATOR = "ELEVATOR"
+    PLUMBER = "PLUMBER"
+    ELECTRICIAN = "ELECTRICIAN"
+    HEATING = "HEATING"
+    LOCKSMITH = "LOCKSMITH"
+    MANAGEMENT = "MANAGEMENT"
+    OTHER = "OTHER"
+
+
+CONTACT_NAME_MAX_LENGTH = 120
+CONTACT_DETAILS_MAX_LENGTH = 500
+CONTACT_POSITION_MAX = 999
+CONTACTS_PER_BUILDING = 50
+
+ContactName = safe_text(CONTACT_NAME_MAX_LENGTH)
+ContactDetails = optional_safe_text(CONTACT_DETAILS_MAX_LENGTH)
+ContactPosition = Annotated[int, Field(ge=0, le=CONTACT_POSITION_MAX)]
+
+
+class ServiceContactView(BaseModel):
+    contact_id: uuid.UUID
+    kind: ServiceContactKind
+    name: str
+    phone: str | None
+    details: str | None
+    position: int
+
+
+class ServiceContactList(BaseModel):
+    contacts: list[ServiceContactView]
+
+
+class ServiceContactCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ServiceContactKind
+    name: ContactName  # type: ignore[valid-type]
+    phone: OptionalServicePhone = None
+    details: ContactDetails = None  # type: ignore[valid-type]
+    position: ContactPosition | None = None
+
+
+class ServiceContactEdit(BaseModel):
+    """Only the fields that are sent change; `phone: null` or `details: null` removes it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ServiceContactKind | None = None
+    name: ContactName | None = None  # type: ignore[valid-type]
+    phone: OptionalServicePhone = None
+    details: ContactDetails = None  # type: ignore[valid-type]
+    position: ContactPosition | None = None
+
+    @model_validator(mode="after")
+    def _no_null_for_required_fields(self) -> "ServiceContactEdit":
+        refuse_nulls(self, ("kind", "name", "position"))
+        return self
