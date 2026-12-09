@@ -853,3 +853,22 @@ Table: docs/SCHEMA.md section 16. API: docs/API.md section 15.
   transaction that stores it.
 - **Privacy:** counts only. A module's count returns named integers and nothing else; a test
   checks that the output carries no id, address or text.
+
+## 20. The operating mode (`src/core/operating/`), backend task 003
+
+Read-only and the maintenance notice of an installation (docs/API.md section 18, docs/CONTRACT.md
+section 8). One row of `core_operating_mode`, changed only by the operator commands; the app
+reads it before it serves (it does not start without it) and every 2 seconds into one cache per
+process, which the request check and the loops read, never the database.
+
+- **Writes:** `ReadOnlyMiddleware` refuses every request but `GET`, `HEAD` and `OPTIONS` with
+  `503 READ_ONLY` before any route runs, except `ALLOWED_IN_READ_ONLY` (signing in and out, the
+  translation of what people read). A route that must keep working in read-only joins that list,
+  and a test checks that every entry names a route of the app.
+- **Every background loop declares what it does in read-only:** its name is in
+  `PAUSED_IN_READ_ONLY` (it creates data or sends messages: it skips its pass while
+  `writes_paused()`, and still beats) or in `RUNNING_IN_READ_ONLY` (it only deletes what has
+  expired, relays events or checks health). A new loop joins one of them; a test fails for a loop
+  in neither, and for a paused loop that never asks `writes_paused()`.
+- **Backups never carry it** (`--exclude-table-data`), so a restore starts writable.
+

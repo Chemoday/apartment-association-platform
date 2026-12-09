@@ -940,3 +940,21 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
   has no `EMERGENCY_DISPATCH`, show the chairman a hint to add one. Errors: `422
   CONTACT_INCOMPLETE` "Add a phone or details (the emergency dispatch needs a phone)"; `409
   CONTACT_LIMIT_REACHED` "At most 50 contacts"; `404 CONTACT_NOT_FOUND`: reload the list.
+
+## 26. Read-only mode and the maintenance notice (backend task 003, docs/API.md section 18)
+
+- **Ask `GET /api/v1/operating-mode`** (no token) when the app starts, after each sign-in, every
+  5 minutes while it is open, and at once after any `503 READ_ONLY`: `{ read_only, maintenance:
+  { starts_at, ends_at } | null }`. Times are UTC: show them in the person's time zone.
+- **The maintenance notice:** while `maintenance` is not null, show a banner on every page, the
+  sign-in page included: "Planned maintenance from <start> to <end>; the site may be unavailable."
+  The texts are the app's own, in each of its languages: the backend sends only the times. The
+  person may close it for the session.
+- **Read-only:** while `read_only` is true, show a banner "The site is read-only for maintenance:
+  you can look at everything, but changes are not possible for now", and disable or hide the
+  buttons that save, send, upload or delete. Signing in, signing out and staying signed in still
+  work.
+- **`503 READ_ONLY`** on any write (a request sent before the app knew): show the read-only
+  banner instead of an error, keep what the person typed in the form so nothing is lost, and ask
+  `/operating-mode` again. Background writes (marking a notification read, saving the language)
+  fail quietly.

@@ -84,7 +84,7 @@ association.example.org {
 | :--- | :--- |
 | `GET /health` | 200 while the process serves |
 | `GET /health/ready` | 200 when the database answers, else 503; used by Docker and `deploy.sh --wait` |
-| `GET /health/detail` | with `Authorization: Bearer <HEALTH_TOKEN>`: 200 or 503 with the JSON of docs/API.md section 16 (`status`, `database`, `migrations`, `marker`, `loops`, `probes`, `outbox`); 404 without the key |
+| `GET /health/detail` | with `Authorization: Bearer <HEALTH_TOKEN>`: 200 or 503 with the JSON of docs/API.md section 16 (`status`, `database`, `migrations`, `marker`, `loops`, `probes`, `outbox`, `operating`); 404 without the key |
 
 ## 4. Start-up steps and exit codes
 
@@ -99,6 +99,9 @@ the image (`docker compose run --rm --entrypoint python backend -m <module> ...`
 
 Any other error ends a step with exit code 1 and its traceback.
 
+The server itself (after these steps) reads the operating mode of section 8 before it serves; when
+it cannot within 30 s it stops with an error, and the container exits (Docker restarts it).
+
 ## 5. Operator commands
 
 Run inside the backend (`docker exec aap-<env>-backend-1 python -m ...`; `docker exec -i` when a
@@ -112,6 +115,7 @@ command reads standard input). Their options and texts: docs/API.md sections 1 a
 | `src.modules.auth test-mail` | `{"chairmen", "sent"}`: one test e-mail to each active chairman |
 | `src.app.filling building-template --out <file> ...` | `{"file", "apartments", "apartment_meters", "building_meters", "left_out": [{"number", "reason"}]}` |
 | `src.app.filling import-building --file <csv or -> [--dry-run]` | `{"dry_run", "apartments", "parking_spaces", "garages", "apartment_meters", "building_meters", "areas_rounded"}` |
+| `src.core.operating status \| read-only-on \| read-only-off \| maintenance-set --starts-at --ends-at \| maintenance-clear` | the operating mode after the command (section 8) |
 | `src.app.stats` | the statistics of the installation, an object with its own `"schema": "stats/1"`: sizes, mail and translation volumes, the outbox, and counts of accounts and of actions per UTC month, never data about a person (docs/API.md section 17). Read-only; exit codes 0, 5 and 12 only |
 
 **Exit codes**, the same for every command:
@@ -179,6 +183,10 @@ command is described. `AAP_BACKUP_ENV=<file>` reads the restic settings from tha
 on; of `settings.env` only `COUNTRY`. The list is the rule: a key added later stays behind unless
 a release adds it here. `restore` without the flag keeps taking the backup's whole `.env`.
 
+**Never in a backup:** the operating mode of section 8 (and the chat messages, which live 2
+hours). A restore, and `install.sh --restore`, always gives a writable installation without a
+maintenance notice.
+
 **The image part:** `python -m src.app.backup dump-options` (one `pg_dump` option per line),
 `python -m src.app.backup check --files-list <file>` (JSON `schema: "backup-check/1"`; 0
 complete, 3 incomplete) and `python -m src.app.backup knows-revision <revision>` (0 when the
@@ -215,3 +223,57 @@ same association, its database, files and installation id (`core_instance`, `fil
   complete run in it (or not the named one), 5 the release is too old: older than the backup's
   migration, or from before `--restore` (its `aap-backup` has no `inspect`), 6 this server already
   has an installation.
+
+## 8. Read-only mode and the maintenance notice
+
+For a restore, a move to another server or a long migration (read-only: the site stays readable
+while every change is refused), and ahead of planned work (a notice in the app). What each does
+for people: docs/API.md section 18.
+
+```bash
+docker exec aap-<env>-backend-1 python -m src.core.operating <command> --json
+```
+
+| Command | Does |
+| :--- | :--- |
+| `status` | changes nothing |
+| `read-only-on` | refuses every change; returns once the backend of the container applies it |
+| `read-only-off` | accepts changes again; returns once the backend of the container applies it |
+| `maintenance-set --starts-at <time> --ends-at <time>` | the notice of planned work, in place of any earlier one; times in ISO 8601 with a zone (`2027-01-05T00:00:00Z`) |
+| `maintenance-clear` | removes the notice |
+
+**Result** of every command (`operator-command/1`, section 5), the mode after it ran:
+
+```json
+{"read_only": true, "read_only_since": "2027-01-05T00:00:00Z",
+ "maintenance": {"starts_at": "2027-01-05T00:00:00Z", "ends_at": "2027-01-05T03:00:00Z"}}
+```
+
+`maintenance` is `null` without a notice and once its end has passed; times are UTC. Exit codes:
+0; 2 (`INVALID_INPUT`) for a notice against its rules: a time without a zone or not ISO 8601, an
+end not after the start or already past, longer than 7 days, a start more than 14 days ahead;
+3 (`UNAVAILABLE`) when the backend of the container answers but has not applied read-only
+within 10 s (the change is stored all the same: check the backend, then run the command again);
+5 and 12 as in section 5. Switching to the state it is in is 0 and changes nothing (the time
+read-only began stays).
+
+**Applied when it returns.** `read-only-on` and `read-only-off` (a repeated one too) ask the
+backend of the same container (`GET /api/v1/operating-mode` on port 8000) until it applies the
+mode, 10 s at most, so after exit code 0 the backend refuses, or accepts, writes; an answer that
+is an error counts as not applied (3). Run in a container without a running backend (a
+one-off container, a stopped backend) it stores the change, warns (`warnings`), and the backend
+applies it when it starts.
+
+- **Refused write:** `503` with `{"error_code": "READ_ONLY", ...}` (docs/API.md section 0) on
+  every request but `GET`, `HEAD` and `OPTIONS`, except signing in and out and the translation of
+  what people read (the list: docs/API.md section 18).
+- **Background work** that creates data or sends messages pauses: no e-mail, Telegram or push
+  goes out while read-only, except sign-in links. The deletions of expired data (and of accounts
+  whose closing was due), the event relay and the health probes continue (docs/API.md section 18).
+- **A restart** of the backend keeps both: they live in the database, and the backend reads them
+  before it serves (it does not start without them). **A restore never carries them** (section 6).
+- **Seen in** `/health/detail` (`operating`, section 3, read on every call) as the running
+  backend applies them; the notice goes to the app's users by `GET /api/v1/operating-mode`, the
+  text being the app's own.
+- **A write already running** when `read-only-on` returns may still finish within its request;
+  wait a few seconds more before a backup that must hold everything.
