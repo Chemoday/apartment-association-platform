@@ -10,10 +10,11 @@ then a capped read, with their own errors such as `FILE_TOO_LARGE`), so they are
 table equals the edge's (tests/core/test_body_limit.py).
 """
 
-import json
 import re
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from src.core.exceptions import send_error
 
 DEFAULT_LIMIT = 1_000_000  # bytes, decimal like Caddy's "1MB"
 # (method, path, limit, the route checks its body itself): the routes the edge allows more, in
@@ -44,25 +45,12 @@ def _declared(scope: Scope) -> int | None:
 
 
 async def _refuse(send: Send, limit: int) -> None:
-    body = json.dumps(
-        {
-            "error_code": "REQUEST_TOO_LARGE",
-            "message": f"The request body is larger than {limit} bytes.",
-            "max_bytes": limit,
-        }
-    ).encode()
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 413,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode()),
-                (b"connection", b"close"),
-            ],
-        }
-    )
-    await send({"type": "http.response.body", "body": body})
+    payload = {
+        "error_code": "REQUEST_TOO_LARGE",
+        "message": f"The request body is larger than {limit} bytes.",
+        "max_bytes": limit,
+    }
+    await send_error(send, 413, payload, close=True)
 
 
 class BodyLimitMiddleware:

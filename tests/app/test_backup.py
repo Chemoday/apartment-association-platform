@@ -49,9 +49,14 @@ async def _with_building_and_files(url: str) -> None:
         await engine.dispose()
 
 
-def test_the_dump_leaves_out_the_chat_messages(capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_dump_leaves_out_the_chat_messages_and_the_operating_mode(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     assert backup.main(["dump-options"]) == backup.EXIT_COMPLETE
-    assert capsys.readouterr().out.split() == ["--exclude-table-data=chat_messages"]
+    assert capsys.readouterr().out.split() == [
+        "--exclude-table-data=chat_messages",
+        "--exclude-table-data=core_operating_mode",
+    ]
 
 
 def test_the_ids_of_the_files_snapshot_come_from_the_blob_directories() -> None:

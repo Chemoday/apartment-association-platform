@@ -20,6 +20,10 @@ from src.core.frontend import mount_frontend
 from src.core.headers import SecurityHeadersMiddleware
 from src.core.health import DetailCache
 from src.core.health import router as health_router
+from src.core.operating import load_at_start as load_operating_mode
+from src.core.operating import run_refresh_loop as run_operating_mode_loop
+from src.core.operating.web import ReadOnlyMiddleware
+from src.core.operating.web import router as operating_router
 from src.core.probes import ProbeRunner, database_write_probe, run_probe_loop
 from src.core.telemetry import configure_logging, setup_telemetry, shutdown_tracing
 from src.core.usage import EmailCounter
@@ -78,7 +82,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     # Uploaded files: empty tmp/ and prove FILES_DIR writable, else the server does not start.
     await asyncio.to_thread(app.state.file_disk.prepare)
-    loops: list[asyncio.Task[None]] = []
+    # Read-only and the maintenance notice apply from the first request (docs/CONTRACT.md 8):
+    # without them the app does not start.
+    await load_operating_mode(app.state.operating_session_factory)
+    loops: list[asyncio.Task[None]] = [
+        asyncio.create_task(
+            run_operating_mode_loop(lambda: app.state.operating_session_factory),
+            name="operating-mode",
+        )
+    ]
     if settings.DOMAIN_EVENTS_RELAY_ENABLED:
         loops.append(
             asyncio.create_task(
@@ -195,6 +207,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.event_bus = InMemoryEventBus()
     register_exception_handlers(app)
     app.include_router(health_router)
+    app.include_router(operating_router)
+    app.state.operating_session_factory = async_session_factory  # read-only; tests swap it
     app.include_router(auth_router)
     # Read on every tick, so tests can swap the factory after create_app.
     app.state.auth_session_factory = async_session_factory
@@ -294,7 +308,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # After every API route: the client only gets paths that nothing else answered.
     mount_frontend(app, settings.FRONTEND_DIST_DIR)
 
-    # Inside the telemetry, so a refused body is logged and traced like any answer.
+    # Inside the telemetry, so a refused body or write is logged and traced like any answer.
+    app.add_middleware(ReadOnlyMiddleware)
     app.add_middleware(BodyLimitMiddleware)
     setup_telemetry(app, settings)
     # Outermost, so even the JSON 500 of the telemetry middleware carries the headers.

@@ -127,8 +127,8 @@ association's own admin, a stable and safe interface.
 - The loops (the names of their asyncio tasks): `domain-event-relay`,
   `notifications-dispatcher`, `notifications-scheduler`, `maintenance-publisher`,
   `meters-period-opener`, `files-janitor`, `auth-cleanup`, `auth-invitation-queue`,
-  `registry-watch`, `chat-purge`, `ai-janitor`, `translation-janitor`, and the new
-  `health-probe` (H4).
+  `registry-watch`, `chat-purge`, `ai-janitor`, `translation-janitor`, the new
+  `health-probe` (H4), and `operating-mode` (backend task 003, docs/ARCHITECTURE.md section 20).
 
 ### H4. `GET /health/detail` behind `HEALTH_TOKEN`, with probes that really run
 

@@ -19,6 +19,7 @@ from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
 from src.core.heartbeat import register_loop
+from src.core.operating import writes_paused
 from src.modules.property.events import EnergyCertificateExpiring
 from src.modules.property.models import Building, BuildingRegistryRecord
 from src.modules.property.registry import load_block
@@ -129,7 +130,8 @@ async def run_watch_loop(watch: RegistryWatch) -> None:
     beat = register_loop("registry-watch", WATCH_INTERVAL)
     while True:
         try:
-            await watch.tick()
+            if not writes_paused():  # read-only (docs/CONTRACT.md section 8)
+                await watch.tick()
             beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("registry_watch_failed")

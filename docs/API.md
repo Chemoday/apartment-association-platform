@@ -13,7 +13,7 @@ All responses include `X-Trace-Id` header populated by OpenTelemetry middleware 
 
 Error `message` texts are **English only**. They are meant for developers and logs; the frontend shows localized texts chosen by `error_code`. The backend contains no Russian at all: author badges are English too (`Apt. 14`, `Chairman`).
 
-Every `/api/v1` endpoint requires an authenticated user, except `GET /api/v1/demo/users` (section 5), the service contacts `GET /api/v1/property/contacts` (section 1), the Telegram webhook (section 6, called by Telegram with its own secret), the one-click unsubscribe of section 6 (authorized by the token in its link) and the sign-in endpoints of section 7 *(planned, E7)*:
+Every `/api/v1` endpoint requires an authenticated user, except `GET /api/v1/demo/users` (section 5), `GET /api/v1/operating-mode` (section 18), the service contacts `GET /api/v1/property/contacts` (section 1), the Telegram webhook (section 6, called by Telegram with its own secret), the one-click unsubscribe of section 6 (authorized by the token in its link) and the sign-in endpoints of section 7 *(planned, E7)*:
 - `Authorization: Bearer <jwt>`: HS256 token with `sub = <user uuid>` and `exp`. It is accepted only when `JWT_SECRET_KEY` is configured. *(Planned, E7:)* the key becomes required; the app issues the token at sign-in (section 7) with the claims `sid` and `auth_time` and a lifetime of 15 minutes, and rejects a token whose session was revoked. Tokens without `sid` (minted by tests) are accepted only with `AUTH_ALLOW_SESSIONLESS_TOKENS=true`.
 - `X-Demo-User-Id: <user uuid>`: accepted only when `DEMO_MODE_ENABLED=true` (local Docker, tests and the public demo). If both headers are sent, the Bearer token wins. It never authenticates the account endpoints of section 7.
 
@@ -30,6 +30,7 @@ All errors share one JSON shape, `{"error_code": "...", "message": "...", ...ext
 | 413 | `REQUEST_TOO_LARGE` | The request body is larger than the backend's limit for the route (`max_bytes`; "Request body limits" below) |
 | 422 | `VALIDATION_ERROR`, `READING_BELOW_PREVIOUS`, `REASON_REQUIRED`, `ESTIMATE_OUT_OF_RANGE`, `INVALID_TARGET`, `INVALID_AUTHOR_APARTMENT`, `APARTMENT_HAS_NO_RESIDENTS`, `PREFERENCE_MANDATORY`, `INVALID_DEADLINE`, `POLL_HAS_NO_ELECTORATE`, `INVALID_ANSWER`, `INVALID_LOCATION`, `INVALID_DUPLICATE` | Invalid input; for `VALIDATION_ERROR` the details are in `errors`. Free-text fields reject control characters, e.g. NUL |
 | 500 | `INTERNAL_SERVER_ERROR` | Unhandled error; the body carries `trace_id` |
+| 503 | `READ_ONLY` | The installation is read-only for maintenance (section 18): every write is refused, except signing in and out; reads work |
 | other | `HTTP_<status>` | Any other framework-level HTTP error |
 
 **Phone numbers.** Every phone the API accepts carries its country code: it starts with `+`
@@ -3985,7 +3986,8 @@ session. Design: docs/epics/E17_OPERATIONS_READINESS.md, H3 and H4.
     {"name": "database_write", "status": "ok", "interval_seconds": 60, "age_seconds": 41,
      "duration_ms": 4, "error_code": null}
   ],
-  "outbox": {"status": "ok", "pending": 0, "oldest_age_seconds": 0}
+  "outbox": {"status": "ok", "pending": 0, "oldest_age_seconds": 0},
+  "operating": {"read_only": false, "read_only_since": null, "maintenance": null}
 }
 ```
 
@@ -3997,6 +3999,7 @@ session. Design: docs/epics/E17_OPERATIONS_READINESS.md, H3 and H4.
 | each loop | `ok`, `stale` (no successful pass for three intervals and at least 5 minutes) | `stale` |
 | each probe | `ok`, `failing`, `pending` (not run yet; for good when the setting `HEALTH_PROBES_ENABLED` is `false`) | `failing` |
 | `outbox` | `ok`, `late` (the oldest unpublished event is older than 10 minutes), `unknown` (the database did not answer; `pending` and `oldest_age_seconds` absent) | `late`, `unknown` |
+| `operating` | no `status`: read-only and the maintenance notice as the process applies them (section 18), `read_only_since` and the notice's times in UTC; read on every call, never 30 seconds late | never |
 
 - `loops` lists the loops that run (a loop switched off by its setting is absent), with
   `last_success_age_seconds` `null` before the first successful pass; `probes` lists the probes
@@ -4088,3 +4091,50 @@ files directory; reading it a few times an hour costs nothing worth noting.
   counters (`email`, `chat_messages`, `translation`) count every event.
 - A field is never removed within `stats/1`; new fields may be added (docs/CONTRACT.md,
   "Stability").
+
+## 18. Read-only mode and the maintenance notice (`src/core/operating`), backend task 003
+
+An operator (a hosting's tooling, or a person on the server) switches them with the commands of
+docs/CONTRACT.md section 8: read-only before a restore, a move to another server or a long
+migration, so the site stays readable while nothing changes; the notice ahead of planned work.
+Both survive a restart of the backend; neither survives a restore from a backup.
+
+### `GET /api/v1/operating-mode` (no sign-in)
+
+```json
+{"read_only": false, "maintenance": {"starts_at": "2027-01-05T00:00:00Z", "ends_at": "2027-01-05T03:00:00Z"}}
+```
+
+- `maintenance` is `null` without a notice and once its `ends_at` has passed. It is shown from
+  the moment the operator sets it (usually a few days ahead) until `ends_at`, to everyone: the
+  sign-in page included. Times are UTC; the client shows them in the person's time zone.
+- **The texts are the app's own**, in each of its languages: the operator sends only the times,
+  never a text. A notice of planned work (with its start and end), and while `read_only` a notice
+  that changes are not possible for now.
+- The answer is what this process applies; a change reaches it within 2 seconds. The client asks
+  when it starts, on each sign-in and every few minutes, and at once after a `503 READ_ONLY`.
+
+### What read-only does
+
+- Every request that is not `GET`, `HEAD` or `OPTIONS` is answered `503 READ_ONLY` (section 0)
+  before any route reads it, on every path. Reads work as usual.
+- **Except signing in and out:** `POST /api/v1/auth/magic-link`, `.../magic-link/redeem`,
+  `.../password/login`, `.../refresh`, `.../logout`, and `DELETE /api/v1/auth/sessions` and
+  `.../sessions/{session_id}` keep working, or every session would end within 15 minutes; and
+  `POST /api/v1/translations` (section 15), which translates what people read. What they write
+  lives as long as this database: after a move or a restore from a backup taken in read-only
+  mode, people sign in again.
+- **Refused like every write**, though nobody in the app asked for a change: the one-click
+  unsubscribe of section 6 (the person tries again later; no notification e-mail goes out
+  meanwhile) and the Telegram webhook (Telegram sends the update again later, for a limited time).
+- **Background work that creates data or sends messages pauses:** the notification dispatcher
+  and scheduler (no e-mail, Telegram or push goes out; sign-in links do, since signing in works),
+  the invitation queue, the maintenance publisher, the reading period opener and the register
+  watch. They catch up when read-only ends. **What continues:** the relay of domain events (its
+  notifications wait for the dispatcher), the health probes, and the clean-ups that only delete
+  what has expired (chat messages after 2 hours, sign-in links and sessions, accounts whose
+  closing was due, unused uploads, the AI and translation caches), so that every promised deletion
+  keeps its time. A paused loop still reports to `/health/detail` (never stale).
+- **The client** keeps showing what it has, hides or disables the actions that write while
+  `read_only` is true, and explains a `503 READ_ONLY` with its notice instead of an error.
+

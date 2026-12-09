@@ -270,6 +270,24 @@ to the files directory every minute and, with e-mail on, a login to the SMTP ser
   server refuses the login shows `email` `failing` with `SMTP_AUTH_FAILED` within an hour, long
   before a resident misses a sign-in link.
 
+## Read-only mode and the maintenance notice (backend task 003)
+
+Before a restore, a move to another server or a long migration, switch the site to read-only
+instead of stopping it: people keep reading, and every change is refused with a notice. Ahead of
+planned work, set a notice that the app shows to everyone until the work ends. Both are operator
+commands (docs/CONTRACT.md section 8), survive a restart, and never come back with a restore:
+
+```bash
+docker exec aap-<env>-backend-1 python -m src.core.operating read-only-on
+docker exec aap-<env>-backend-1 python -m src.core.operating maintenance-set \
+    --starts-at 2027-01-05T00:00:00Z --ends-at 2027-01-05T03:00:00Z
+docker exec aap-<env>-backend-1 python -m src.core.operating status
+```
+
+While read-only, no e-mail goes out but sign-in links; mail waiting in the queue goes after
+`read-only-off`. A switch returns once the running backend applies it (exit code 3 if it does not
+within 10 s).
+
 ## Uploaded files
 
 Files of epic E11 live on the host, never in the image or the database (docs/ARCHITECTURE.md

@@ -450,7 +450,7 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
 
 ---
 
-## 6. Core infrastructure (`src/core`): durable domain events, the installation marker, the write probe and the usage counters
+## 6. Core infrastructure (`src/core`): durable domain events, the installation marker, the write probe, the usage counters and the operating mode
 
 *`src/core/` holds no domain models, but it owns these infrastructure tables: the persistent part of the event outbox (docs/BACKEND_CONVENTIONS.md 2.B) and the installation marker (epic E13, task R1). Their models live in `src/core/` and are listed in `src/app/models_registry.py`.*
 
@@ -509,6 +509,17 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
   delays the e-mail.
 - `CHAT_MESSAGES` is added in the transaction that stores the message.
 - **Retention:** none; one row per counter and month.
+
+### Table: `core_operating_mode` (backend task 003; migration 046)
+*(Read-only and the maintenance notice of the installation (docs/API.md section 18), written only by the operator commands of `python -m src.core.operating` (docs/CONTRACT.md section 8); no row means writable and no notice. The app reads it at start-up and every 2 seconds. A backup leaves its data out (`pg_dump --exclude-table-data=core_operating_mode`), so a restored installation starts writable. Holds no personal data.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `SMALLINT` | `PK, CHECK (id = 1)` | Always 1, so the table holds one row at most |
+| `read_only` | `BOOLEAN` | `NOT NULL` | Every write refused but signing in and out |
+| `read_only_since` | `TIMESTAMPTZ` | `CHECK (NULL exactly when NOT read_only)` | When read-only was switched on |
+| `maintenance_starts_at` | `TIMESTAMPTZ` | `CHECK (NULL together with maintenance_ends_at)` | Start of the planned work of the notice |
+| `maintenance_ends_at` | `TIMESTAMPTZ` | | Its end; the notice is shown until then |
+| `changed_at` | `TIMESTAMPTZ` | `NOT NULL` | The last change by a command |
 
 ---
 
