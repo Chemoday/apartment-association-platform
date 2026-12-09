@@ -271,6 +271,7 @@ def db_app(app: FastAPI, db_session: AsyncSession) -> Iterator[FastAPI]:
     app.state.translation_session_factory = subscriber_session  # the translation janitor
     app.state.ai_session_factory = subscriber_session  # the AI janitor
     app.state.health_session_factory = subscriber_session  # /health/detail
+    app.state.operating_session_factory = subscriber_session  # the operating mode
     # The e-mail counter writes from detached work while the request commits; one shared test
     # session cannot take both at once, so API tests count no e-mails (tests/core/test_usage.py
     # checks the counting and its wiring).

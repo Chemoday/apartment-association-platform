@@ -31,8 +31,12 @@ from src.core.database import build_engine
 from src.core.migrations import image_revisions
 from src.core.telemetry import configure_logging
 
-# Chat messages live 2 hours by promise (docs/SCHEMA.md section 14): never in a backup.
-DUMP_OPTIONS = ("--exclude-table-data=chat_messages",)
+# Chat messages live 2 hours by promise (docs/SCHEMA.md section 14): never in a backup. Nor the
+# operating mode: a restored installation starts writable and without a maintenance notice.
+DUMP_OPTIONS = (
+    "--exclude-table-data=chat_messages",
+    "--exclude-table-data=core_operating_mode",
+)
 COUNTED_TABLES = (
     "property_buildings",
     "property_apartments",

@@ -7,6 +7,7 @@ Each module that introduces models MUST add its import here (see docs/BACKEND_CO
 from src.core.database import Base
 from src.core.domain_events import DomainEventRecord  # noqa: F401
 from src.core.instance import InstanceRecord  # noqa: F401
+from src.core.operating import OperatingModeRecord  # noqa: F401
 from src.core.probes import HealthProbeRecord  # noqa: F401
 from src.core.usage import UsageMonthRecord  # noqa: F401
 from src.modules.ai.models import AiUsageMonth, AiUserUsage  # noqa: F401

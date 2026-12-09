@@ -8,6 +8,7 @@ import pytest
 from src.app.filling import __main__ as filling
 from src.core import cli
 from src.core.database import build_engine
+from src.core.operating import __main__ as operating
 from src.modules.auth import __main__ as auth
 from src.modules.property import __main__ as property_commands
 from tests.smtp_server import free_port
@@ -87,6 +88,14 @@ COMMANDS = [
     (auth, ["test-mail"]),
     (filling, ["building-template", "--out", "t.csv", "--apartments", "2"]),
     (filling, ["import-building", "--file", "t.csv"]),
+    (operating, ["status"]),
+    (operating, ["read-only-on"]),
+    (operating, ["read-only-off"]),
+    (
+        operating,
+        ["maintenance-set", "--starts-at", "2027-01-05T00:00Z", "--ends-at", "2027-01-05T03:00Z"],
+    ),
+    (operating, ["maintenance-clear"]),
 ]
 
 

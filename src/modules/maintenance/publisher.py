@@ -22,6 +22,7 @@ from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
 from src.core.heartbeat import register_loop
+from src.core.operating import writes_paused
 from src.modules.maintenance.models import Occurrence, Task
 from src.modules.maintenance.schemas import OccurrenceStatus, TaskStatus
 from src.modules.maintenance.service import MaintenanceService
@@ -118,7 +119,8 @@ async def run_publisher_loop(publisher: Publisher) -> None:
     beat = register_loop("maintenance-publisher", PUBLISHER_INTERVAL)
     while True:
         try:
-            await publisher.tick()
+            if not writes_paused():  # read-only (docs/CONTRACT.md section 8)
+                await publisher.tick()
             beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops the loop
             logger.exception("maintenance_publisher_failed")

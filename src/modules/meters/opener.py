@@ -17,6 +17,7 @@ from src.core.database import session_outbox, transaction
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
 from src.core.heartbeat import register_loop
+from src.core.operating import writes_paused
 from src.modules.meters.service import ReadingPeriodService
 from src.modules.property.service import BuildingService
 
@@ -70,7 +71,8 @@ async def run_opener_loop(opener: PeriodOpener) -> None:
     beat = register_loop("meters-period-opener", OPENER_INTERVAL)
     while True:
         try:
-            await opener.tick()
+            if not writes_paused():  # read-only (docs/CONTRACT.md section 8)
+                await opener.tick()
             beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops the loop
             logger.exception("meters_period_opener_failed")

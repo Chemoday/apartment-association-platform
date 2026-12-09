@@ -109,6 +109,38 @@
         }
       }
     },
+    "/api/v1/operating-mode": {
+      "get": {
+        "tags": [
+          "core"
+        ],
+        "summary": "Operating Mode",
+        "description": "No sign-in: read-only and the maintenance notice, as this process applies them.",
+        "operationId": "operating_mode_api_v1_operating_mode_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatingModeView"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error. error_code: `INTERNAL_SERVER_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/refresh": {
       "post": {
         "tags": [
@@ -18856,6 +18888,9 @@
           },
           "outbox": {
             "$ref": "#/components/schemas/OutboxPart"
+          },
+          "operating": {
+            "$ref": "#/components/schemas/OperatingState"
           }
         },
         "type": "object",
@@ -18867,7 +18902,8 @@
           "marker",
           "loops",
           "probes",
-          "outbox"
+          "outbox",
+          "operating"
         ],
         "title": "HealthDetail",
         "description": "docs/API.md section 16; the same body with 200 (`ok`) and 503 (`failing`)."
@@ -20354,6 +20390,26 @@
         ],
         "title": "MailState"
       },
+      "MaintenanceView": {
+        "properties": {
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ends At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "starts_at",
+          "ends_at"
+        ],
+        "title": "MaintenanceView"
+      },
       "MarkerPart": {
         "properties": {
           "status": {
@@ -21372,6 +21428,69 @@
         ],
         "title": "OccurrenceState",
         "description": "The shown state of the open occurrence (computed, never stored)."
+      },
+      "OperatingModeView": {
+        "properties": {
+          "read_only": {
+            "type": "boolean",
+            "title": "Read Only"
+          },
+          "maintenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MaintenanceView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "read_only",
+          "maintenance"
+        ],
+        "title": "OperatingModeView",
+        "description": "What the client app shows (docs/API.md section 18): a notice that changes are refused\nwhile `read_only`, and a notice of the planned work while `maintenance` is not null; the\ntexts are the app's own."
+      },
+      "OperatingState": {
+        "properties": {
+          "read_only": {
+            "type": "boolean",
+            "title": "Read Only"
+          },
+          "maintenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MaintenanceView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "read_only_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Only Since"
+          }
+        },
+        "type": "object",
+        "required": [
+          "read_only",
+          "maintenance",
+          "read_only_since"
+        ],
+        "title": "OperatingState",
+        "description": "The result of the commands (docs/CONTRACT.md section 8) and the part `operating` of\n/health/detail."
       },
       "OptionResult": {
         "properties": {

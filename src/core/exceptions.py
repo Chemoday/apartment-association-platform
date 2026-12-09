@@ -1,5 +1,6 @@
 """Unified error payloads: {"error_code", "message", ...extra} for every error the API returns."""
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -8,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import Send
 
 _HTTP_ERROR_CODES = {
     404: "NOT_FOUND",
@@ -74,6 +76,22 @@ async def http_error_handler(request: Request, exc: StarletteHTTPException) -> J
         },
         headers=exc.headers,
     )
+
+
+async def send_error(
+    send: Send, status: int, payload: dict[str, Any], *, close: bool = False
+) -> None:
+    """An error in the format above, sent by a plain ASGI middleware before any route runs;
+    `close` ends the connection (a body that is not read)."""
+    body = json.dumps(payload).encode()
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode()),
+    ]
+    if close:
+        headers.append((b"connection", b"close"))
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
 
 
 def register_exception_handlers(app: FastAPI) -> None:

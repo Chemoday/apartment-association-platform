@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import Settings
 from src.core.domain_events import SessionFactory
 from src.core.heartbeat import register_loop
+from src.core.operating import writes_paused
 from src.modules.meters.schemas import DuePeriodRefDTO
 from src.modules.meters.service import ReadingPeriodService
 from src.modules.notifications.models import (
@@ -232,7 +233,8 @@ async def run_scheduler_loop(scheduler: Scheduler) -> None:
     beat = register_loop("notifications-scheduler", SCHEDULER_INTERVAL)
     while True:
         try:
-            await scheduler.tick()
+            if not writes_paused():  # read-only (docs/CONTRACT.md section 8)
+                await scheduler.tick()
             beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops the loop
             logger.exception("notification_scheduler_failed")

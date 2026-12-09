@@ -24,6 +24,7 @@ from src.core.domain_events import DomainEventRecord
 from src.core.exceptions import DomainError, error_responses, not_found
 from src.core.instance import compare_marker, read_marker
 from src.core.migrations import image_head, image_revisions
+from src.core.operating import OperatingState, current_mode, utcnow
 from src.core.probes import ProbeRunner, retrieve_outcome
 
 router = APIRouter(tags=["health"])
@@ -81,6 +82,7 @@ class HealthDetail(BaseModel):
     loops: list[LoopPart]
     probes: list[ProbePart]
     outbox: OutboxPart
+    operating: OperatingState  # never failing; read on every call, not cached
 
     @property
     def failing(self) -> bool:
@@ -133,6 +135,8 @@ async def health_detail(request: Request) -> JSONResponse:
         raise not_found("NOT_FOUND", "Not Found")
     cache: DetailCache = request.app.state.health_detail
     detail = await cache.get(lambda: _compute(request))
+    # The operating mode as this process applies it now, never 30 seconds late.
+    detail = detail.model_copy(update={"operating": current_mode().state(utcnow())})
     return JSONResponse(
         status_code=503 if detail.failing else 200, content=detail.model_dump(mode="json")
     )
@@ -197,6 +201,7 @@ async def _compute(request: Request) -> HealthDetail:
             for state in runner.snapshot()
         ],
         outbox=parts.outbox,
+        operating=current_mode().state(utcnow()),
     )
     return detail.model_copy(update={"status": "failing" if detail.failing else "ok"})
 

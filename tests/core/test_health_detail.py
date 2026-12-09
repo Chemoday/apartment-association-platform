@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from src.core import health
+from src.core import health, operating
 from src.core import heartbeat as heartbeat_module
 from src.core import probes as probes_module
 from src.core.config import Settings
@@ -122,7 +122,30 @@ async def test_a_healthy_installation_answers_200_with_each_part(
     assert names[:2] == ["database_write", "files_write"]
     assert all(probe["status"] == "pending" for probe in body["probes"])
     assert body["outbox"]["status"] == "ok"
+    assert body["operating"] == {"read_only": False, "read_only_since": None, "maintenance": None}
     assert body["checked_at"].endswith("Z")
+
+
+async def test_read_only_shows_and_never_fails(
+    detail_app: FastAPI,
+    api_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _with_marker(db_session)
+    since = datetime(2027, 1, 4, 12, 0, tzinfo=UTC)
+    cache = operating.ModeCache()
+    cache.mode = operating.Mode(read_only=True, read_only_since=since)
+    monkeypatch.setattr(operating, "CACHE", cache)
+
+    response = await api_client.get("/health/detail", headers=AUTH)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["operating"] == {
+        "read_only": True,
+        "read_only_since": "2027-01-04T12:00:00Z",
+        "maintenance": None,
+    }
 
 
 async def test_a_stale_loop_a_foreign_marker_and_a_late_outbox_answer_503(
