@@ -240,7 +240,8 @@ def test_a_restore_takes_the_newest_complete_run_and_merges_what_it_brings(host:
 
     assert result.returncode == 0, result.stdout + result.stderr
     calls = "\n".join(_calls(host))
-    assert "dump d1 /db.dump" in calls and "d2" not in calls  # never the cut-off run
+    # Never the cut-off run: d2 as a word, not inside an image digest of the calls.
+    assert "dump d1 /db.dump" in calls and not re.search(r"\bd2\b", calls)
     assert f"-v {host['env_dir']}/files:/src/files" in calls  # straight into the files directory
     secrets = (host["env_dir"] / ".env").read_text()
     assert "JWT_SECRET_KEY=old-secret" in secrets and "AUTH_HASH_SECRET=old-hash" in secrets
