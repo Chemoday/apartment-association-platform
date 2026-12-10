@@ -74,7 +74,10 @@ from src.modules.files.schemas import (
     FileVariant,
     PhotoVariant,
     QuotaClass,
+    StorageLevel,
+    StoragePulse,
 )
+from src.modules.property.schemas import BOARD_ROLES, CurrentUserDTO
 
 logger = structlog.get_logger(__name__)
 
@@ -138,6 +141,9 @@ VOTES_RESERVE_MAX_SHARE = 0.2
 # Usage thresholds the board is told about once (task F4), and how far below a threshold the
 # usage must fall before it can be told again.
 ALERT_THRESHOLDS = (70, 90)  # percent of the room for files (quota minus the votes reserve)
+# The level of the management pulse from each threshold reached (docs/API.md section 19); one
+# entry per threshold (tests/app/test_pulse.py).
+PULSE_LEVELS = {70: StorageLevel.HIGH, 90: StorageLevel.CRITICAL}
 ALERT_RESET_POINTS = 10
 
 
@@ -193,6 +199,14 @@ def _daily_limit(wait: int) -> DomainError:
         message="You have stored the files allowed for a day; try again later.",
         extra={"retry_after_seconds": wait, "reason": "DAILY_LIMIT"},
         headers={"Retry-After": str(wait)},
+    )
+
+
+def _forbidden() -> DomainError:
+    return DomainError(
+        status_code=403,
+        error_code="FORBIDDEN",
+        message="Your building role does not allow this action.",
     )
 
 
@@ -726,6 +740,15 @@ def class_limit(quota_bytes: int, quota_class: QuotaClass) -> int:
     return quota_bytes - votes_reserve(quota_bytes)
 
 
+def _room_percent(quota_bytes: int, used: int, photos: int) -> int:
+    """The fuller of the room for files and the room for photos, in percent (rounded down):
+    what the storage alerts measure."""
+    return max(
+        used * 100 // room_for_files(quota_bytes),
+        photos * 100 // class_limit(quota_bytes, QuotaClass.PHOTOS),
+    )
+
+
 class FileStore:
     def __init__(
         self,
@@ -1052,10 +1075,7 @@ class FileStore:
             return
         quota = self.limits.quota_bytes
         photos = await self._used(building_id, photos_only=True)
-        room_percent = max(
-            used * 100 // room_for_files(quota),
-            photos * 100 // class_limit(quota, QuotaClass.PHOTOS),
-        )
+        room_percent = _room_percent(quota, used, photos)
         used_percent = used * 100 // quota
         newly: list[int] = []
         for threshold in ALERT_THRESHOLDS:
@@ -1077,6 +1097,21 @@ class FileStore:
                     building_id=building_id, threshold=threshold, used_percent=used_percent
                 )
             )
+
+    async def pulse(self, caller: CurrentUserDTO) -> StoragePulse:
+        """For the management pulse (the chairman and the board, like the usage): the used share
+        of the quota, and the level of the storage alerts (_check_alerts), so the strip and the
+        notification agree."""
+        if caller.building_role not in BOARD_ROLES:
+            raise _forbidden()
+        usage = await self.usage(caller.building_id)
+        photos = next(c.used_bytes for c in usage.categories if c.category == QuotaClass.PHOTOS)
+        room_percent = _room_percent(usage.quota_bytes, usage.used_bytes, photos)
+        level = StorageLevel.OK
+        for threshold in ALERT_THRESHOLDS:  # ascending: the highest reached wins
+            if room_percent >= threshold:
+                level = PULSE_LEVELS[threshold]
+        return StoragePulse(used_percent=usage.used_percent, level=level)
 
     async def usage(self, building_id: uuid.UUID) -> "FileUsage":
         rows = (

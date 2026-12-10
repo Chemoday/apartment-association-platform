@@ -9,6 +9,7 @@ No token, cookie or User-Agent is ever logged.
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import structlog
@@ -32,7 +33,14 @@ from src.modules.auth.policies import (
     refresh_decision,
     session_expiry,
 )
-from src.modules.auth.schemas import AuthMethod, IssuedSession, SessionResponse, SessionView
+from src.modules.auth.schemas import (
+    AuthMethod,
+    AuthPulse,
+    IssuedSession,
+    SessionResponse,
+    SessionView,
+)
+from src.modules.property.schemas import CurrentUserDTO
 from src.modules.property.service import MembershipService
 
 logger = structlog.get_logger(__name__)
@@ -305,3 +313,34 @@ async def account_counts(session: AsyncSession, now: datetime) -> dict[str, int]
         )
     )
     return {"active_last_7_days": int(active or 0), "open_invitations": int(invitations or 0)}
+
+
+async def pulse(
+    session: AsyncSession, settings: Settings, caller: CurrentUserDTO, *, signed_in: bool
+) -> AuthPulse:
+    """For the management pulse (docs/API.md section 19): auth's counts, each by the service that
+    owns its list and that list's rule of who reads it. A part the caller may not read is None:
+    the services refuse a role (403), demo mode has no join requests, and the demo header
+    reaches none of them, like every endpoint of docs/API.md section 7 (`signed_in` is false)."""
+    # Imported here: these services import this module through the invitations.
+    from src.modules.auth.connections import ConnectionService
+    from src.modules.auth.join import JoinService
+    from src.modules.auth.owner_access import OwnerAccessService
+
+    async def readable[T](count: Callable[[], Awaitable[T]]) -> T | None:
+        if not signed_in:
+            return None
+        try:
+            return await count()
+        except DomainError as refused:
+            if refused.status_code == 403:  # the service's rule of who reads its list
+                return None
+            raise
+
+    return AuthPulse(
+        join_requests=None  # demo mode has no join requests (JoinService refuses to exist)
+        if settings.DEMO_MODE_ENABLED
+        else await readable(lambda: JoinService(session, settings).pulse(caller)),
+        end_requests=await readable(lambda: OwnerAccessService(session, settings).pulse(caller)),
+        connections=await readable(lambda: ConnectionService(session).pulse(caller)),
+    )

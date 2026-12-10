@@ -4138,3 +4138,42 @@ Both survive a restart of the backend; neither survives a restore from a backup.
 - **The client** keeps showing what it has, hides or disables the actions that write while
   `read_only` is true, and explains a `503 READ_ONLY` with its notice instead of an error.
 
+
+## 19. The management pulse (`src/app/pulse.py`), backend task 010
+
+The counts of the dashboard's management strip for the chairman and the board, in one request:
+what waits for them, with no list and no personal data. Each count leads to its own screen
+(sections 7, 11 and 12), which stays the place to act. A composition of the modules' public
+services (docs/ARCHITECTURE.md section 21).
+
+### `GET /api/v1/management/pulse` (the chairman and the board)
+
+`Cache-Control: no-store`. Response `200 ManagementPulse`:
+
+```json
+{
+  "join_requests": {"waiting": 3},
+  "end_requests": {"pending": 2, "actionable": 1},
+  "maintenance": {"overdue": 1, "due": 2},
+  "connections": {"connected": 34, "objects": 60},
+  "storage": {"used_percent": 19, "level": "OK"}
+}
+```
+
+| Block | Who gets it (`null` for the others) | Counts |
+| :--- | :--- | :--- |
+| `join_requests` | the chairman, signed in (outside demo mode: no join requests there) | `waiting`: the undecided join requests of the building, as `GET /auth/join-requests` lists them |
+| `end_requests` | the chairman and the board, signed in | `pending`: the `PENDING` requests to end owner access; `actionable`: those the caller can confirm or reject now (`can_confirm` or `can_reject` of `GET /auth/end-requests`), over the newest 200 of them |
+| `maintenance` | the chairman and the board | `overdue`, `due`: the tasks whose current occurrence is `OVERDUE` or `DUE` (the `state` of `TaskView`; the `state` filter of `GET /maintenance/tasks`) |
+| `connections` | the chairman, signed in | `connected` and `objects`: `summary.connected` and `summary.apartments` of `GET /auth/connections` (objects of every kind) |
+| `storage` | the chairman and the board | `used_percent` as in `GET /files/usage`; `level`: `OK`, `HIGH` (the files fill 70% of their room, or the photos 70% of theirs), `CRITICAL` (90%): the thresholds of the `STORAGE_ALMOST_FULL` notification |
+
+- **Who:** the chairman and the board (`200`); anyone else, the accountant included,
+  `403 FORBIDDEN`. A block the caller may not read is `null`, never a `403`: the client shows the
+  blocks it gets and keeps no role table of its own.
+- **Signed in:** the three blocks of section 7 (`join_requests`, `end_requests`, `connections`)
+  need a session (`Authorization: Bearer`); with the demo header (section 0) they are `null`,
+  like the account endpoints themselves. `maintenance` and `storage` come either way.
+- **Cost:** about the cost of opening the connection overview once (it looks at every object of
+  the building) plus a few counting queries; ask it when the dashboard opens and after the person
+  acts on one of the items, never on a timer.

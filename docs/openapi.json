@@ -15199,6 +15199,66 @@
         ]
       }
     },
+    "/api/v1/management/pulse": {
+      "get": {
+        "tags": [
+          "management"
+        ],
+        "summary": "Management Pulse",
+        "description": "The chairman and the board: what waits for them, as counts.",
+        "operationId": "management_pulse_api_v1_management_pulse_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementPulse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated. error_code: `NOT_AUTHENTICATED`, `INVALID_TOKEN`, `UNKNOWN_USER`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. error_code: `FORBIDDEN`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error. error_code: `INTERNAL_SERVER_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/api/v1/demo/users": {
       "get": {
         "tags": [
@@ -16946,6 +17006,24 @@
         ],
         "title": "ConnectionSummary"
       },
+      "ConnectionsPulse": {
+        "properties": {
+          "connected": {
+            "type": "integer",
+            "title": "Connected"
+          },
+          "objects": {
+            "type": "integer",
+            "title": "Objects"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connected",
+          "objects"
+        ],
+        "title": "ConnectionsPulse"
+      },
       "CorrectionCreate": {
         "properties": {
           "reason_code": {
@@ -18658,6 +18736,24 @@
         ],
         "title": "EndRequestView"
       },
+      "EndRequestsPulse": {
+        "properties": {
+          "pending": {
+            "type": "integer",
+            "title": "Pending"
+          },
+          "actionable": {
+            "type": "integer",
+            "title": "Actionable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pending",
+          "actionable"
+        ],
+        "title": "EndRequestsPulse"
+      },
       "EndRequestsResponse": {
         "properties": {
           "requests": {
@@ -20017,6 +20113,19 @@
         "title": "JoinRequestView",
         "description": "What the person typed, in full, for the chairman only and only until the decision (an\nexception to the masking of personal data listed in AGENTS.md)."
       },
+      "JoinRequestsPulse": {
+        "properties": {
+          "waiting": {
+            "type": "integer",
+            "title": "Waiting"
+          }
+        },
+        "type": "object",
+        "required": [
+          "waiting"
+        ],
+        "title": "JoinRequestsPulse"
+      },
       "JoinSubmit": {
         "properties": {
           "join_code": {
@@ -20390,6 +20499,25 @@
         ],
         "title": "MailState"
       },
+      "MaintenancePulse": {
+        "properties": {
+          "overdue": {
+            "type": "integer",
+            "title": "Overdue"
+          },
+          "due": {
+            "type": "integer",
+            "title": "Due"
+          }
+        },
+        "type": "object",
+        "required": [
+          "overdue",
+          "due"
+        ],
+        "title": "MaintenancePulse",
+        "description": "The management pulse (docs/API.md section 19): tasks that need the board now."
+      },
       "MaintenanceView": {
         "properties": {
           "starts_at": {
@@ -20409,6 +20537,56 @@
           "ends_at"
         ],
         "title": "MaintenanceView"
+      },
+      "ManagementPulse": {
+        "properties": {
+          "join_requests": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JoinRequestsPulse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end_requests": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EndRequestsPulse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maintenance": {
+            "$ref": "#/components/schemas/MaintenancePulse"
+          },
+          "connections": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConnectionsPulse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StoragePulse"
+          }
+        },
+        "type": "object",
+        "required": [
+          "join_requests",
+          "end_requests",
+          "maintenance",
+          "connections",
+          "storage"
+        ],
+        "title": "ManagementPulse",
+        "description": "A block the caller may not read is null (docs/API.md section 19)."
       },
       "MarkerPart": {
         "properties": {
@@ -25148,6 +25326,32 @@
         ],
         "title": "StatusFilter",
         "description": "`status` of GET /issues: a group or one status."
+      },
+      "StorageLevel": {
+        "type": "string",
+        "enum": [
+          "OK",
+          "HIGH",
+          "CRITICAL"
+        ],
+        "title": "StorageLevel"
+      },
+      "StoragePulse": {
+        "properties": {
+          "used_percent": {
+            "type": "integer",
+            "title": "Used Percent"
+          },
+          "level": {
+            "$ref": "#/components/schemas/StorageLevel"
+          }
+        },
+        "type": "object",
+        "required": [
+          "used_percent",
+          "level"
+        ],
+        "title": "StoragePulse"
       },
       "SubjectType": {
         "type": "string",

@@ -20,6 +20,7 @@ from src.modules.auth.policies import connection_status
 from src.modules.auth.schemas import (
     ConnectionItem,
     ConnectionOverview,
+    ConnectionsPulse,
     ConnectionStatus,
     ConnectionSummary,
     InvitationDelivery,
@@ -75,29 +76,40 @@ class ConnectionService:
     ) -> ConnectionOverview:
         self._chairman(caller)
         items = await self._items(caller.building_id, None)
+        matching = [item for item in items if status is None or item.status == status]
+        return ConnectionOverview(
+            summary=self._summary(items),
+            matching=len(matching),
+            items=matching[offset : offset + limit],
+        )
+
+    async def pulse(self, caller: CurrentUserDTO) -> ConnectionsPulse:
+        """For the management pulse (the chairman): the connected objects of all of them, as the
+        overview's summary counts them."""
+        self._chairman(caller)
+        summary = self._summary(await self._items(caller.building_id, None))
+        return ConnectionsPulse(connected=summary.connected, objects=summary.apartments)
+
+    @staticmethod
+    def _summary(items: list[ConnectionItem]) -> ConnectionSummary:
         by_status: dict[ConnectionStatus, int] = {}
         for item in items:
             by_status[item.status] = by_status.get(item.status, 0) + 1
-        matching = [item for item in items if status is None or item.status == status]
-        return ConnectionOverview(
-            summary=ConnectionSummary(
-                apartments=len(items),
-                connected=by_status.get(ConnectionStatus.CONNECTED, 0),
-                by_status=by_status,
-                by_kind={
-                    kind: KindSummary(
-                        objects=sum(1 for i in items if i.apartment_kind == kind),
-                        connected=sum(
-                            1
-                            for i in items
-                            if i.apartment_kind == kind and i.status == ConnectionStatus.CONNECTED
-                        ),
-                    )
-                    for kind in ObjectKind
-                },
-            ),
-            matching=len(matching),
-            items=matching[offset : offset + limit],
+        return ConnectionSummary(
+            apartments=len(items),
+            connected=by_status.get(ConnectionStatus.CONNECTED, 0),
+            by_status=by_status,
+            by_kind={
+                kind: KindSummary(
+                    objects=sum(1 for i in items if i.apartment_kind == kind),
+                    connected=sum(
+                        1
+                        for i in items
+                        if i.apartment_kind == kind and i.status == ConnectionStatus.CONNECTED
+                    ),
+                )
+                for kind in ObjectKind
+            },
         )
 
     async def set_paper(

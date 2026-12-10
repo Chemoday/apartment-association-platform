@@ -44,6 +44,7 @@ from src.modules.auth.schemas import (
     JoinCodeView,
     JoinDecisionView,
     JoinOutcome,
+    JoinRequestsPulse,
     JoinRequestView,
     JoinSubmit,
     JoinTarget,
@@ -355,15 +356,23 @@ class JoinService:
             request_id=str(request.id),
             apartment_id=str(apartment_id),
         )
+        waiting = await self._waiting(building_id)
+        if waiting > len(objects):
+            logger.warning("auth_join_requests_many", building_id=str(building_id), waiting=waiting)
+
+    async def _waiting(self, building_id: uuid.UUID) -> int:
+        """The undecided join requests of the building (what `requests` lists)."""
         waiting = await self.session.scalar(
             select(func.count(AuthJoinRequest.id)).where(AuthJoinRequest.building_id == building_id)
         )
-        if int(waiting or 0) > len(objects):
-            logger.warning(
-                "auth_join_requests_many", building_id=str(building_id), waiting=int(waiting or 0)
-            )
+        return int(waiting or 0)
 
     # --- The chairman: requests and decisions -------------------------------------------------
+
+    async def pulse(self, caller: CurrentUserDTO) -> JoinRequestsPulse:
+        """For the management pulse (the chairman): the waiting requests, counted."""
+        self._chairman(caller)
+        return JoinRequestsPulse(waiting=await self._waiting(caller.building_id))
 
     async def requests(self, caller: CurrentUserDTO) -> list[JoinRequestView]:
         self._chairman(caller)

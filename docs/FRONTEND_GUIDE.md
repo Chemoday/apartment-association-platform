@@ -958,3 +958,19 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
   banner instead of an error, keep what the person typed in the form so nothing is lost, and ask
   `/operating-mode` again. Background writes (marking a notification read, saving the language)
   fail quietly.
+
+## 27. The management pulse on the dashboard (backend task 010, docs/API.md section 19)
+
+- **One request** for the strip of the chairman and the board: `GET /api/v1/management/pulse`,
+  when the dashboard opens and after the person acted on one of its items; no timer, and never the
+  lists of the items' own screens for a count.
+- **Show the blocks you get:** a `null` block is not for this person (the board gets no
+  `join_requests` and no `connections`; the demo role switcher gets none of the three account
+  blocks); never hide or show a block by the role yourself. Any role
+  but the chairman and the board gets `403`: do not ask the endpoint for them.
+- **Each count links to its screen:** join requests, the owner-access changes (`actionable` first:
+  "2 waiting, 1 for you"), the maintenance list filtered by `state=OVERDUE` (and `DUE`), the
+  connection overview (`connected` of `objects`), the file usage. A count of 0 needs no attention:
+  show it quietly or not at all.
+- **Storage:** show a warning only for `level` `HIGH` or `CRITICAL`; `used_percent` alone is not
+  the warning (photos may fill their part earlier than the whole).
