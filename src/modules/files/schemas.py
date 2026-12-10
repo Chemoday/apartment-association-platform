@@ -66,3 +66,17 @@ class FileUsage(BaseModel):
     used_percent: int
     pending_deletion_bytes: int
     categories: list[CategoryUsage]
+
+
+# The management pulse (backend task 010; docs/API.md section 19)
+
+
+class StorageLevel(StrEnum):
+    OK = "OK"
+    HIGH = "HIGH"  # the files or the photos fill the lower alert threshold of their room
+    CRITICAL = "CRITICAL"  # the higher one
+
+
+class StoragePulse(BaseModel):
+    used_percent: int
+    level: StorageLevel

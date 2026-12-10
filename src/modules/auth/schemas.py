@@ -741,3 +741,28 @@ class MembershipLogEntryView(BaseModel):
 class MembershipLogResponse(BaseModel):
     entries: list[MembershipLogEntryView]
     total: int
+
+
+# The management pulse (backend task 010; docs/API.md section 19): counts only.
+
+
+class JoinRequestsPulse(BaseModel):
+    waiting: int
+
+
+class EndRequestsPulse(BaseModel):
+    pending: int
+    actionable: int  # those the caller can confirm or reject now
+
+
+class ConnectionsPulse(BaseModel):
+    connected: int
+    objects: int
+
+
+class AuthPulse(BaseModel):
+    """What module auth counts for the pulse; None for a part the caller may not read."""
+
+    join_requests: JoinRequestsPulse | None
+    end_requests: EndRequestsPulse | None
+    connections: ConnectionsPulse | None

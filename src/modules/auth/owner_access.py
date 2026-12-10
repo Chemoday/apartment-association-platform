@@ -48,6 +48,7 @@ from src.modules.auth.schemas import (
     CorrectionsResponse,
     CorrectionView,
     EndRequestMails,
+    EndRequestsPulse,
     EndRequestsResponse,
     EndRequestView,
     MailState,
@@ -82,6 +83,11 @@ from src.modules.property.service import (
     MembershipService,
     PeopleService,
 )
+
+# Pending requests to end owner access are few (each waits for a second board member); a building
+# with more counts `actionable` over the newest ones, as the list orders them (docs/API.md
+# section 19).
+PULSE_END_REQUESTS = 200
 
 
 def _now() -> datetime:
@@ -558,6 +564,57 @@ class OwnerAccessService:
         mails = await self._mails([request_id])
         return self._done(mails.get((request_id, AccessMailKind.PROPOSED)))
 
+    @staticmethod
+    def _actions(
+        caller: CurrentUserDTO,
+        request: EndRequestDTO,
+        board: list[BoardMemberDTO],
+        parties: set[uuid.UUID],
+        proposal_mail_done: bool,
+        now: datetime,
+    ) -> tuple[bool, bool]:
+        """Whether the caller can confirm, and reject, the request now: the rules of the list
+        and of the management pulse alike."""
+        if request.status != EndRequestStatus.PENDING:
+            return False, False
+        can_confirm = (
+            confirm_rule(
+                caller.id,
+                proposer=request.proposed_by,
+                proposer_is_party=request.proposed_by_is_party,
+                proposed_at=request.proposed_at,
+                proposal_mail_done=proposal_mail_done,
+                board=board,
+                parties=parties,
+                now=now,
+            )
+            == ActorRule.OK
+        )
+        can_reject = (
+            reject_rule(caller.id, proposer=request.proposed_by, board=board, parties=parties)
+            == ActorRule.OK
+        )
+        return can_confirm, can_reject
+
+    async def pulse(self, caller: CurrentUserDTO) -> EndRequestsPulse:
+        """For the management pulse (a board member): the pending requests, and those the caller
+        can confirm or reject now. Counts only: no badge, label or name is built."""
+        self._board_member(caller)
+        now = _now()
+        requests, total = await self.requests.list_requests(
+            caller.building_id, EndRequestStatus.PENDING, PULSE_END_REQUESTS, 0
+        )
+        board = await self.requests.board_members(caller.building_id)
+        mails = await self._mails([r.request_id for r in requests])
+        members = await self.requests.members_by_object({r.apartment_id for r in requests})
+        actionable = 0
+        for request in requests:
+            parties = {m.user_id for m in members.get(request.apartment_id, [])}
+            done = self._done(mails.get((request.request_id, AccessMailKind.PROPOSED)))
+            if any(self._actions(caller, request, board, parties, done, now)):
+                actionable += 1
+        return EndRequestsPulse(pending=total, actionable=actionable)
+
     async def _views(
         self,
         caller: CurrentUserDTO,
@@ -581,23 +638,8 @@ class OwnerAccessService:
             pending = request.status == EndRequestStatus.PENDING
             proposal = mails.get((request.request_id, AccessMailKind.PROPOSED))
             confirmed = mails.get((request.request_id, AccessMailKind.ENDED))
-            mail_done = self._done(proposal)
-            can_confirm = pending and (
-                confirm_rule(
-                    caller.id,
-                    proposer=request.proposed_by,
-                    proposer_is_party=request.proposed_by_is_party,
-                    proposed_at=request.proposed_at,
-                    proposal_mail_done=mail_done,
-                    board=board,
-                    parties=parties,
-                    now=now,
-                )
-                == ActorRule.OK
-            )
-            can_reject = pending and (
-                reject_rule(caller.id, proposer=request.proposed_by, board=board, parties=parties)
-                == ActorRule.OK
+            can_confirm, can_reject = self._actions(
+                caller, request, board, parties, self._done(proposal), now
             )
             alone = not other_confirmer_exists(request.proposed_by, board, parties, now)
             views.append(

@@ -8,11 +8,11 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends
-from sqlalchemy import ColumnElement, and_, case, func, select
+from sqlalchemy import ColumnElement, Select, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import get_settings
@@ -52,6 +52,7 @@ from src.modules.maintenance.schemas import (
     LogEdit,
     LogEntryView,
     LogKind,
+    MaintenancePulse,
     NoticeDraft,
     NoticeView,
     OccurrenceRefDTO,
@@ -145,6 +146,9 @@ def _validation_error(field: str, message: str) -> DomainError:
     )
 
 
+_Select = TypeVar("_Select", bound=Select[Any])
+
+
 class MaintenanceService:
     def __init__(
         self,
@@ -234,13 +238,8 @@ class MaintenanceService:
         """Active and paused tasks by default, by the current due date; archived ones newest
         first."""
         self._require_board(user)
-        statement = (
-            select(Task)
-            .outerjoin(
-                Occurrence,
-                and_(Occurrence.task_id == Task.id, Occurrence.status == OccurrenceStatus.OPEN),
-            )
-            .where(Task.building_id == user.building_id)
+        statement = self._with_open_occurrence(select(Task)).where(
+            Task.building_id == user.building_id
         )
         if status is None:
             statement = statement.where(Task.status != TaskStatus.ARCHIVED)
@@ -256,6 +255,22 @@ class MaintenanceService:
         )
         tasks = list(await self.session.scalars(statement.limit(limit).offset(offset)))
         return await self._views(tasks)
+
+    async def pulse(self, user: CurrentUserDTO) -> MaintenancePulse:
+        """For the management pulse (the chairman and the board): the tasks whose current
+        occurrence is overdue or due, by the rule of the list's `state` filter."""
+        self._require_board(user)
+        overdue, due = (
+            await self.session.execute(
+                self._with_open_occurrence(
+                    select(
+                        func.count(Task.id).filter(self._in_state(OccurrenceState.OVERDUE)),
+                        func.count(Task.id).filter(self._in_state(OccurrenceState.DUE)),
+                    )
+                ).where(Task.building_id == user.building_id)
+            )
+        ).one()
+        return MaintenancePulse(overdue=overdue, due=due)
 
     async def get_task(self, user: CurrentUserDTO, task_id: uuid.UUID) -> TaskView:
         self._require_board(user)
@@ -881,6 +896,15 @@ class MaintenanceService:
             select(Occurrence)
             .where(Occurrence.task_id == task_id, Occurrence.status == OccurrenceStatus.OPEN)
             .execution_options(populate_existing=True)
+        )
+
+    @staticmethod
+    def _with_open_occurrence(statement: _Select) -> _Select:
+        """Each task with its open occurrence, if it has one (archived and some paused tasks have
+        none); `_in_state` reads the occurrence's due date."""
+        return statement.outerjoin(
+            Occurrence,
+            and_(Occurrence.task_id == Task.id, Occurrence.status == OccurrenceStatus.OPEN),
         )
 
     def _in_state(self, state: OccurrenceState) -> ColumnElement[bool]:

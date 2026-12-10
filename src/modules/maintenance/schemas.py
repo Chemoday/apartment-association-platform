@@ -274,3 +274,10 @@ class ClosedOccurrence(BaseModel):
 
     entry: LogEntryView
     task: TaskView
+
+
+class MaintenancePulse(BaseModel):
+    """The management pulse (docs/API.md section 19): tasks that need the board now."""
+
+    overdue: int
+    due: int
