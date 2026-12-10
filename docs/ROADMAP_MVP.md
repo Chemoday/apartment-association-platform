@@ -41,7 +41,7 @@ Targeting: residents see a targeted post only if one of their apartments is in t
 # Project Roadmap & Phase 1 MVP Specification
 
 ## Phase 1: Ecosystem Foundation & Zoomcamp MVP (CURRENT SCOPE)
-Goal: Deliver a production-grade, extensible Modular Monolith implementing `property`, `meters`, and `communication`, fully instrumented with OpenTelemetry and an automated On-Call Agent.
+Goal: Deliver a production-grade, extensible Modular Monolith implementing `property`, `meters`, and `communication`, fully instrumented with OpenTelemetry and an automated On-Call Agent (the on-call agent and the local Grafana stack were removed after the course, 2026-12-10).
 
 ### Functional Deliverables:
 1. **Authentication & Property Setup (`core` + `property`):**
@@ -58,7 +58,7 @@ Goal: Deliver a production-grade, extensible Modular Monolith implementing `prop
 3. **Emergency Alerts & Community Micro-Forum (`communication`):**
    - Active Emergency Banner at the top of the dashboard (targeted by Whole Building or specific Entrance) with "Acknowledge" button.
    - Official Notice Board and Resident Micro-Forum (posts + comments) with backend-enforced author privacy masking.
-4. **DevOps, Observability & On-Call Agent (Course Criteria):**
+4. **DevOps, Observability & On-Call Agent (Course Criteria; on-call agent and local Grafana removed after the course, 2026-12-10):**
    - `docker compose up` spins up Backend, Frontend, PostgreSQL, and OpenTelemetry Collector / observability stack.
    - Structured JSON logs, metrics, and traces correlated by `trace_id` (zero PII in logs).
    - User-impact alert rule (triggers on 5xx errors or unhandled exceptions in `/api/v1/meters/readings`).

@@ -168,7 +168,6 @@ client and the backend are deployed separately and can briefly run different ver
 | `main` | Always deployable; every merge deploys to dev | Merges only through pull requests with green CI |
 | `feat/...`, `fix/...`, `docs/...` | Backend, CI and docs work, one task per branch | Backend agent |
 | `frontend/sync` | The next frontend version; force-pushed by the Frontend sync workflow | Workflow |
-| `demo/*` | Course demonstrations (on-call responder); never merged | Demo only |
 
 The Frontend sync workflow, the `deploy-dev` label and serving the client from the backend were
 added in

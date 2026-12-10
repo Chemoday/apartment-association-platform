@@ -21,7 +21,7 @@ Repositories, commits and the way a frontend change reaches dev (the frontend sy
 - **Same origin, no CORS.** The backend does not enable CORS. In development, proxy `/api`,
   `/health` and `/docs` to the backend (e.g. the Vite `server.proxy` option) instead of calling
   `http://localhost:8000` directly. Locally the backend listens on `BACKEND_PORT` (default `8000`).
-- **Single command (course requirement).** `docker compose up --build` must still start the whole
+- **Single command (AGENTS.md guardrail).** `docker compose up --build` must still start the whole
   application, including the built frontend, and `pytest` must stay green. The image builds
   `frontend/` and the backend serves `dist/` at `/`, answering client routes with `index.html`
   (docs/FRONTEND_GIT_WORKFLOW.md, section 5).

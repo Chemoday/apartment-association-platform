@@ -82,7 +82,7 @@ async def test_unhandled_exception_returns_500_with_trace_id_and_correlated_erro
     assert error_log["trace_id"] == trace_id
     assert error_log["level"] == "error"
     assert error_log["error_type"] == "RuntimeError"
-    # The traceback points the on-call responder at the offending file and line.
+    # The traceback points the operator at the offending file and line.
     assert "test_health.py" in error_log["exception"]
     assert "in explode" in error_log["exception"]
     assert "ivan.petrov@example.com" not in log_capture.raw

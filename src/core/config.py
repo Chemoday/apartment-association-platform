@@ -202,7 +202,7 @@ class Settings(BaseSettings):
     HEALTH_PROBES_ENABLED: bool = True
 
     OTEL_SERVICE_NAME: str = "apartment-platform-backend"
-    # OTLP/HTTP collector base URL, e.g. "http://otel-collector:4318". Empty disables export.
+    # OTLP/HTTP collector base URL, e.g. "http://collector:4318". Empty disables export.
     OTEL_EXPORTER_OTLP_ENDPOINT: str = ""
 
     @field_validator("INSTANCE_TIMEZONE")
