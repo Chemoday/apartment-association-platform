@@ -872,3 +872,15 @@ process, which the request check and the loops read, never the database.
   in neither, and for a paused loop that never asks `writes_paused()`.
 - **Backups never carry it** (`--exclude-table-data`), so a restore starts writable.
 
+
+## 21. The management pulse (`src/app/pulse.py`), backend task 010
+
+One endpoint (docs/API.md section 19) that counts what waits for the chairman and the board
+across modules `auth`, `maintenance` and `files`. It lives in the assembly layer, like the
+statistics of section 19, and reads each module only through the `pulse` of its public service
+(`auth.service.pulse`, `MaintenanceService.pulse`, `FileStore.pulse`). Each `pulse` takes the
+caller, refuses a role its list refuses (auth's `pulse` turns that refusal into `null`), and
+counts by the rule of the list it stands for, with the same code (the end-request actions, the
+connection summary, the maintenance `state` filter, the storage alerts' thresholds). It returns
+counts only, never a list or personal data. A new block joins with a `pulse` of its module, not
+with a query of the assembly layer.
