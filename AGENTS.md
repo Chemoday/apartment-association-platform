@@ -1,6 +1,6 @@
 # AGENTS.md — AI Engineering Team & Context Protocol
 
-All AI coding, testing, and on-call agents operating in this repository MUST follow these architectural rules and documentation pointers.
+All AI coding and testing agents operating in this repository MUST follow these architectural rules and documentation pointers.
 
 ## 1. Modular Documentation Index
 - [Product Vision & Privacy Rules](docs/VISION.md)
@@ -14,7 +14,7 @@ All AI coding, testing, and on-call agents operating in this repository MUST fol
 - [Epics after the MVP (design pages)](docs/epics/README.md) and [planning session records](docs/cli_planning/)
 - [External data providers by country (epic E12)](docs/external_providers/README.md)
 - [Deployment, CD & Rollback](docs/DEPLOYMENT.md) and the [operator contract](docs/CONTRACT.md) of an installation
-- [Observability, Alerting & On-Call Agent](docs/OBSERVABILITY.md)
+- [Observability](docs/OBSERVABILITY.md)
 - [Performance of one installation and load tests](docs/PERFORMANCE.md)
 
 ## 2. Agent Team Roles
@@ -22,7 +22,6 @@ All AI coding, testing, and on-call agents operating in this repository MUST fol
 2. **Core & Backend Agent:** Implements FastAPI modules (`src/core`, `src/modules/*`, `src/plugins/*`). Enforces strict module boundaries and `EventBus` decoupling.
 3. **Frontend Agent:** Builds a clean, mobile-first UI in `frontend/` supporting the 2-step anomaly confirmation modals, emergency alert banners, and chairman matrix view. Works against `docs/openapi.json` and follows `docs/FRONTEND_GUIDE.md`; never changes backend code.
 4. **QA & Observability Agent:** Writes unit tests for `policies.py` and integration tests for API routers. Verifies OpenTelemetry `trace_id` propagation and ensures zero PII leakage. On the owner's request, the **QA tester** (`.claude/agents/qa-tester.md`) adds tests to code that is already written: it changes only `tests/`, never commits, and marks contract violations it finds as `xfail(strict=True)` for the implementing agent to fix. It is an extra step the owner asks for, not part of every task.
-5. **On-Call Responder Agent:** Activated by monitoring webhooks when user-impact alerts fire. Inspects correlated logs by `trace_id`, writes a regression test, patches the bug, and submits a Pull Request.
 
 ## 3. Non-Negotiable Guardrails
 - **Strict Module Encapsulation:** Never import `models.py` across different modules in `src/modules/`. Communicate exclusively via the public services of `service` (a file, or a package that lists them in `__all__`), the events of `events.py` and DTOs in `schemas.py` (docs/ARCHITECTURE.md section 2, guarded by `tests/core/test_layers.py`).

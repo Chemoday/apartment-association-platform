@@ -85,11 +85,10 @@ docker compose up --build
 | :--- | :--- |
 | http://localhost:8000 | The app (the backend serves the built client) |
 | http://localhost:8000/docs | API documentation (OpenAPI) |
-| http://localhost:3000 | Grafana: traces, logs, metrics and alerts (`admin` / `admin`) |
 
-This starts PostgreSQL, the backend (migrations and demo data run on start), the OpenTelemetry
-collector and Grafana. A server installation with HTTPS, automatic deploys and rollback is
-described in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+This starts PostgreSQL and the backend (migrations and demo data run on start). A server
+installation with HTTPS, automatic deploys and rollback is described in
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Development
 
@@ -108,9 +107,9 @@ uv run ruff check .
   ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 - **Client:** Vue 3, Vite, Tailwind, Pinia, vue-i18n, in `frontend/` (synced from the frontend
   repository, [docs/FRONTEND_GIT_WORKFLOW.md](docs/FRONTEND_GIT_WORKFLOW.md)).
-- **Ops:** Docker Compose, GitHub Actions, images in GHCR, Caddy on a VPS, OpenTelemetry and
-  Grafana, an alert on failed reading submissions and an on-call agent that proposes a fix
-  ([docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)).
+- **Ops:** Docker Compose, GitHub Actions, images in GHCR, Caddy on a VPS, OpenTelemetry
+  (traces, metrics and logs with one `trace_id`, never personal data) and a health endpoint per
+  part ([docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)).
 - **How work is done:** every change is specified in `docs/` first, built on its own branch and
   reviewed before the merge; AI agents and people follow the same rules ([AGENTS.md](AGENTS.md)).
 
@@ -125,10 +124,9 @@ uv run ruff check .
 | [docs/epics/](docs/epics/README.md) | Designs of the features after the MVP |
 | [docs/FRONTEND_GUIDE.md](docs/FRONTEND_GUIDE.md) | What the client must get right (decimals, popups, privacy) |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | VPS, CI/CD, dev and prod, rollback |
-| [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) | Telemetry, the alert and the on-call agent |
+| [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) | Telemetry: traces, metrics and logs by `trace_id`, no personal data |
 | [docs/BACKLOG.md](docs/BACKLOG.md) | Known problems and ideas for later |
 | [AGENTS.md](AGENTS.md) | Rules and the documentation index for AI agents and contributors |
-| [docs/COURSE_PROJECT.md](docs/COURSE_PROJECT.md) | Where it started: the final project of the AI Dev Tools Zoomcamp 2026 |
 
 ## License
 

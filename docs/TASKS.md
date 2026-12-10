@@ -124,6 +124,7 @@ Each task is atomic, self-contained, and designed to be executed sequentially by
 ---
 
 ### Task 8: Observability Stack, User-Impact Alerting & On-Call Responder Agent
+- **Removed 2026-12-10** ([#280](https://github.com/Chemoday/apartment-association-platform/issues/280)): the on-call agent, the alert and the local Grafana stack (8.3 to 8.7), built for the course only. The app's telemetry (8.2) stays: docs/OBSERVABILITY.md.
 - **Tracking Issue:** [#9](https://github.com/Chemoday/apartment-association-platform/issues/9)
 - **Files to Create:** `ops/otel-collector-config.yaml`, `ops/alert-rules.yaml`, `scripts/oncall_agent.py`, `.github/workflows/oncall-responder.yml`
 - **Requirements:**

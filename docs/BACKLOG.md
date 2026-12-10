@@ -478,7 +478,7 @@ Several things grow on the VPS without a limit, long before any user file exists
 6. If logs, traces or metrics are ever stored on the VPS, their retention limits come first.
 
 ### Open questions
-- Where the alert goes (the on-call webhook of docs/OBSERVABILITY.md, e-mail or a messenger).
+- Where the alert goes (e-mail or a messenger).
 
 ## B-12. Resource limits per instance
 
