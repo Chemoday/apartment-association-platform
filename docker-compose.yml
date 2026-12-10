@@ -35,8 +35,6 @@ services:
       # Uploaded files (epic E11) in a named volume; uploads work in the local demo.
       FILES_DIR: /data/files
       FILES_IN_DEMO: "true"
-      # Traces, metrics and logs go to the collector, then to Grafana (docs/OBSERVABILITY.md).
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     volumes:
       - files:/data/files
     ports:
@@ -53,39 +51,6 @@ services:
       retries: 3
       start_period: 60s
       start_interval: 2s
-
-  # Observability (Task 8): collector + Grafana LGTM (Tempo traces, Prometheus metrics, Loki logs).
-  otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.115.1
-    command: ["--config=/etc/otelcol-contrib/config.yaml"]
-    volumes:
-      - ./ops/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
-    depends_on:
-      - lgtm
-
-  lgtm:
-    image: grafana/otel-lgtm:0.8.1
-    ports:
-      - "${GRAFANA_PORT:-3000}:3000"
-    volumes:
-      # User-impact alert rule + webhook to the on-call agent (ops/alert-rules.yaml).
-      - ./ops/alert-rules.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/alert-rules.yaml:ro
-
-  # Receives the alert webhook, fetches the correlated error log from Loki and hands the incident
-  # to the responder: a GitHub repository_dispatch when ONCALL_GITHUB_TOKEN is set, otherwise a
-  # file in ./incidents (scripts/oncall_agent.py, docs/OBSERVABILITY.md).
-  oncall-agent:
-    image: python:3.12-slim
-    command: ["python", "/agent/scripts/oncall_agent.py", "serve", "--incidents-dir", "/agent/incidents"]
-    environment:
-      LOKI_URL: http://lgtm:3100
-      GITHUB_REPOSITORY: ${ONCALL_GITHUB_REPOSITORY:-Chemoday/apartment-association-platform}
-      GITHUB_TOKEN: ${ONCALL_GITHUB_TOKEN:-}
-    volumes:
-      - ./scripts:/agent/scripts:ro
-      - ./incidents:/agent/incidents
-    depends_on:
-      - lgtm
 
   # Optional local mail catcher for looking at notification e-mails by hand; never deployed.
   # `docker compose --profile mail up`, web UI on http://localhost:8025. To send to it, run the
