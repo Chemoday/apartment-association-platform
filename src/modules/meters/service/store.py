@@ -5,7 +5,8 @@ import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.event_bus import EventOutbox
@@ -158,8 +159,9 @@ class ReadingStore:
         """Every reading of the meters with its period, newest first (see MeterHistories).
 
         Unbounded on purpose: one row per meter and month, about 120 rows per meter after ten
-        years, for one user's meters or the building's matrix (some 24,000 rows for 200 meters
-        then). Add a lower bound if that ever matters."""
+        years, for one user's meters. The board's matrix and the estimate of a whole building use
+        `previous_of_meters` and `history_deltas_of_meters` instead, which read one row (or three)
+        per meter."""
         rows: dict[uuid.UUID, list[PastReading]] = {meter_id: [] for meter_id in meter_ids}
         if not meter_ids:
             return MeterHistories(rows)
@@ -195,42 +197,82 @@ class ReadingStore:
     ) -> tuple[Decimal | None, PreviousOrigin | None]:
         """The meter's reading in the latest earlier period (HISTORY), else its initial value
         (INITIAL); (None, None) for a meter without a start (epic E13 R3b)."""
-        statement = (
-            select(MeterReading.value)
-            .join(ReadingPeriod, ReadingPeriod.id == MeterReading.period_id)
-            .where(MeterReading.meter_id == meter.id)
-            .order_by(ReadingPeriod.period_code.desc())
-            .limit(1)
-        )
-        if period is not None:
-            statement = statement.where(ReadingPeriod.period_code < period.period_code)
-        value = await self.session.scalar(statement)
-        if value is not None:
-            return value, PreviousOrigin.HISTORY
-        if meter.initial_value is not None:
-            return meter.initial_value, PreviousOrigin.INITIAL
-        return None, None
+        return (await self.previous_of_meters([meter], period))[meter.id]
+
+    async def previous_of_meters(
+        self, meters: list[MeterDevice], period: ReadingPeriod | None
+    ) -> dict[uuid.UUID, tuple[Decimal | None, PreviousOrigin | None]]:
+        """`previous` for many meters in one query: the latest reading before the period of
+        each meter (DISTINCT ON; any period without one), else its initial value, else
+        (None, None)."""
+        latest: dict[uuid.UUID, Decimal] = {}
+        if meters:
+            statement = (
+                select(MeterReading.meter_id, MeterReading.value)
+                .join(ReadingPeriod, ReadingPeriod.id == MeterReading.period_id)
+                .where(MeterReading.meter_id.in_([meter.id for meter in meters]))
+                .order_by(MeterReading.meter_id, ReadingPeriod.period_code.desc())
+                .ext(distinct_on(MeterReading.meter_id))
+            )
+            if period is not None:
+                statement = statement.where(ReadingPeriod.period_code < period.period_code)
+            latest = {meter_id: value for meter_id, value in await self.session.execute(statement)}
+        result: dict[uuid.UUID, tuple[Decimal | None, PreviousOrigin | None]] = {}
+        for meter in meters:
+            if meter.id in latest:
+                result[meter.id] = (latest[meter.id], PreviousOrigin.HISTORY)
+            elif meter.initial_value is not None:
+                result[meter.id] = (meter.initial_value, PreviousOrigin.INITIAL)
+            else:
+                result[meter.id] = (None, None)
+        return result
 
     async def history_deltas(
         self, meter_id: uuid.UUID, period: ReadingPeriod, first: str | None = None
     ) -> list[Decimal]:
         """Last 3 qualifying deltas before the period, oldest first (ROADMAP section C); with
         `first`, only from that period on (what a member may see, epic E16)."""
-        deltas = await self.session.scalars(
-            select(MeterReading.consumption_delta)
+        return (await self.history_deltas_of_meters([meter_id], period, first))[meter_id]
+
+    async def history_deltas_of_meters(
+        self, meter_ids: list[uuid.UUID], period: ReadingPeriod, first: str | None = None
+    ) -> dict[uuid.UUID, list[Decimal]]:
+        """`history_deltas` for many meters in one query (the last 3 per meter, by a window).
+        Which readings count as history is the rule of `MeterHistories` too (PastReading)."""
+        deltas: dict[uuid.UUID, list[Decimal]] = {meter_id: [] for meter_id in meter_ids}
+        if not meter_ids:
+            return deltas
+        ranked = (
+            select(
+                MeterReading.meter_id,
+                MeterReading.consumption_delta,
+                ReadingPeriod.period_code,
+                func.row_number()
+                .over(
+                    partition_by=MeterReading.meter_id,
+                    order_by=ReadingPeriod.period_code.desc(),
+                )
+                .label("rank"),
+            )
             .join(ReadingPeriod, ReadingPeriod.id == MeterReading.period_id)
             .where(
-                MeterReading.meter_id == meter_id,
+                MeterReading.meter_id.in_(meter_ids),
                 ReadingPeriod.period_code < period.period_code,
                 *([ReadingPeriod.period_code >= first] if first is not None else []),
                 MeterReading.source.in_(HISTORY_SOURCES),
                 MeterReading.is_anomaly_confirmed.is_(False),
                 MeterReading.previous_origin != PreviousOrigin.START,
             )
-            .order_by(ReadingPeriod.period_code.desc())
-            .limit(3)
+            .subquery()
         )
-        return list(reversed(list(deltas)))
+        rows = await self.session.execute(
+            select(ranked.c.meter_id, ranked.c.consumption_delta)
+            .where(ranked.c.rank <= 3)
+            .order_by(ranked.c.meter_id, ranked.c.period_code)  # oldest first
+        )
+        for meter_id, delta in rows:
+            deltas[meter_id].append(delta)
+        return deltas
 
     def writer_outbox(self) -> EventOutbox:
         """The request outbox; a system-level reader (no outbox) must never write."""

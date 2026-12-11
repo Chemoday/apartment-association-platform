@@ -1,6 +1,7 @@
 """Estimating the missing readings of a period in the board's review (docs/API.md section 3)."""
 
 import uuid
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,7 @@ from src.modules.meters.schemas import (
     EstimatedReading,
     EstimateResponse,
     PeriodStatus,
+    PreviousOrigin,
     ReadingSource,
     canonical_meter_value,
 )
@@ -43,16 +45,24 @@ class ReadingEstimateService:
             )
         estimated = []
         skipped_without_start: list[uuid.UUID] = []
-        for meter in await self._meters_to_estimate(user.building_id, period):
-            reading = await self._estimate(meter, period)
+        meters = await self._meters_to_estimate(user.building_id, period)
+        # Two queries for all meters, not three per meter while every meter is locked (M-14).
+        previous = await self.store.previous_of_meters(meters, period)
+        deltas = await self.store.history_deltas_of_meters([meter.id for meter in meters], period)
+        for meter in meters:
+            reading = self._estimate(meter, period, previous[meter.id], deltas[meter.id])
             if reading is None:
                 # Nothing to estimate from: its first reading starts the meter (epic E13 R3b).
                 skipped_without_start.append(meter.id)
                 continue
+            estimated.append((reading, meter))
+        # The readings first, then their log rows (a foreign key to them): two flushes in this
+        # order, never left to how SQLAlchemy sorts unrelated mappers.
+        await self.session.flush()
+        for reading, _ in estimated:
             self.store.log_change(
                 reading, None, ReadingSource.AUTO_ESTIMATED, user.id, ESTIMATE_REASON
             )
-            estimated.append((reading, meter))
         await self.session.flush()
         for reading, meter in estimated:
             self.store.add_submitted_event(reading, meter, period)
@@ -108,15 +118,19 @@ class ReadingEstimateService:
         )
         return [m for m in meters if m.id not in with_reading | with_later_reading]
 
-    async def _estimate(self, meter: MeterDevice, period: ReadingPeriod) -> MeterReading | None:
+    def _estimate(
+        self,
+        meter: MeterDevice,
+        period: ReadingPeriod,
+        previous: tuple[Decimal | None, PreviousOrigin | None],
+        history: list[Decimal],
+    ) -> MeterReading | None:
         """The meter's estimated reading of the period (its start plus the rolling average),
-        stored; None for a meter without a start."""
-        previous_value, origin = await self.store.previous(meter, period)
+        added to the session; None for a meter without a start."""
+        previous_value, origin = previous
         if previous_value is None:
             return None
-        average = calculate_rolling_average_delta(
-            await self.store.history_deltas(meter.id, period), NO_HISTORY_AVERAGE
-        )
+        average = calculate_rolling_average_delta(history, NO_HISTORY_AVERAGE)
         if previous_value + average > METER_VALUE_MAX:
             raise DomainError(
                 status_code=422,
@@ -137,5 +151,4 @@ class ReadingEstimateService:
             submitted_by_user_id=None,
         )
         self.session.add(reading)
-        await self.session.flush()
         return reading
