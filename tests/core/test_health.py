@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from src.core.database import get_db_session
 from src.core.exceptions import DomainError
-from src.core.telemetry import REDACTED
+from src.core.telemetry import REDACTED, UNMATCHED_PATH_LOG_CHARS
 
 TRACE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -56,6 +56,14 @@ async def test_request_log_line_is_correlated_by_trace_id(client: AsyncClient, l
     assert log["status_code"] == 200
     assert log["level"] == "info"
     assert "ivan.petrov@example.com" not in log_capture.raw
+
+
+async def test_a_path_no_route_matches_is_logged_cut(client: AsyncClient, log_capture) -> None:
+    response = await client.get("/api/v1/" + "a" * 16_000)
+
+    assert response.status_code == 404
+    (log,) = [r for r in log_capture.records if r["event"] == "http_request"]
+    assert log["path"] == ("/api/v1/" + "a" * 16_000)[:UNMATCHED_PATH_LOG_CHARS]
 
 
 async def test_unhandled_exception_returns_500_with_trace_id_and_correlated_error_log(

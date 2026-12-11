@@ -11,9 +11,12 @@ python -m src.core.instance
 # Demo building into an empty database, only when SEED_DEMO_DATA=true (src/app/seed.py).
 python -m src.app.seed
 
+# --limit-concurrency: past that many connections and requests at once, a new request is
+# answered 503 at once instead of queueing for the database pool (audit DOS-04).
 exec uvicorn src.main:app \
     --host 0.0.0.0 \
     --port "${PORT:-8000}" \
+    --limit-concurrency "${UVICORN_LIMIT_CONCURRENCY:-200}" \
     --proxy-headers \
     --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-127.0.0.1}" \
     --no-access-log

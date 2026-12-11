@@ -30,6 +30,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from src.core.config import Settings
+from src.core.text_masking import sub_runs
 
 REDACTED = "[REDACTED]"
 TRACE_ID_HEADER = "X-Trace-Id"
@@ -70,21 +71,25 @@ SENSITIVE_KEY_MARKERS: tuple[str, ...] = (
     "title",
 )
 
+UNMATCHED_PATH_LOG_CHARS = 256
+
 # Free-text patterns masked inside any string value (log messages, URLs, exception texts).
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# A pattern that opens with a repeated class starts only where a run of that class starts (the
+# lookbehind): otherwise a failed match restarts at every character of a long run, and a
+# 16 000-character request path blocks the event loop for over a second (quadratic time).
+_EMAIL_AT_RE = re.compile(r"[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])" + _EMAIL_AT_RE.pattern)
 _PHONE_RE = re.compile(r"\+\d{1,3}[\s-]?\d[\d\s-]{5,}\d")
 # Estonian personal identification code: gender/century digit, YYMMDD, 4 more digits.
 _EE_ID_CODE_RE = re.compile(r"\b[1-6]\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{4}\b")
 # A Telegram bot token ("123456789:AA..."), e.g. inside a Bot API URL in an exception text.
-_TELEGRAM_TOKEN_RE = re.compile(r"\d{5,}:[A-Za-z0-9_-]{30,}")
-# A query parameter whose name has a sensitive marker ("?token=..." of the unsubscribe link, N8):
-# its value is redacted inside URLs and query strings (http.url, http.target, url.query, logs).
-_SENSITIVE_QUERY_RE = re.compile(
-    r"((?:^|[?&;])[^=&;#\s?]*(?:"
-    + "|".join(re.escape(marker) for marker in SENSITIVE_KEY_MARKERS)
-    + r")[^=&;#\s]*=)[^&;#\s]*",
-    re.IGNORECASE,
-)
+_TELEGRAM_TOKEN_RE = re.compile(r"(?<!\d)\d{5,}:[A-Za-z0-9_-]{30,}")
+# A query parameter ("name=value" at the start or after ?, & or ;): the value is redacted when the
+# name has a sensitive marker ("?token=..." of the unsubscribe link, N8), inside URLs and query
+# strings (http.url, http.target, url.query, logs). Every parameter is matched and its name
+# checked in code: a pattern holding the markers rescanned the rest of a long name from each
+# marker in it (quadratic time).
+_QUERY_PARAMETER_RE = re.compile(r"((?:^|[?&;])([^=&;#\s?]*)=)([^&;#\s]*)")
 
 _tracer_provider: TracerProvider | None = None
 _meter_provider: MeterProvider | None = None
@@ -99,10 +104,17 @@ def is_sensitive_key(key: str) -> bool:
     return any(marker in normalized for marker in SENSITIVE_KEY_MARKERS)
 
 
+def _redact_sensitive_value(match: re.Match[str]) -> str:
+    return match.group(1) + REDACTED if is_sensitive_key(match.group(2)) else match.group(0)
+
+
 def mask_pii_text(text: str) -> str:
-    text = _SENSITIVE_QUERY_RE.sub(rf"\g<1>{REDACTED}", text)
-    text = _EMAIL_RE.sub(REDACTED, text)
-    text = _TELEGRAM_TOKEN_RE.sub(REDACTED, text)
+    if "=" in text:
+        text = _QUERY_PARAMETER_RE.sub(_redact_sensitive_value, text)
+    if "@" in text or "%40" in text:
+        text = sub_runs(_EMAIL_RE, _EMAIL_AT_RE, lambda _: REDACTED, text)
+    if ":" in text:
+        text = _TELEGRAM_TOKEN_RE.sub(REDACTED, text)
     text = _PHONE_RE.sub(REDACTED, text)
     return _EE_ID_CODE_RE.sub(REDACTED, text)
 
@@ -449,9 +461,10 @@ class RequestTelemetryMiddleware:
     @staticmethod
     def _route_path(scope: Scope) -> str:
         # Prefer the route template ("/readings/{reading_id}") over the raw path; never log
-        # query strings, which may carry user input.
+        # query strings, which may carry user input. A path no route matched is the client's
+        # text: only its start is logged, so a huge one costs neither the scrubber nor the log.
         route = scope.get("route")
-        return getattr(route, "path", None) or scope["path"]
+        return getattr(route, "path", None) or scope["path"][:UNMATCHED_PATH_LOG_CHARS]
 
     @staticmethod
     async def _send_internal_error(send: Send, trace_id: str | None) -> None:

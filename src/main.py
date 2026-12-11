@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -12,7 +13,7 @@ from src.app.demo import router as demo_router
 from src.app.filling.router import router as setup_router
 from src.app.pulse import router as pulse_router
 from src.core.body_limit import BodyLimitMiddleware
-from src.core.config import Settings, get_settings
+from src.core.config import NON_PRODUCTION_ENVIRONMENTS, Settings, get_settings
 from src.core.database import async_session_factory, engine
 from src.core.domain_events import run_relay_loop
 from src.core.event_bus import InMemoryEventBus
@@ -29,11 +30,11 @@ from src.core.probes import ProbeRunner, database_write_probe, run_probe_loop
 from src.core.telemetry import configure_logging, setup_telemetry, shutdown_tracing
 from src.core.usage import EmailCounter
 from src.modules.ai.janitor import run_janitor_loop as run_ai_janitor_loop
-from src.modules.auth.background import BackgroundWork
+from src.modules.auth.background import BackgroundWork, RecentPerAddress
 from src.modules.auth.cleanup import run_cleanup_loop
 from src.modules.auth.mail import auth_catalog
 from src.modules.auth.passwords import PasswordHashing
-from src.modules.auth.policies import validate_auth_settings
+from src.modules.auth.policies import LINKS_PER_IP_PER_HOUR, validate_auth_settings
 from src.modules.auth.queue import InvitationQueue
 from src.modules.auth.router import router as auth_router
 from src.modules.building_settings.router import router as settings_router
@@ -202,7 +203,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(level=settings.LOG_LEVEL, json_logs=settings.LOG_JSON)
 
-    app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, lifespan=lifespan)
+    # The interactive docs and the live contract only where nobody depends on the installation
+    # (audit LOW 1, DOS-09): the page loads Swagger from a CDN, and the contract is 370 KB built
+    # on request. The frontend works against the committed docs/openapi.json.
+    docs = settings.ENVIRONMENT in NON_PRODUCTION_ENVIRONMENTS
+    app = FastAPI(
+        title=settings.APP_NAME,
+        version=settings.APP_VERSION,
+        lifespan=lifespan,
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
+    )
     app.state.settings = settings
     # One event bus per app instance: handlers subscribed here never leak into another app.
     app.state.event_bus = InMemoryEventBus()
@@ -275,6 +287,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.health_detail = DetailCache()
     app.state.auth_background = BackgroundWork()
+    app.state.magic_link_requests = RecentPerAddress(
+        LINKS_PER_IP_PER_HOUR, timedelta(hours=1).total_seconds()
+    )
     app.state.invitation_queue = InvitationQueue(  # one drain at a time (docs/ARCHITECTURE.md 4.9)
         lambda: app.state.auth_session_factory,
         lambda: app.state.plugin_registry,

@@ -34,7 +34,10 @@ also logged as `domain_event_gave_up`).
 and code location). Values of sensitive keys are redacted wherever the key appears, also as a
 query parameter inside a URL (`http.url`, `http.target`, `url.query`): names, contacts, tokens,
 and free text people write, such as a document's `title`, which travels in the upload's query
-string. Metrics carry route templates, methods and status codes only. Covered by
+string. Metrics carry route templates, methods and status codes only. The request log line
+carries the route template; a path no route matched is the client's own text, so only its first
+256 characters are logged. The scrubbing patterns run in linear time, so a long path or text
+cannot block the event loop. Covered by
 `tests/core/test_telemetry.py` and `tests/core/test_telemetry_export.py`.
 
 ## Join requests on paper (epic E13 R4c)

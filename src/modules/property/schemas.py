@@ -178,7 +178,11 @@ def _unique_kinds(kinds: list[ObjectKind] | None) -> list[ObjectKind] | None:
 
 
 # `target_kinds` of a request: the kinds of a KINDS target (epic E14).
-TargetKinds = Annotated[list[ObjectKind] | None, AfterValidator(_unique_kinds)]
+# The raw list is capped before its items are validated (audit DOS-10); duplicates count.
+TargetKinds = Annotated[
+    Annotated[list[ObjectKind], Field(max_length=2 * len(ObjectKind))] | None,
+    AfterValidator(_unique_kinds),
+]
 
 
 class ObjectRef(NamedTuple):

@@ -18,6 +18,10 @@
 # more than the limit; the client gets a bare 413 (docs/API.md, section 0). The backend repeats
 # this table (src/core/body_limit.py) for where it is reached directly; the uploads check their
 # own Content-Length before reading.
+#
+# Every route waits at most 5 s to connect to the backend and 2 minutes for its answer to start
+# after the request was sent (audit DOS-04): a stuck backend frees the edge's connections. Repeated
+# in each route, because the file defines no named snippet (above).
 encode zstd gzip
 
 # Photos of issue reports (E11 F2): JPEG of at most 2560 px, scaled by the client.
@@ -29,7 +33,12 @@ handle @aap_photo_upload {
 	request_body {
 		max_size 4MB
 	}
-	reverse_proxy {args[0]}:8000
+	reverse_proxy {args[0]}:8000 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 2m
+		}
+	}
 }
 
 # Documents of the association (E11 F3): PDF of at most 20 MB, uploaded by staff.
@@ -41,19 +50,30 @@ handle @aap_document_upload {
 	request_body {
 		max_size 20MB
 	}
-	reverse_proxy {args[0]}:8000
+	reverse_proxy {args[0]}:8000 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 2m
+		}
+	}
 }
 
 # The setup wizard (E13 R7): the chairman's spreadsheet (5 MiB) and up to 10000 rows as JSON.
+# Only the routes that carry them; a draft's request is small.
 @aap_building_setup {
 	method POST
-	path /api/v1/setup/*
+	path_regexp ^/api/v1/setup/(csv|check|apply)$
 }
 handle @aap_building_setup {
 	request_body {
 		max_size 8MB
 	}
-	reverse_proxy {args[0]}:8000
+	reverse_proxy {args[0]}:8000 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 2m
+		}
+	}
 }
 
 # Bulk invitations (E13 R4a): a list of up to 1 MiB of text inside JSON.
@@ -65,12 +85,22 @@ handle @aap_bulk_invitations {
 	request_body {
 		max_size 2MB
 	}
-	reverse_proxy {args[0]}:8000
+	reverse_proxy {args[0]}:8000 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 2m
+		}
+	}
 }
 
 handle {
 	request_body {
 		max_size 1MB
 	}
-	reverse_proxy {args[0]}:8000
+	reverse_proxy {args[0]}:8000 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 2m
+		}
+	}
 }

@@ -6,7 +6,7 @@ All responses include `X-Trace-Id` header populated by OpenTelemetry middleware 
 - Every endpoint lists its error statuses, and each status lists its possible `error_code` values. All errors use the `ErrorResponse` schema (section 0).
 - Meter values are strings with a pattern in both directions (`"1254.100"`); numbers are rejected.
 - TypeScript types: `npx openapi-typescript docs/openapi.json -o src/api/schema.ts`.
-- Interactive docs of a running instance: `/docs` (Swagger UI) and `/openapi.json`.
+- Interactive docs of a running instance: `/docs` (Swagger UI), `/redoc` and `/openapi.json`, only where `ENVIRONMENT` is `local`, `dev` or `test`; elsewhere they answer `404` and the contract is this file and `docs/openapi.json`.
 - After any API change, regenerate the file with `uv run python -m src.app.openapi`; `tests/app/test_openapi.py` fails while it is out of date.
 
 ## 0. Authentication & Error Format
@@ -28,9 +28,10 @@ All errors share one JSON shape, `{"error_code": "...", "message": "...", ...ext
 | 409 | `ANOMALY_CONFIRMATION_STEP_1/2`, `PERIOD_CLOSED`, `PERIOD_LOCKED`, `PERIOD_NOT_IN_REVIEW`, `WRONG_PERIOD`, `INVALID_PERIOD_TRANSITION`, `READING_SET_BY_BOARD`, `LATER_READING_EXISTS`, `COMMENTS_DISABLED`, `POST_NOT_DELETABLE`, `POST_NOT_EDITABLE`, `COMMENT_NOT_EDITABLE`, `POST_NOT_HIDEABLE`, `COMMENT_NOT_HIDEABLE`, `POST_HIDDEN`, `EDIT_WINDOW_CLOSED`, `POLL_NOT_DRAFT`, `POLL_NOT_OPEN`, `RESULTS_NOT_AVAILABLE`, `ISSUE_NOT_EDITABLE`, `ISSUE_ENDED`, `INVALID_ISSUE_TRANSITION`, `TASK_ARCHIVED`, `INVALID_TASK_TRANSITION`, `OCCURRENCE_CLOSED` | The request is valid, but conflicts with the current state |
 | 405 | `METHOD_NOT_ALLOWED` | The route exists but not for this HTTP method |
 | 413 | `REQUEST_TOO_LARGE` | The request body is larger than the backend's limit for the route (`max_bytes`; "Request body limits" below) |
-| 422 | `VALIDATION_ERROR`, `READING_BELOW_PREVIOUS`, `REASON_REQUIRED`, `ESTIMATE_OUT_OF_RANGE`, `INVALID_TARGET`, `INVALID_AUTHOR_APARTMENT`, `APARTMENT_HAS_NO_RESIDENTS`, `PREFERENCE_MANDATORY`, `INVALID_DEADLINE`, `POLL_HAS_NO_ELECTORATE`, `INVALID_ANSWER`, `INVALID_LOCATION`, `INVALID_DUPLICATE` | Invalid input; for `VALIDATION_ERROR` the details are in `errors`. Free-text fields reject control characters, e.g. NUL |
+| 422 | `VALIDATION_ERROR`, `READING_BELOW_PREVIOUS`, `REASON_REQUIRED`, `ESTIMATE_OUT_OF_RANGE`, `INVALID_TARGET`, `INVALID_AUTHOR_APARTMENT`, `APARTMENT_HAS_NO_RESIDENTS`, `PREFERENCE_MANDATORY`, `INVALID_DEADLINE`, `POLL_HAS_NO_ELECTORATE`, `INVALID_ANSWER`, `INVALID_LOCATION`, `INVALID_DUPLICATE` | Invalid input; for `VALIDATION_ERROR` the details are in `errors` (at most the first 50). Free-text fields reject control characters, e.g. NUL |
 | 500 | `INTERNAL_SERVER_ERROR` | Unhandled error; the body carries `trace_id` |
 | 503 | `READ_ONLY` | The installation is read-only for maintenance (section 18): every write is refused, except signing in and out; reads work |
+| 503 | `SERVICE_BUSY` | The server is overloaded for a moment (no database connection came free, or a statement or lock wait ran past its time limit); `retry_after_seconds` and the `Retry-After` header say when to try again. Past the server's limit of requests at once, a request gets a bare `503` with a plain-text body instead, like the edge's bare `413` |
 | other | `HTTP_<status>` | Any other framework-level HTTP error |
 
 **Phone numbers.** Every phone the API accepts carries its country code: it starts with `+`
@@ -49,8 +50,8 @@ the whole number. A number without `+`, or one that cannot exist, is
 (docs/DEPLOYMENT.md, "Resource limits and disk hygiene") accepts at most **1 MB** (1,000,000
 bytes) of request body on every route, and more only on upload routes (4 MB for
 `POST /api/v1/issues/{id}/photos`, 20 MB for `POST /api/v1/documents`, epic E11) and on the
-setup wizard (8 MB for every `POST /api/v1/setup/...`, epic E13 R7: the chairman's spreadsheet
-and up to 10000 rows) and on the bulk invitations (2 MB for `POST
+setup wizard (8 MB for `POST /api/v1/setup/csv`, `.../check` and `.../apply`, epic E13 R7: the
+chairman's spreadsheet and up to 10000 rows) and on the bulk invitations (2 MB for `POST
 /api/v1/auth/invitations/bulk` and `.../bulk/preview`, so their list of 1 MiB fits in its JSON). A
 larger body is cut off at the limit and answered
 `413` with an **empty, non-JSON body** (no `error_code`, no `trace_id`), because the backend never
@@ -62,6 +63,12 @@ is answered `413 REQUEST_TOO_LARGE` with the usual JSON and `max_bytes`, before 
 it; the photo and document uploads keep their own checks and errors (`FILE_TOO_LARGE`, section
 12). Behind the edge the edge's bare `413` comes first; the backend's limit only matters where
 the backend is reached directly.
+
+**A large JSON body needs a sign-in first.** On the setup routes and the bulk invitations above,
+a request without a validly signed access token (or, in demo mode, `X-Demo-User-Id`) is answered
+`401 NOT_AUTHENTICATED` (`INVALID_TOKEN` for a token that is not valid) before its body is read,
+so nobody who is not signed in can make the server read and parse megabytes. The session and the
+role are checked by the route as before.
 
 Section 12 (uploaded files) adds `UPLOAD_INTERRUPTED` (400), `UPLOADS_DISABLED` (403),
 `UPLOAD_TIMEOUT` (408),
@@ -1304,9 +1311,9 @@ Creates a post. Response `201 Created` with the post object.
 - **Target rules** (`422 INVALID_TARGET`, with a `message` that names the problem):
   - `ALL_BUILDING` and `ALL_OBJECTS` take neither `target_entrance` nor `target_apartment_ids` nor `target_kinds`;
   - `ENTRANCE` needs `target_entrance`, and the building must have an apartment in that entrance;
-  - `KINDS` needs `target_kinds`, 1..3 different kinds (duplicates are dropped), and the building must have an object of every kind named (`unknown_kinds` lists the others); reading or filtering by such a kind simply finds nothing;
+  - `KINDS` needs `target_kinds`, 1..3 different kinds (duplicates are dropped; the list holds at most 6 entries, else `422 VALIDATION_ERROR`), and the building must have an object of every kind named (`unknown_kinds` lists the others); reading or filtering by such a kind simply finds nothing;
   - only `KINDS` takes `target_kinds`;
-  - `APARTMENT_LIST` needs 1..500 different apartment ids (duplicates are dropped before counting), all in the caller's building; unknown ones are listed in `unknown_apartment_ids`. An empty list counts as not given;
+  - `APARTMENT_LIST` needs 1..500 different apartment ids (duplicates are dropped before counting; the list holds at most 1000 entries, else `422 VALIDATION_ERROR`), all in the caller's building; unknown ones are listed in `unknown_apartment_ids`. An empty list counts as not given;
   - a `FORUM_TOPIC` is `ALL_BUILDING`, `ALL_OBJECTS` or `KINDS` (not an entrance or a list);
   - an `APARTMENT_THREAD` must be `APARTMENT_LIST` with exactly one apartment.
 - Creating an `EMERGENCY` emits `EmergencyAlertPublished` after the request commits.
@@ -1929,7 +1936,8 @@ Request `{"email": "ivan@example.com"}`. Response always `202 {"accepted": true}
     the same expiry (the old links stop working);
   - otherwise nothing is sent.
 - **Silent limits:** 5 per e-mail and IP address together per hour, 20 per e-mail per day, 20 per
-  IP address per hour. Over a limit the answer is still `202` and nothing is sent.
+  IP address per hour. Over a limit the answer is still `202` and nothing is sent. Past the limit
+  of the address, the request starts no work at all, so a flood cannot delay other people's links.
   - Counting the e-mail together with the IP address means somebody else's requests cannot use up
     a person's links; the daily cap stops mail bombing.
   - A person who is still signed in is not affected.

@@ -90,8 +90,8 @@ class PasswordHashing:
 
     @contextlib.contextmanager
     def admitted(self) -> Iterator[None]:
-        """Count one password check or new hash from its start until its hash ended; 429 at once
-        when too many are counted already."""
+        """Count one password check or new hash, from the end of its limits until its hash ended;
+        429 at once when too many are counted already."""
         if self._queued >= MAX_QUEUED_HASHES:
             raise rate_limited(BUSY_RETRY_SECONDS)
         self._queued += 1
@@ -226,13 +226,11 @@ class PasswordService:
         `user_id` None means a login: the account is looked up by the e-mail. The reserved
         failure is committed before the hash; the queries do not depend on whether the e-mail has
         an account or a password, so neither does the timing.
-        """
-        with self.hashing.admitted():
-            return await self._admitted_check(email, address, password, user_id)
 
-    async def _admitted_check(
-        self, email: str, address: str, password: str, user_id: uuid.UUID | None
-    ) -> uuid.UUID | None:
+        The hashing queue is entered only after the limits: a burst from an address that is
+        already throttled, waiting for its address lock, must not hold the places of the queue
+        and refuse everyone else (audit DOS-02).
+        """
         now = _now()
         subjects = (
             pair_subject(email, address),
@@ -240,7 +238,7 @@ class PasswordService:
             email_subject(email),
         )
         # One check per address and per e-mail at a time while counting (address first, as in
-        # links.py); the locks end with the commit below, before the slow hash.
+        # links.py); the locks end with the commit of `_admitted_check`, before the slow hash.
         for subject in (ip_subject(address), email_subject(email)):
             await self.session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
@@ -248,6 +246,17 @@ class PasswordService:
             )
         if wait := await self._wait(subjects, now):
             raise rate_limited(wait)
+        with self.hashing.admitted():
+            return await self._admitted_check(email, password, user_id, subjects, now)
+
+    async def _admitted_check(
+        self,
+        email: str,
+        password: str,
+        user_id: uuid.UUID | None,
+        subjects: tuple[str, str, str],
+        now: datetime,
+    ) -> uuid.UUID | None:
         reserved = [
             AuthAttempt(
                 kind=AttemptKind.PASSWORD,

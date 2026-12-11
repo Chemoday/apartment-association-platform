@@ -28,7 +28,7 @@ from src.modules.auth.links import LinkService, deliver_magic_link
 from src.modules.auth.mail import AuthMail, send_auth_mails
 from src.modules.auth.owner_access import OwnerAccessService
 from src.modules.auth.passwords import PasswordService
-from src.modules.auth.policies import CSRF_HEADER, REFRESH_COOKIE
+from src.modules.auth.policies import CSRF_HEADER, REFRESH_COOKIE, client_key
 from src.modules.auth.schemas import (
     AcceptRequest,
     AcceptResponse,
@@ -225,10 +225,13 @@ async def end_all_sessions(
 )
 async def magic_link(body: MagicLinkRequest, request: Request) -> MagicLinkAccepted:
     """Always 202: the link is sent by detached work, if the e-mail has an account and no silent
-    limit applies, so the answer and its timing are the same for every e-mail."""
-    request.app.state.auth_background.spawn(
-        deliver_magic_link(request.app, body.email, client_address(request)), name="magic-link"
-    )
+    limit applies, so the answer and its timing are the same for every e-mail. An address over
+    its hourly limit spawns no work at all, so a flood cannot fill the queue."""
+    address = client_address(request)
+    if request.app.state.magic_link_requests.admit(client_key(address)):
+        request.app.state.auth_background.spawn(
+            deliver_magic_link(request.app, body.email, address), name="magic-link"
+        )
     return MagicLinkAccepted()
 
 
@@ -304,12 +307,14 @@ async def _queue_after_commit(request: Request, session: DbSession) -> None:
 
 
 async def _send_after_commit(request: Request, session: DbSession, mails: list[AuthMail]) -> None:
-    """Commit first, so a link in an e-mail always exists; then send by detached work."""
+    """Commit first, so a link in an e-mail always exists; then send by detached work. These are
+    security notices (a password set or removed): never dropped by a full queue."""
     await session.commit()
     app = request.app
     app.state.auth_background.spawn(
         send_auth_mails(app.state.plugin_registry, app.state.settings, mails),
         name="auth-mail",
+        droppable=False,
     )
 
 

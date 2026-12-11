@@ -1,5 +1,7 @@
 """The text helpers of the AI capabilities (docs/ARCHITECTURE.md 17): masking, numbers."""
 
+import time
+
 import pytest
 
 from src.core.text_masking import has_contact, has_letter, mask, numbers, placeholders, unmask
@@ -84,3 +86,20 @@ def test_a_lower_case_iban_is_masked_and_many_placeholders_come_back() -> None:
 def test_phones_of_every_usual_form_are_masked(phone: str) -> None:
     masked = mask({"body": f"Helista {phone} palun"})
     assert masked.fields["body"] == "Helista \u27e61\u27e7 palun"
+
+
+@pytest.mark.parametrize("run", ["a", "a.", "1", "a@", "a-b"], ids=repr)
+def test_masking_a_long_text_without_an_address_stays_linear(run: str) -> None:
+    # Texts of up to 12 000 characters are masked before the AI (audit RT-15).
+    text = (run * 12_000)[:12_000]
+    started = time.perf_counter()
+    mask({"body": text})
+    has_contact(text)
+    assert time.perf_counter() - started < 0.1
+
+
+def test_an_address_right_after_another_is_masked_too() -> None:
+    masked = mask({"body": "a@b.com+c@d.com"})
+
+    assert masked.fields["body"] == "\u27e61\u27e7\u27e62\u27e7"
+    assert unmask(masked.fields["body"], masked.originals) == "a@b.com+c@d.com"

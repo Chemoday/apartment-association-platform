@@ -530,7 +530,7 @@
           "auth"
         ],
         "summary": "Magic Link",
-        "description": "Always 202: the link is sent by detached work, if the e-mail has an account and no silent\nlimit applies, so the answer and its timing are the same for every e-mail.",
+        "description": "Always 202: the link is sent by detached work, if the e-mail has an account and no silent\nlimit applies, so the answer and its timing are the same for every e-mail. An address over\nits hourly limit spawns no work at all, so a flood cannot fill the queue.",
         "operationId": "magic_link_api_v1_auth_magic_link_post",
         "requestBody": {
           "content": {
@@ -21314,7 +21314,8 @@
                   "type": "string",
                   "format": "uuid"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 1000
               },
               {
                 "type": "null"
@@ -21328,7 +21329,8 @@
                 "items": {
                   "$ref": "#/components/schemas/ObjectKind"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 6
               },
               {
                 "type": "null"
@@ -22225,7 +22227,8 @@
                   "type": "string",
                   "format": "uuid"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 1000
               },
               {
                 "type": "null"
@@ -22239,7 +22242,8 @@
                 "items": {
                   "$ref": "#/components/schemas/ObjectKind"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 6
               },
               {
                 "type": "null"
@@ -22729,7 +22733,8 @@
                   "type": "string",
                   "format": "uuid"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 1000
               },
               {
                 "type": "null"
@@ -22743,7 +22748,8 @@
                 "items": {
                   "$ref": "#/components/schemas/ObjectKind"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 6
               },
               {
                 "type": "null"
@@ -25089,6 +25095,7 @@
               "maxLength": 200
             },
             "type": "object",
+            "maxProperties": 22,
             "title": "Cells"
           }
         },

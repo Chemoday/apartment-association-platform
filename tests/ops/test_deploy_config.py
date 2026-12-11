@@ -132,7 +132,7 @@ def test_edge_limits_request_bodies_and_raises_them_only_on_upload_routes() -> N
 
     assert re.findall(r"max_size (\S+)", site_rules) == ["4MB", "20MB", "8MB", "2MB", "1MB"]
     assert "path_regexp ^/api/v1/issues/[^/]+/photos$" in site_rules
-    assert "path /api/v1/setup/*" in site_rules
+    assert "path_regexp ^/api/v1/setup/(csv|check|apply)$" in site_rules
     # Every environment of both kinds of server goes through the same limits and timeouts.
     for edge in (caddyfile, site):
         assert "max_size" not in edge
@@ -147,6 +147,16 @@ def test_edge_limits_request_bodies_and_raises_them_only_on_upload_routes() -> N
         ("/etc/caddy/site.caddy", "aap-dev-backend"),
     ]
     assert re.findall(imports, site, re.M) == [("/etc/caddy/site.caddy", "aap-site-backend")]
+
+
+def test_every_route_of_the_edge_bounds_its_wait_for_the_backend() -> None:
+    """A stuck backend frees the edge's connections (audit DOS-04)."""
+    site_rules = (DEPLOY / "edge" / "site.caddy").read_text()
+    proxies = re.findall(r"reverse_proxy \{args\[0\]\}:8000(.*?)\n\t\}", site_rules, re.S)
+
+    assert len(proxies) == site_rules.count("reverse_proxy") == 5
+    for proxy in proxies:
+        assert "dial_timeout 5s" in proxy and "response_header_timeout 2m" in proxy
 
 
 def _timeouts(caddyfile: str) -> list[str]:

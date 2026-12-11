@@ -2,13 +2,25 @@
 limits"), and every answer carries the security headers (docs/ARCHITECTURE.md 4.8)."""
 
 import re
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import jwt
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 
-from src.core.body_limit import DEFAULT_LIMIT, ROUTE_LIMITS, body_limit
+from src.core import body_limit as body_limit_module
+from src.core.body_limit import (
+    DEFAULT_LIMIT,
+    ROUTE_LIMITS,
+    RouteLimit,
+    body_limit,
+    needs_sign_in,
+)
+from src.core.config import Settings, get_settings
+from src.core.security import create_access_token
+from src.main import create_app
 
 EDGE = Path(__file__).resolve().parents[2] / "deploy" / "edge" / "site.caddy"
 _SIZES = {"MB": 1_000_000, "KB": 1_000}
@@ -32,9 +44,9 @@ def _edge_table() -> tuple[list[tuple[str, str, int]], int]:
 def test_the_backend_limits_equal_the_edge() -> None:
     routes, default = _edge_table()
     assert default == DEFAULT_LIMIT
-    assert [(m, p.pattern.replace("\\", ""), b) for m, p, b, _ in ROUTE_LIMITS] == [
-        (m, p.replace("\\", ""), b) for m, p, b in routes
-    ]
+    assert [
+        (route.method, route.path.pattern.replace("\\", ""), route.limit) for route in ROUTE_LIMITS
+    ] == [(m, p.replace("\\", ""), b) for m, p, b in routes]
 
 
 @pytest.mark.parametrize(
@@ -43,6 +55,8 @@ def test_the_backend_limits_equal_the_edge() -> None:
         ("POST", "/api/v1/issues/0b3a/photos", None),  # the upload checks itself
         ("POST", "/api/v1/documents", None),
         ("POST", "/api/v1/setup/check", 8_000_000),
+        ("POST", "/api/v1/setup/csv", 8_000_000),
+        ("POST", "/api/v1/setup/draft", DEFAULT_LIMIT),  # a draft's request is small
         ("POST", "/api/v1/auth/invitations/bulk/preview", 2_000_000),
         ("POST", "/api/v1/auth/invitations/bulk", 2_000_000),
         ("GET", "/api/v1/documents", DEFAULT_LIMIT),
@@ -90,10 +104,91 @@ async def test_a_larger_route_is_not_refused_by_the_default(client: AsyncClient)
     response = await client.post(
         "/api/v1/setup/csv",
         content=b"x" * (2 * DEFAULT_LIMIT),
-        headers={"Content-Type": "text/csv"},
+        headers={"Content-Type": "text/csv", "X-Demo-User-Id": "not-an-id"},
     )
-    # Within its 8 MB: through to the route, which wants a sign-in.
-    assert response.status_code == 401
+    # Within its 8 MB: through to the route, which refuses the demo id.
+    assert (response.status_code, response.json()["error_code"]) == (401, "UNKNOWN_USER")
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "needed"),
+    [
+        ("POST", "/api/v1/setup/check", True),
+        ("POST", "/api/v1/setup/apply", True),
+        ("POST", "/api/v1/setup/csv", True),
+        ("POST", "/api/v1/auth/invitations/bulk", True),
+        ("POST", "/api/v1/auth/invitations/bulk/preview", True),
+        ("POST", "/api/v1/setup/draft", False),
+        ("POST", "/api/v1/documents", False),  # the upload reads its body after the sign-in
+        ("POST", "/api/v1/auth/magic-link", False),
+    ],
+)
+def test_the_routes_of_large_json_need_a_sign_in(method: str, path: str, needed: bool) -> None:
+    assert needs_sign_in(method, path) is needed
+
+
+class _CountingBody:
+    """A streamed body that records how much of it the server read."""
+
+    def __init__(self) -> None:
+        self.read = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for _ in range(10):
+            self.read += 1
+            yield b"x" * 100_000
+
+
+async def _post_rows(headers: dict[str, str], *, demo: bool = True) -> tuple[int, str, int]:
+    settings = Settings(**{**get_settings().model_dump(), "DEMO_MODE_ENABLED": demo})
+    body = _CountingBody()
+    transport = ASGITransport(app=create_app(settings))
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/setup/check",
+            content=body,
+            headers={"Content-Type": "application/json", **headers},
+        )
+    return response.status_code, response.json()["error_code"], body.read
+
+
+@pytest.mark.parametrize(
+    ("headers", "demo", "error_code"),
+    [
+        ({}, True, "NOT_AUTHENTICATED"),
+        ({"Authorization": "Bearer forged.token.value"}, True, "INVALID_TOKEN"),
+        ({"X-Demo-User-Id": str(uuid.uuid4())}, False, "NOT_AUTHENTICATED"),  # demo mode off
+    ],
+)
+async def test_a_large_json_body_without_a_sign_in_is_refused_unread(
+    headers: dict[str, str], demo: bool, error_code: str
+) -> None:
+    """FastAPI parses a body before the route checks the caller (audit DOS-01)."""
+    status, code, read = await _post_rows(headers, demo=demo)
+
+    assert (status, code) == (401, error_code)
+    assert read <= 1, "the body was not read"
+
+
+@pytest.mark.parametrize("scheme", ["Bearer", "bearer"])
+async def test_a_signed_token_lets_the_body_through_to_the_route(scheme: str) -> None:
+    token = create_access_token(uuid.uuid4(), get_settings())
+
+    _, code, read = await _post_rows({"Authorization": f"{scheme} {token}"}, demo=False)
+
+    assert code != "NOT_AUTHENTICATED"
+    assert read == 10, "the route read the body"
+
+
+async def test_a_signed_token_that_is_not_an_access_token_is_refused_unread() -> None:
+    settings = get_settings()
+    claims = {"sub": str(uuid.uuid4()), "exp": 2_000_000_000, "typ": "refresh"}
+    token = jwt.encode(claims, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+    status, code, read = await _post_rows({"Authorization": f"Bearer {token}"}, demo=False)
+
+    assert (status, code) == (401, "INVALID_TOKEN")
+    assert read <= 1
 
 
 async def test_an_upload_over_a_megabyte_reaches_its_own_check(client: AsyncClient) -> None:
@@ -113,3 +208,15 @@ async def test_every_answer_forbids_framing_by_other_sites_and_sniffing(
     assert response.headers["content-security-policy"] == "frame-ancestors 'self'"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
+
+
+async def test_a_route_that_checks_its_own_body_can_still_need_a_sign_in(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-in is checked before a self-checked route is left alone (a future upload)."""
+    upload = RouteLimit("POST", re.compile(r"/api/v1/future-upload"), 4_000_000, True, True)
+    monkeypatch.setattr(body_limit_module, "ROUTE_LIMITS", (*ROUTE_LIMITS, upload))
+
+    response = await client.post("/api/v1/future-upload", content=b"x")
+
+    assert (response.status_code, response.json()["error_code"]) == (401, "NOT_AUTHENTICATED")

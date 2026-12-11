@@ -336,6 +336,11 @@ Every query that resolves people filters closed accounts (`core_users.is_active`
 - **When:** in detached work (`src/modules/auth/background.py`, an `asyncio` task the app keeps and drains on shutdown), after its own commit. Not FastAPI `BackgroundTasks`: Starlette runs those inside the response call, so the request's duration in logs, spans and metrics would show whether an account exists.
   - The plain token lives only in memory until then.
   - A failed send is logged with the error code only; the person asks again, or the inviter resends.
+  - **Bounds:** at most 3 run at once and 500 wait; past that new work is dropped, except the
+    security notices of a password set or removed (only a signed-in person causes them). Before
+    `POST /auth/magic-link` spawns anything, an in-memory filter counts the requests of the
+    address (IPv4, or the /64 of IPv6) and spawns nothing past 20 an hour, the limit the
+    database counts too, so one address cannot fill the queue for everyone.
 - **Texts:** en, ru and et in `src/modules/auth/messages.csv`, with the catalog format of E1.
   - The catalog loader moves from `src/modules/notifications/messages.py` to `src/core/messages.py`.
   - The repository language guard (`tests/core/test_repository_language.py`) is extended to allow Cyrillic in both CSV files.
