@@ -763,9 +763,8 @@ Only the user of that membership may change it. A membership that belongs to som
     submitting on 3 November: the reading is October's, and every later one is November's.
   - Each dashboard meter says where its next submission goes (`next_submission`); a resident
     sending another period gets `409 WRONG_PERIOD` with `target_period_code`.
-- The chairman and the accountant correct any period from the matrix as before. A chairman who
-  is also a member of the apartment submits as a resident in the target period, and as the board
-  in any other one.
+- The chairman and the accountant correct any period from the matrix as before, and always as
+  the board (`ADMIN_OVERRIDE`), their own apartment's meters too (`POST /meters/readings`).
 - **Automatic meters** (epic E4, not built yet; owner's rule): the first reading sent in a new
   month closes the previous month, later ones go to the current month. Its exact form (by the
   time of measurement) is settled with E4.
@@ -851,8 +850,8 @@ Who may submit, and in which period status:
 
 | Caller | Meter | Allowed period status | Stored `source` |
 | :--- | :--- | :--- | :--- |
-| Member of the meter's apartment with `can_submit_readings` | apartment meter, only for the meter's target period (otherwise `409 WRONG_PERIOD` with `target_period_code`) | `OPEN_FOR_RESIDENTS` (otherwise `409 PERIOD_CLOSED`: the target period itself was moved to review) | `RESIDENT` |
-| `CHAIRMAN` / `ACCOUNTANT` | any meter of the building, including master meters | `OPEN_FOR_RESIDENTS`, `REVIEW_BY_BOARD` (otherwise `409 PERIOD_LOCKED`) | `ADMIN_OVERRIDE` |
+| Member of the meter's apartment with `can_submit_readings` (not the chairman or the accountant) | apartment meter, only for the meter's target period (otherwise `409 WRONG_PERIOD` with `target_period_code`) | `OPEN_FOR_RESIDENTS` (otherwise `409 PERIOD_CLOSED`: the target period itself was moved to review) | `RESIDENT` |
+| `CHAIRMAN` / `ACCOUNTANT` | any meter of the building, including master meters and their own apartment's | `OPEN_FOR_RESIDENTS`, `REVIEW_BY_BOARD` (otherwise `409 PERIOD_LOCKED`) | `ADMIN_OVERRIDE` |
 
 - **Reason.** A board change (`ADMIN_OVERRIDE`) to a reading that already exists requires a non-blank `reason` (`422 REASON_REQUIRED`). Blank reasons count as missing.
 - **Visibility.** An unknown meter, or one the caller may not see, returns `404 METER_NOT_FOUND`. `BOARD` members see meters in the matrix but get `403 FORBIDDEN` on submit. So does a member without `can_submit_readings`. An unknown period returns `404 PERIOD_NOT_FOUND`.
@@ -861,8 +860,9 @@ Who may submit, and in which period status:
   exist yet is `404 PERIOD_NOT_FOUND`, as before). Re-sending the resident's own reading
   unchanged (a double click, a retry after a timeout) answers `200` with it even when the target
   has moved on meanwhile, as long as its period is still open. The chairman and the accountant
-  are not limited: in another period than the target they write as the board
-  (`ADMIN_OVERRIDE`), also for their own apartment.
+  are not limited and always write as the board (`ADMIN_OVERRIDE`), also for their own apartment
+  in its target period (owner decision 2026-12-11): a change of an existing reading needs a
+  `reason`, and a co-resident cannot overwrite it.
 - **Board corrections stay.** A resident cannot overwrite a reading the board set (`409 READING_SET_BY_BOARD`), even after the period is reopened. Replacing an `AUTO_ESTIMATED` reading is allowed.
 - **No rewriting history.** A reading cannot change once a later period already has a reading for that meter (`409 LATER_READING_EXISTS`), because that period's `previous_value` snapshot would silently break.
 - **Replaced meters.** An inactive (replaced) meter only accepts board corrections of a reading it already has in that period.
@@ -4086,7 +4086,7 @@ files directory; reading it a few times an hour costs nothing worth noting.
 | `month` | The UTC month, `YYYY-MM`; every count of the object is for the whole month, from its first instant to its last |
 | `email.sent`, `email.failed` | E-mails the mail server accepted, and attempts that failed (a refusal, an unreachable server, a timeout). Every e-mail counts: notifications, sign-in links, invitations and test e-mails. A retried e-mail counts one failure per failed attempt |
 | `translation.characters`, `calls` | Characters charged to the AI translation, and calls to the provider (module `ai`) |
-| `usage.readings_submitted` | Meter readings entered by residents, corrections included |
+| `usage.readings_submitted` | Meter readings entered by residents (not by the board: a chairman's or accountant's own apartment counts as the board's), corrections included |
 | `usage.issues_reported` | Issues reported |
 | `usage.comments` | Comments on posts of any kind |
 | `usage.official_notices`, `emergency_alerts`, `forum_topics`, `board_topics`, `apartment_threads` | Posts of that kind |
