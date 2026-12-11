@@ -71,7 +71,7 @@ Build the navigation from `GET /api/v1/property/me` (`building_role`, `membershi
 | View | `USER` (resident) | `BOARD` | `CHAIRMAN` | `ACCOUNTANT` |
 | :--- | :--- | :--- | :--- | :--- |
 | My meters (`/meters/my-dashboard`) | own apartments | own apartments (Apt 15) | none (no apartment) | none |
-| Submit a reading | own meters, if `can_submit_readings` | own apartment only; matrix rows are read-only (`403`) | any meter, incl. master meters | any meter, incl. master meters |
+| Submit a reading | own meters, if `can_submit_readings` | own apartment only; matrix rows are read-only (`403`) | any meter, incl. master meters, always as the board: their own apartment's too, so changing an existing reading asks for a `reason` (`422 REASON_REQUIRED`) | as the chairman |
 | Matrix, history, CSV export | history of own readings | yes | yes | yes |
 | Period status, estimate missing | no | no | yes | yes |
 | Publish emergency / notice | no | yes | yes | no |
@@ -162,7 +162,9 @@ any level ──► 422 READING_BELOW_PREVIOUS  → show previous_value, no popu
   - `409 WRONG_PERIOD` (residents): the reading belongs to `target_period_code`; refresh the
     dashboard and offer the form for that period.
   - `422 REASON_REQUIRED` (chairman / accountant changing an existing reading): show a required
-    "reason" field whenever the cell already has a reading.
+    "reason" field whenever the cell already has a reading. The same on the dashboard form of a
+    chairman or accountant who lives in the apartment: they write as the board there too, so
+    show the reason field when `next_submission.reading` is set.
   - `403 FORBIDDEN`: a board member on someone else's meter, or a member without
     `can_submit_readings`. Better: do not offer the action.
 

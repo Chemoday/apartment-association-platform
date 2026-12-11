@@ -107,7 +107,9 @@ class ReadingSubmissionService:
         period, meter, existing = await self._lock_for_submit(user, meter, request.period_code)
 
         # 3. Business rules. The month is decided under the locks: a second submission of this
-        # meter or a status change of the requested period waits for this one.
+        # meter or a status change of the requested period waits for this one. For the chairman
+        # and the accountant, who always write as the board, the target only serves the retry of
+        # an own reading stored as a resident's (before they wrote as the board).
         target = (
             (await self.store.targets(user.building_id, [meter.id], self.store.now()))[meter.id]
             if membership is not None and membership.can_submit_readings
@@ -334,10 +336,8 @@ class ReadingSubmissionService:
         """Who may write in which period and status (docs/API.md, POST /readings).
 
         `target` is the meter's next resident period, given when the user may submit for the
-        apartment. The chairman and the accountant write as the board outside it."""
-        on_target = target is not None and target.period_code == period.period_code
-        if on_target and period.status == PeriodStatus.OPEN_FOR_RESIDENTS:
-            return ReadingSource.RESIDENT
+        apartment. The chairman and the accountant always write as the board, in their own
+        apartment too (owner decision 2026-12-11, audit M-9)."""
         if user.building_role in OVERRIDE_ROLES:
             if period.status == PeriodStatus.LOCKED:
                 raise DomainError(
@@ -346,6 +346,9 @@ class ReadingSubmissionService:
                     message="The period is locked. Reopen it for review to change readings.",
                 )
             return ReadingSource.ADMIN_OVERRIDE
+        on_target = target is not None and target.period_code == period.period_code
+        if on_target and period.status == PeriodStatus.OPEN_FOR_RESIDENTS:
+            return ReadingSource.RESIDENT
         if membership is not None and not membership.can_submit_readings:
             raise DomainError(
                 status_code=403,

@@ -230,7 +230,8 @@ attached; manual entry without a photo stays as it is; the two-step popups show 
 a new photo for a reading already submitted replaces `reading.photo_id` (the log keeps both); a
 change without a photo clears it; a late final reading (`final: true`) as today; the board
 entering for a resident is not in v1 (`photo_id` with `ADMIN_OVERRIDE` is 422
-`PHOTO_NOT_ALLOWED`, D10); an inactive meter (404); the setting turned off after an upload
+`PHOTO_NOT_ALLOWED`, D10; since the owner decision of 2026-12-11 a chairman or accountant
+writes their own apartment as the board too, so D10 excludes them: decide at the start of E6); an inactive meter (404); the setting turned off after an upload
 (recognition 403 `METER_PHOTO_DISABLED`, a submission with the photo still works within 24 h); a
 change of retention applies to photos attached afterwards; a closed account (its photos stay as
 records, the uploader becomes null); a member who left loses access at once.
