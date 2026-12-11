@@ -550,16 +550,18 @@ class CommunicationService:
         self.session.add(comment)
         await self.session.flush()
         # greatest(): a concurrent comment with a later time is never overwritten by this one.
-        # The update waits for a concurrent hide and re-reads the row, so a comment never lands
-        # on a topic the board hid meanwhile (the request rolls back with POST_HIDDEN).
+        # The update waits for a concurrent hide or delete and re-reads the row, so a comment
+        # never lands on a topic the board hid or deleted meanwhile (the request rolls back with
+        # POST_HIDDEN, or POST_NOT_FOUND as for any deleted topic).
         touched = await self.session.scalar(
             update(Post)
-            .where(Post.id == post.id, Post.hidden_at.is_(None))
+            .where(Post.id == post.id, Post.hidden_at.is_(None), Post.deleted_at.is_(None))
             .values(last_activity_at=func.greatest(Post.last_activity_at, comment.created_at))
             .returning(Post.id)
         )
         if touched is None:
-            raise _post_hidden()
+            deleted = await self.session.scalar(select(Post.deleted_at).where(Post.id == post.id))
+            raise _post_not_found() if deleted is not None else _post_hidden()
         if post.post_type == PostType.APARTMENT_THREAD:
             self._message_posted(post, comment.id, user.id, author_apartment_id)
         key = (user.id, author_apartment_id)
