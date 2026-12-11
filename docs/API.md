@@ -1929,7 +1929,8 @@ Request `{"email": "ivan@example.com"}`. Response always `202 {"accepted": true}
     the same expiry (the old links stop working);
   - otherwise nothing is sent.
 - **Silent limits:** 5 per e-mail and IP address together per hour, 20 per e-mail per day, 20 per
-  IP address per hour. Over a limit the answer is still `202` and nothing is sent.
+  IP address per hour. Over a limit the answer is still `202` and nothing is sent. Past the limit
+  of the address, the request starts no work at all, so a flood cannot delay other people's links.
   - Counting the e-mail together with the IP address means somebody else's requests cannot use up
     a person's links; the daily cap stops mail bombing.
   - A person who is still signed in is not affected.

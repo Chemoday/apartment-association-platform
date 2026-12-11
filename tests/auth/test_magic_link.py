@@ -22,7 +22,7 @@ from src.modules.auth import links as links_module
 from src.modules.auth import service as auth_service
 from src.modules.auth.cleanup import cleanup_tick
 from src.modules.auth.models import AuthAttempt, AuthToken
-from src.modules.auth.policies import REFRESH_COOKIE
+from src.modules.auth.policies import LINKS_PER_IP_PER_HOUR, REFRESH_COOKIE
 from src.modules.property.models import User
 from tests.factories import DemoBuilding, create_demo_building
 from tests.smtp_server import SmtpServer
@@ -258,6 +258,28 @@ async def test_at_most_twenty_links_per_address_and_hour(
         await ask(client, user.email or "")
 
     assert len(smtp_server.messages) == 20
+
+
+async def test_a_flood_from_one_address_spawns_no_more_work_than_its_limit(
+    db_app: FastAPI, client: AsyncClient
+) -> None:
+    """500 quick requests filled the queue and later work was dropped (audit RT-09)."""
+    work = db_app.state.auth_background
+    spawned = []
+    spawn = work.spawn
+
+    def counting_spawn(coroutine, name: str, **options) -> None:
+        spawned.append(name)
+        spawn(coroutine, name, **options)
+
+    work.spawn = counting_spawn
+
+    for _ in range(LINKS_PER_IP_PER_HOUR + 10):
+        response = await client.post(f"{API}/magic-link", json={"email": "nobody@example.com"})
+        assert (response.status_code, response.json()) == (202, {"accepted": True})
+    await work.drain(within_seconds=10)
+
+    assert len(spawned) == LINKS_PER_IP_PER_HOUR
 
 
 # --- Demo mode, startup and privacy -------------------------------------------------------------

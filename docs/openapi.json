@@ -530,7 +530,7 @@
           "auth"
         ],
         "summary": "Magic Link",
-        "description": "Always 202: the link is sent by detached work, if the e-mail has an account and no silent\nlimit applies, so the answer and its timing are the same for every e-mail.",
+        "description": "Always 202: the link is sent by detached work, if the e-mail has an account and no silent\nlimit applies, so the answer and its timing are the same for every e-mail. An address over\nits hourly limit spawns no work at all, so a flood cannot fill the queue.",
         "operationId": "magic_link_api_v1_auth_magic_link_post",
         "requestBody": {
           "content": {
