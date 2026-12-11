@@ -22,6 +22,7 @@ from pydantic import (
 )
 
 from src.core.validation import optional_safe_text, safe_text
+from src.modules.communication.schemas import TargetApartmentIds  # the same rule as notices
 from src.modules.property.schemas import ObjectKind, TargetKinds, TargetScope
 
 
@@ -65,25 +66,11 @@ OPTION_MAX_LENGTH = 200
 OWN_TEXT_MAX_LENGTH = 2000
 MAX_QUESTIONS = 20
 MAX_OPTIONS = 20
-MAX_TARGET_APARTMENTS = 500
 POLLS_PAGE_MAX = 100
 
 TitleText = safe_text(TITLE_MAX_LENGTH)
 DescriptionText = optional_safe_text(DESCRIPTION_MAX_LENGTH)
 QuestionText = safe_text(QUESTION_MAX_LENGTH)
-
-
-def _unique_apartment_ids(ids: list[uuid.UUID] | None) -> list[uuid.UUID] | None:
-    """Drop duplicates (keeping order), then apply the limit; an empty list means "not given"."""
-    if not ids:
-        return None
-    unique = list(dict.fromkeys(ids))
-    if len(unique) > MAX_TARGET_APARTMENTS:
-        raise ValueError(f"at most {MAX_TARGET_APARTMENTS} different apartments can be targeted")
-    return unique
-
-
-TargetApartmentIds = Annotated[list[uuid.UUID] | None, AfterValidator(_unique_apartment_ids)]
 
 
 def _in_utc(value: datetime) -> datetime:

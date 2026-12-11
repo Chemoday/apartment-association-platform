@@ -57,11 +57,16 @@ async def domain_error_handler(request: Request, exc: DomainError) -> JSONRespon
     )
 
 
+# A 422 lists at most this many errors, the first ones: a body of thousands of invalid items must
+# not make an answer of megabytes (audit DOS-10).
+MAX_VALIDATION_ERRORS = 50
+
+
 async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     # The submitted values ("input") are deliberately not echoed back.
     errors = [
         {"loc": list(error["loc"]), "message": error["msg"], "type": error["type"]}
-        for error in exc.errors()
+        for error in exc.errors()[:MAX_VALIDATION_ERRORS]
     ]
     return JSONResponse(
         status_code=422,

@@ -26,7 +26,12 @@ class SetupRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ref: Annotated[int, Field(ge=1, le=MAX_REF)]
-    cells: dict[str, Annotated[str, Field(max_length=MAX_CELL_LENGTH)]]
+    # Capped before the cells are validated (audit DOS-10); room for some unknown columns, which
+    # the check below names.
+    cells: Annotated[
+        dict[str, Annotated[str, Field(max_length=MAX_CELL_LENGTH)]],
+        Field(max_length=2 * len(COLUMNS)),
+    ]
 
     @field_validator("cells")
     @classmethod

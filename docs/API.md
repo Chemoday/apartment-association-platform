@@ -28,7 +28,7 @@ All errors share one JSON shape, `{"error_code": "...", "message": "...", ...ext
 | 409 | `ANOMALY_CONFIRMATION_STEP_1/2`, `PERIOD_CLOSED`, `PERIOD_LOCKED`, `PERIOD_NOT_IN_REVIEW`, `WRONG_PERIOD`, `INVALID_PERIOD_TRANSITION`, `READING_SET_BY_BOARD`, `LATER_READING_EXISTS`, `COMMENTS_DISABLED`, `POST_NOT_DELETABLE`, `POST_NOT_EDITABLE`, `COMMENT_NOT_EDITABLE`, `POST_NOT_HIDEABLE`, `COMMENT_NOT_HIDEABLE`, `POST_HIDDEN`, `EDIT_WINDOW_CLOSED`, `POLL_NOT_DRAFT`, `POLL_NOT_OPEN`, `RESULTS_NOT_AVAILABLE`, `ISSUE_NOT_EDITABLE`, `ISSUE_ENDED`, `INVALID_ISSUE_TRANSITION`, `TASK_ARCHIVED`, `INVALID_TASK_TRANSITION`, `OCCURRENCE_CLOSED` | The request is valid, but conflicts with the current state |
 | 405 | `METHOD_NOT_ALLOWED` | The route exists but not for this HTTP method |
 | 413 | `REQUEST_TOO_LARGE` | The request body is larger than the backend's limit for the route (`max_bytes`; "Request body limits" below) |
-| 422 | `VALIDATION_ERROR`, `READING_BELOW_PREVIOUS`, `REASON_REQUIRED`, `ESTIMATE_OUT_OF_RANGE`, `INVALID_TARGET`, `INVALID_AUTHOR_APARTMENT`, `APARTMENT_HAS_NO_RESIDENTS`, `PREFERENCE_MANDATORY`, `INVALID_DEADLINE`, `POLL_HAS_NO_ELECTORATE`, `INVALID_ANSWER`, `INVALID_LOCATION`, `INVALID_DUPLICATE` | Invalid input; for `VALIDATION_ERROR` the details are in `errors`. Free-text fields reject control characters, e.g. NUL |
+| 422 | `VALIDATION_ERROR`, `READING_BELOW_PREVIOUS`, `REASON_REQUIRED`, `ESTIMATE_OUT_OF_RANGE`, `INVALID_TARGET`, `INVALID_AUTHOR_APARTMENT`, `APARTMENT_HAS_NO_RESIDENTS`, `PREFERENCE_MANDATORY`, `INVALID_DEADLINE`, `POLL_HAS_NO_ELECTORATE`, `INVALID_ANSWER`, `INVALID_LOCATION`, `INVALID_DUPLICATE` | Invalid input; for `VALIDATION_ERROR` the details are in `errors` (at most the first 50). Free-text fields reject control characters, e.g. NUL |
 | 500 | `INTERNAL_SERVER_ERROR` | Unhandled error; the body carries `trace_id` |
 | 503 | `READ_ONLY` | The installation is read-only for maintenance (section 18): every write is refused, except signing in and out; reads work |
 | 503 | `SERVICE_BUSY` | The server is overloaded for a moment (no database connection came free, or a statement or lock wait ran past its time limit); `retry_after_seconds` and the `Retry-After` header say when to try again. Past the server's limit of requests at once, a request gets a bare `503` with a plain-text body instead, like the edge's bare `413` |
@@ -1311,9 +1311,9 @@ Creates a post. Response `201 Created` with the post object.
 - **Target rules** (`422 INVALID_TARGET`, with a `message` that names the problem):
   - `ALL_BUILDING` and `ALL_OBJECTS` take neither `target_entrance` nor `target_apartment_ids` nor `target_kinds`;
   - `ENTRANCE` needs `target_entrance`, and the building must have an apartment in that entrance;
-  - `KINDS` needs `target_kinds`, 1..3 different kinds (duplicates are dropped), and the building must have an object of every kind named (`unknown_kinds` lists the others); reading or filtering by such a kind simply finds nothing;
+  - `KINDS` needs `target_kinds`, 1..3 different kinds (duplicates are dropped; the list holds at most 6 entries, else `422 VALIDATION_ERROR`), and the building must have an object of every kind named (`unknown_kinds` lists the others); reading or filtering by such a kind simply finds nothing;
   - only `KINDS` takes `target_kinds`;
-  - `APARTMENT_LIST` needs 1..500 different apartment ids (duplicates are dropped before counting), all in the caller's building; unknown ones are listed in `unknown_apartment_ids`. An empty list counts as not given;
+  - `APARTMENT_LIST` needs 1..500 different apartment ids (duplicates are dropped before counting; the list holds at most 1000 entries, else `422 VALIDATION_ERROR`), all in the caller's building; unknown ones are listed in `unknown_apartment_ids`. An empty list counts as not given;
   - a `FORUM_TOPIC` is `ALL_BUILDING`, `ALL_OBJECTS` or `KINDS` (not an entrance or a list);
   - an `APARTMENT_THREAD` must be `APARTMENT_LIST` with exactly one apartment.
 - Creating an `EMERGENCY` emits `EmergencyAlertPublished` after the request commits.

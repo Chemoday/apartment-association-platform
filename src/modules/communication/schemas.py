@@ -76,7 +76,12 @@ def _unique_apartment_ids(ids: list[uuid.UUID] | None) -> list[uuid.UUID] | None
     return unique
 
 
-TargetApartmentIds = Annotated[list[uuid.UUID] | None, AfterValidator(_unique_apartment_ids)]
+# The raw list is capped before its items are validated, so a huge one costs one error, not one
+# per item (audit DOS-10); duplicates still count towards the cap.
+TargetApartmentIds = Annotated[
+    Annotated[list[uuid.UUID], Field(max_length=2 * MAX_TARGET_APARTMENTS)] | None,
+    AfterValidator(_unique_apartment_ids),
+]
 
 
 # --- Requests ------------------------------------------------------------------------------------

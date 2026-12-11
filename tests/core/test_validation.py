@@ -1,9 +1,16 @@
-"""Free-text types reject control characters (a NUL byte would be a 500 from PostgreSQL)."""
+"""Free-text types reject control characters (a NUL byte would be a 500 from PostgreSQL), and
+validation errors stay small."""
 
 import pytest
+from fastapi import FastAPI
+from httpx import AsyncClient
 from pydantic import BaseModel, ValidationError
 
+from src.app.filling.schemas import SetupRow
+from src.core.exceptions import MAX_VALIDATION_ERRORS
 from src.core.validation import OptionalPhoneNumber, PhoneNumber, optional_safe_text, safe_text
+from src.modules.communication.schemas import PostCreateRequest as CommunicationPost
+from src.modules.governance.schemas import PollDraftRequest as GovernancePoll
 
 
 class Form(BaseModel):
@@ -100,3 +107,50 @@ def test_an_optional_phone_is_checked_like_a_required_one() -> None:
     assert Contact(phone="+37257654321", other="+372 5555 1234").other == "+37255551234"
     with pytest.raises(ValidationError):
         Contact(phone="+37257654321", other="5555 1234")
+
+
+# --- Size of validation errors (audit DOS-10) ----------------------------------------------------
+
+
+class Numbers(BaseModel):
+    values: list[int]
+
+
+async def test_a_422_lists_at_most_fifty_errors(app: FastAPI, client: AsyncClient) -> None:
+    async def take(body: Numbers) -> None:
+        return None
+
+    app.add_api_route("/numbers", take, methods=["POST"])
+
+    response = await client.post("/numbers", json={"values": ["x"] * 5000})
+
+    assert response.status_code == 422
+    assert len(response.json()["errors"]) == MAX_VALIDATION_ERRORS == 50
+
+
+@pytest.mark.parametrize(
+    ("schema", "field", "item", "cap"),
+    [
+        (CommunicationPost, "target_apartment_ids", "not-an-id", 1000),
+        (GovernancePoll, "target_apartment_ids", "not-an-id", 1000),
+        (CommunicationPost, "target_kinds", "NOT_A_KIND", 6),
+    ],
+)
+def test_a_huge_target_list_is_one_error_not_one_per_item(
+    schema: type[BaseModel], field: str, item: str, cap: int
+) -> None:
+    with pytest.raises(ValidationError) as raised:
+        schema.model_validate({field: [item] * 100_000})
+
+    mine = [error for error in raised.value.errors() if error["loc"][0] == field]
+    assert [error["type"] for error in mine] == ["too_long"]
+    assert mine[0]["ctx"]["max_length"] == cap
+
+
+def test_a_setup_row_with_a_huge_cells_map_is_one_error() -> None:
+    cells = {f"column{index}": "x" for index in range(10_000)}
+
+    with pytest.raises(ValidationError) as raised:
+        SetupRow.model_validate({"ref": 1, "cells": cells})
+
+    assert [error["type"] for error in raised.value.errors()] == ["too_long"]
