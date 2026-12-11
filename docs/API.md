@@ -31,6 +31,7 @@ All errors share one JSON shape, `{"error_code": "...", "message": "...", ...ext
 | 422 | `VALIDATION_ERROR`, `READING_BELOW_PREVIOUS`, `REASON_REQUIRED`, `ESTIMATE_OUT_OF_RANGE`, `INVALID_TARGET`, `INVALID_AUTHOR_APARTMENT`, `APARTMENT_HAS_NO_RESIDENTS`, `PREFERENCE_MANDATORY`, `INVALID_DEADLINE`, `POLL_HAS_NO_ELECTORATE`, `INVALID_ANSWER`, `INVALID_LOCATION`, `INVALID_DUPLICATE` | Invalid input; for `VALIDATION_ERROR` the details are in `errors`. Free-text fields reject control characters, e.g. NUL |
 | 500 | `INTERNAL_SERVER_ERROR` | Unhandled error; the body carries `trace_id` |
 | 503 | `READ_ONLY` | The installation is read-only for maintenance (section 18): every write is refused, except signing in and out; reads work |
+| 503 | `SERVICE_BUSY` | The server is overloaded for a moment (no database connection came free, or a statement or lock wait ran past its time limit); `retry_after_seconds` and the `Retry-After` header say when to try again. Past the server's limit of requests at once, a request gets a bare `503` with a plain-text body instead, like the edge's bare `413` |
 | other | `HTTP_<status>` | Any other framework-level HTTP error |
 
 **Phone numbers.** Every phone the API accepts carries its country code: it starts with `+`

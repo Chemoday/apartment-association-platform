@@ -4,12 +4,17 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Send
+
+logger = structlog.get_logger(__name__)
 
 _HTTP_ERROR_CODES = {
     404: "NOT_FOUND",
@@ -101,10 +106,59 @@ async def send_error(
     await send({"type": "http.response.body", "body": body})
 
 
+LOCK_NOT_AVAILABLE = "55P03"  # lock_not_available: lock_timeout ran out
+QUERY_CANCELED = "57014"  # query_canceled: statement_timeout ran out
+# The database refused to wait any longer (src/core/database.py, APP_CONNECTION_LIMITS).
+_BUSY_SQLSTATES = frozenset({QUERY_CANCELED, LOCK_NOT_AVAILABLE})
+BUSY_RETRY_SECONDS = 5
+
+
+def sqlstate(error: BaseException) -> str | None:
+    """The SQLSTATE anywhere in the chain of a database error."""
+    seen: BaseException | None = error
+    while seen is not None:
+        for candidate in (seen, getattr(seen, "orig", None)):
+            state = getattr(candidate, "sqlstate", None)
+            if state:
+                return str(state)
+        seen = seen.__cause__ or seen.__context__
+    return None
+
+
+def _busy() -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error_code": "SERVICE_BUSY",
+            "message": "The server is busy. Please try again in a moment.",
+            "retry_after_seconds": BUSY_RETRY_SECONDS,
+        },
+        headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
+    )
+
+
+async def pool_timeout_handler(request: Request, exc: PoolTimeoutError) -> JSONResponse:
+    """No pooled connection came free within POOL_TIMEOUT_SECONDS: busy, not broken."""
+    logger.warning("database_busy", reason="pool_timeout")
+    return _busy()
+
+
+async def database_error_handler(request: Request, exc: DBAPIError) -> JSONResponse:
+    """A statement or lock wait cut off by the app's connection limits is busy (503); any other
+    database error stays an unexpected one (500)."""
+    state = sqlstate(exc)
+    if state not in _BUSY_SQLSTATES:
+        raise exc
+    logger.warning("database_busy", reason="time_limit", sqlstate=state)
+    return _busy()
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(DomainError, domain_error_handler)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
+    app.add_exception_handler(PoolTimeoutError, pool_timeout_handler)
+    app.add_exception_handler(DBAPIError, database_error_handler)
 
 
 # --- OpenAPI contract (docs/openapi.json) ---------------------------------------------------------

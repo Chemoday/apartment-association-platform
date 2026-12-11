@@ -195,6 +195,9 @@ Several instances and unrelated services share the host, so nothing may grow wit
 | :--- | :--- | :--- |
 | Request bodies | `deploy/edge/site.caddy`, and the same table in the backend (`src/core/body_limit.py`, JSON `413 REQUEST_TOO_LARGE` where the backend is reached directly) | 1 MB (decimal) for every route; 4 MB for `POST /api/v1/issues/{id}/photos`; 20 MB for `POST /api/v1/documents`; 8 MB for `POST /api/v1/setup/csv`, `.../check` and `.../apply` (the setup wizard, E13 R7), which, like the bulk invitations, refuses a body unread without a signed access token; 2 MB for the bulk invitations (`POST /api/v1/auth/invitations/bulk` and `.../bulk/preview`); the backend never receives more than the limit, and the client gets a bare 413 (docs/API.md, section 0). The backend refuses a larger body itself (`REQUEST_TOO_LARGE`) on every route but the uploads, which check their own `Content-Length` before reading (E11) |
 | Slow clients | `deploy/edge/Caddyfile` | 10 s for the headers, 3 min for a body, 2 min idle |
+| Slow backend | `deploy/edge/site.caddy`, every `reverse_proxy` | 5 s to connect to the backend, 2 min for its answer to start once the request is sent |
+| Requests at once | `entrypoint.sh` | uvicorn `--limit-concurrency` (`UVICORN_LIMIT_CONCURRENCY`, default 200, connections and requests together): past it a new request gets a bare `503` at once instead of queueing; below it a request waits at most 10 s for a database connection (`503 SERVICE_BUSY` after that, docs/API.md section 0) |
+| Database connections of the app | `src/core/database.py` (`APP_CONNECTION_LIMITS`) | `statement_timeout` 60 s, `lock_timeout` 30 s, `idle_in_transaction_session_timeout` 5 min, and at most 10 s of waiting for a pooled connection; a request cut off by them answers `503 SERVICE_BUSY`. The operator commands (`python -m src.core.cli`) use the same engine and limits; the start-up steps (migrations, the marker, the demo seed) and the backup check use engines without them |
 | HTTPS only | `install/Caddyfile` (an association's own VPS only: the project's edge serves HTTPS on 8443, where HSTS would send browsers to 443) | `Strict-Transport-Security: max-age=31536000` (one year, no subdomains); the backend adds `X-Frame-Options: SAMEORIGIN`, `Content-Security-Policy: frame-ancestors 'self'` and `X-Content-Type-Options: nosniff` (docs/ARCHITECTURE.md 4.8) |
 | Client address | `entrypoint.sh`, `deploy/docker-compose.deploy.yml` | uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS` (default `127.0.0.1`); the deployed compose sets `*` because the backend's edge network holds only the edge proxy and that one backend (topology above) |
 | Container rights | both compose files | the backend drops every capability; the backend, the database and the edge proxy set `no-new-privileges`; the edge proxy keeps only `NET_BIND_SERVICE` (to bind ports 80 and 443) |
@@ -237,8 +240,10 @@ Several instances and unrelated services share the host, so nothing may grow wit
   engine. An older Compose on an older engine (for example engine 24 with Compose 2.21 on a
   developer's machine) ignores `start_interval`: `docker compose up` still works, the services
   only turn healthy about 30 s later each.
-- The limits of the app containers arrive with a deploy (they are part of the release); the edge
-  limits, the disk check and the host-wide settings arrive with `bootstrap.sh`.
+- The limits of the app containers arrive with a deploy (they are part of the release), the
+  uvicorn and database limits above included; the edge limits (`site.caddy`, its body limits and
+  timeouts), the disk check and the host-wide settings arrive with `bootstrap.sh` on the project's
+  host, and with `install.sh` / `update.sh` of a release on an association's own VPS.
 - A deploy holds a shared lock on `/opt/aap/releases/.deploy.lock` while it pulls and starts its
   image; the clean-up runs only when it gets the exclusive lock at once. It also keeps every
   release whose directory changed in the last two hours (`ssh-gate.sh` downloads or touches it

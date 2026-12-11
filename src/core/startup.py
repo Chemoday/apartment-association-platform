@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings, settings
 from src.core.database import DatabaseUnreachable, build_engine, connect_waiting
+from src.core.exceptions import LOCK_NOT_AVAILABLE, sqlstate
 from src.core.exit_codes import (
     EXIT_DATABASE_UNREACHABLE,
     EXIT_MARKER_REFUSED,
@@ -34,8 +35,6 @@ from src.core.migrations import run_startup_migrations
 from src.core.telemetry import configure_logging
 
 logger = structlog.get_logger(__name__)
-
-LOCK_NOT_AVAILABLE = "55P03"  # lock_not_available: lock_timeout ran out
 
 
 async def _check_marker(config: Settings) -> None:
@@ -51,20 +50,8 @@ async def _check_marker(config: Settings) -> None:
         await engine.dispose()
 
 
-def _sqlstate(error: BaseException) -> str | None:
-    """The SQLSTATE anywhere in the chain of a database error."""
-    seen: BaseException | None = error
-    while seen is not None:
-        for candidate in (seen, getattr(seen, "orig", None)):
-            state = getattr(candidate, "sqlstate", None)
-            if state:
-                return state
-        seen = seen.__cause__ or seen.__context__
-    return None
-
-
 def _failed(step: str, exc: Exception) -> int:
-    reason = "LOCK_TIMEOUT" if _sqlstate(exc) == LOCK_NOT_AVAILABLE else "ERROR"
+    reason = "LOCK_TIMEOUT" if sqlstate(exc) == LOCK_NOT_AVAILABLE else "ERROR"
     logger.error("migrations_failed", step=step, reason=reason, error_type=type(exc).__name__)
     return EXIT_MIGRATION_FAILED
 

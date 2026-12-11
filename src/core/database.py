@@ -22,12 +22,32 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from src.core.config import settings
 from src.core.event_bus import EventBus, EventOutbox, get_event_bus
 
+# Limits of the app's own connections (audit DOS-03): a slow query, a lock wait or a transaction
+# left open can hold one of the few pooled connections only this long, and a request waits only
+# POOL_TIMEOUT_SECONDS for a free one, so one stuck path cannot keep the pool for everyone. Generous
+# on purpose: the largest legitimate work (the setup wizard's 10 000 rows, a slow upload of a
+# document while its transaction is open) stays well inside them. Tools with long statements (the
+# backup check) build their engine without them.
+APP_CONNECTION_LIMITS = {
+    "statement_timeout": "60s",
+    "lock_timeout": "30s",
+    "idle_in_transaction_session_timeout": "5min",
+}
+POOL_TIMEOUT_SECONDS = 10
 
-def build_engine(database_url: str) -> AsyncEngine:
+
+def build_engine(database_url: str, *, limited: bool = False) -> AsyncEngine:
+    """An engine; `limited` sets APP_CONNECTION_LIMITS on each connection (the app's engine)."""
     # hide_parameters: DB error texts would otherwise embed bound values (names, emails, phones)
     # and reach logs and spans through the exception message.
+    options: dict[str, object] = {}
+    if limited:
+        options = {
+            "connect_args": {"server_settings": dict(APP_CONNECTION_LIMITS)},
+            "pool_timeout": POOL_TIMEOUT_SECONDS,
+        }
     return create_async_engine(
-        database_url, echo=False, future=True, pool_pre_ping=True, hide_parameters=True
+        database_url, echo=False, future=True, pool_pre_ping=True, hide_parameters=True, **options
     )
 
 
@@ -58,7 +78,7 @@ async def connect_waiting(
             await asyncio.sleep(interval_seconds)
 
 
-engine = build_engine(settings.DATABASE_URL)
+engine = build_engine(settings.DATABASE_URL, limited=True)
 
 async_session_factory = async_sessionmaker(
     bind=engine,
