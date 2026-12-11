@@ -3426,7 +3426,8 @@ A background job, every 10 minutes between 09:00 and 21:00 local time:
   - an **official notice** for a task with a `notice`: the board's title and text as written,
     plus a line with the planned date, to its target, `origin` `MAINTENANCE`. A target that is no
     longer valid: the notice is not published, `notice_failed` becomes `true`, and the board
-    topic says so; it is never retried.
+    topic says so; it is never retried, but a publication again after the date moved tries anew
+  (and clears `notice_failed` when it succeeds).
 - While the occurrence is overdue: the day after the due date (or at once when it was published
   late), then every `maintenance.overdue_reminder_days` days (section 9), a comment on the same
   board topic, "Still not done: overdue since {date} (reminder {n})". A board topic deleted
