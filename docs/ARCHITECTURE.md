@@ -581,10 +581,13 @@ section 12. Settings: docs/DEPLOYMENT.md "Uploaded files".
 - **Deleting:** a delete marks the row and hides the file; 14 days later the janitor erases the
   blob and then the row.
 - **The `files-janitor` loop** (hourly, after the pattern of `auth/cleanup.py`): marks files past
-  `delete_after`, erases what is past `purge_after` (the disk work outside the transaction),
+  `delete_after`, erases what is past `purge_after` (at most 500 blobs a round, each blob and
+  then the rows, while its transaction still holds the lock),
   empties old files from `tmp/` (all of it at startup); weekly it removes blobs without a row
   (older than a day), logs rows without a blob as `file_blob_missing` and re-hashes a sample
-  (`file_blob_corrupt`). Several processes never work at once (`pg_try_advisory_xact_lock`).
+  (`file_blob_corrupt`). Several processes never mark or erase at once (`pg_try_advisory_xact_lock`,
+  held until the erased rows are deleted); the temporary files and the weekly comparison run
+  after it, as they touch nothing a round writes.
 - **Startup:** `create_app` creates `blobs/` and `tmp/`; the lifespan empties `tmp/` and refuses
   to start when `FILES_DIR` is not writable (a deploy then rolls back). Emptying `tmp/` never
   happens at import, so a one-off command in the running container cannot break an upload.

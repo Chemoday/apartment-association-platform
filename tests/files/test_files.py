@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import hashlib
 import os
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -17,8 +18,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete, func, text, update
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
 from src.core.config import Settings, get_settings
@@ -27,6 +28,7 @@ from src.core.images import EncodedPhoto
 from src.modules.files.models import StoredFile
 from src.modules.files.schemas import FilePurpose, PhotoVariant
 from src.modules.files.service import (
+    JANITOR_LOCK_KEY,
     MB,
     PURGE_DELAY,
     FileStore,
@@ -712,3 +714,60 @@ async def test_deleting_frees_room_at_once_but_deletions_are_bounded(
     with pytest.raises(DomainError) as caught:
         await files.admit(building.id, user.id, PURPOSE, 1 * MB)
     assert (caught.value.status_code, caught.value.extra["reason"]) == (507, "DELETIONS_PENDING")
+
+
+class _PausingDisk(LocalDisk):
+    """Holds its first remove until the test let it go."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.removing = threading.Event()
+        self.go_on = threading.Event()
+
+    def remove(self, file_id: uuid.UUID) -> None:
+        self.removing.set()
+        self.go_on.wait(timeout=10)
+        super().remove(file_id)
+
+
+async def test_the_janitor_keeps_its_lock_while_it_removes_blobs(
+    db_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    """Another process must not start a round while this one removes blobs (audit M-16).
+    Separate connections and committed data: the test session would hold the lock anyway."""
+    disk = _PausingDisk(tmp_path / "pausing")
+    disk.prepare()
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as setup:
+        building = await create_building(setup, name="KU Janitor Lock 1")
+        user = await create_user(setup, building, "Lea Lukk")
+        files = make_store(setup, disk)
+        gone, _ = await store(files, building, user, owner_ref=uuid.UUID(int=1))
+        await setup.execute(
+            update(StoredFile)
+            .where(StoredFile.id == gone.id)
+            .values(deleted_at=func.now(), purge_after=func.now() - timedelta(minutes=1))
+        )
+        await setup.commit()
+    try:
+        tick = asyncio.create_task(janitor_tick(factory, disk))
+        assert await asyncio.to_thread(disk.removing.wait, 10), "no blob was removed"
+        try:
+            async with db_engine.connect() as other:
+                free = await other.scalar(
+                    text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": JANITOR_LOCK_KEY},
+                )
+                await other.rollback()
+        finally:
+            disk.go_on.set()
+        report = await tick
+
+        assert free is False, "the lock was free while blobs were being removed"
+        assert report is not None and report.purged == 1
+    finally:
+        async with factory() as cleanup:
+            await cleanup.execute(delete(StoredFile).where(StoredFile.building_id == building.id))
+            await cleanup.execute(delete(User).where(User.id == user.id))
+            await cleanup.execute(delete(Building).where(Building.id == building.id))
+            await cleanup.commit()
