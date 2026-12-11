@@ -71,6 +71,13 @@ def may_address(
     return target.scope != TargetScope.ALL_OBJECTS
 
 
+def may_start_thread(building_role: BuildingRole, is_member: bool) -> bool:
+    """A thread with the board goes from an apartment the author belongs to; the board writes to
+    any apartment. Checked before the building is asked about the apartment, so an unknown id
+    answers like a stranger's (audit L-1)."""
+    return is_member or sees_all_targets(building_role)
+
+
 def sees_all_targets(building_role: BuildingRole) -> bool:
     """The board sees every post of the building, including alerts targeted elsewhere."""
     return building_role in PUBLISHER_ROLES

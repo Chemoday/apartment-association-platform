@@ -396,3 +396,25 @@ async def test_the_apartment_filter_belongs_to_the_inbox_only(
 
     assert response.status_code == 422
     assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+async def test_an_unknown_apartment_answers_like_another_ones_apartment(
+    api_client: AsyncClient, world: CommWorld
+) -> None:
+    """A resident could tell a real apartment id from an unknown one by 403 against 422 (L-1)."""
+    answers = []
+    for apartment_id in (world.apt_15.id, uuid.uuid4()):
+        response = await api_client.post(
+            f"{API}/posts",
+            json={
+                "post_type": "APARTMENT_THREAD",
+                "target_scope": "APARTMENT_LIST",
+                "target_apartment_ids": [str(apartment_id)],
+                "title": "A question",
+                "body": "Hello",
+            },
+            headers=as_user(world.owner_14),
+        )
+        answers.append((response.status_code, response.json()["error_code"]))
+
+    assert answers == [(403, "FORBIDDEN"), (403, "FORBIDDEN")]

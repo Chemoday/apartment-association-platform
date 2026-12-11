@@ -56,6 +56,7 @@ from src.modules.communication.policies import (
     edit_window_closed,
     is_deletable,
     may_address,
+    may_start_thread,
     post_editable_until,
     post_is_editable,
     sees_all_targets,
@@ -461,6 +462,15 @@ class CommunicationService:
             )
         if problem := target_problem(request.post_type, target):
             raise _invalid_target(problem)
+        if request.post_type == PostType.APARTMENT_THREAD:
+            (apartment_id,) = target.apartment_ids
+            is_member = user.membership_for(apartment_id) is not None
+            if not may_start_thread(user.building_role, is_member):
+                raise DomainError(
+                    status_code=403,
+                    error_code="FORBIDDEN",
+                    message="You can write to the board only from an apartment you belong to.",
+                )
         if missing := await self.audience.target_problem_in_building(user.building_id, target):
             message, extra = missing
             raise _invalid_target(message, **extra)
@@ -904,15 +914,9 @@ class CommunicationService:
     async def _check_new_thread(
         self, user: CurrentUserDTO, request: PostCreateRequest
     ) -> uuid.UUID | None:
-        """A thread goes to one apartment of the building (checked before): the board writes to
-        any of them, anyone else only from their own. Returns the author's apartment."""
+        """A thread goes to one apartment of the building, from the caller's own unless they are
+        the board (both checked with the target). Returns the author's apartment."""
         (apartment_id,) = request.target_apartment_ids or ()
-        if not sees_all_targets(user.building_role) and user.membership_for(apartment_id) is None:
-            raise DomainError(
-                status_code=403,
-                error_code="FORBIDDEN",
-                message="You can write to the board only from an apartment you belong to.",
-            )
         if not await self.people.has_active_members(apartment_id):
             raise DomainError(
                 status_code=422,
