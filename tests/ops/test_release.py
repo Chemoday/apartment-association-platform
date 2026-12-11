@@ -611,3 +611,16 @@ def test_a_release_with_more_than_one_migration_head_is_not_built(tmp_path: Path
 
     assert result.returncode == 1
     assert "not exactly one" in result.stderr
+
+
+def test_every_action_of_every_workflow_is_pinned_by_commit() -> None:
+    """A tag can be moved to other code; the jobs hold registry, signing and sync tokens (audit
+    H-2). Local reusable workflows (`./.github/...`) are this repository's own."""
+    pinned = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+    unpinned = []
+    for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+        for line in path.read_text().splitlines():
+            match = re.match(r"\s*(?:-\s*)?uses:\s*(\S+)", line)
+            if match and not match.group(1).startswith("./") and not pinned.match(match.group(1)):
+                unpinned.append(f"{path.name}: {match.group(1)}")
+    assert unpinned == []
