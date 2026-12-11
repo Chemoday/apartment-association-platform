@@ -56,6 +56,8 @@ async def test_hashed_assets_are_cached_for_a_year_and_root_files_are_served(dis
         "/missing.png",
         "/..%2Fsecret.txt",
         "/%2e%2e/secret.txt",
+        "/favicon%00.svg",  # a NUL is a ValueError of the file system, not a 500
+        "/" + "a" * 300 + ".js",  # a name too long for the file system
     ],
 )
 async def test_missing_files_are_a_404_never_the_client(dist: Path, path: str) -> None:

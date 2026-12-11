@@ -59,8 +59,7 @@ def mount_frontend(app: FastAPI, dist_dir: str | Path) -> bool:
         if "." in path.rsplit("/", 1)[-1]:
             # A file: serve it if dist has it. A missing file is a 404, never index.html, or a
             # stale tab would get HTML instead of the script it asked for.
-            candidate = (dist / path).resolve()
-            if candidate.is_relative_to(dist) and candidate.is_file():
+            if (candidate := _file_in(dist, path)) is not None:
                 return FileResponse(candidate, headers={"Cache-Control": NO_CACHE})
             return await http_error_handler(request, exc)
         return FileResponse(index, headers={"Cache-Control": NO_CACHE})
@@ -69,3 +68,15 @@ def mount_frontend(app: FastAPI, dist_dir: str | Path) -> bool:
     app.add_exception_handler(StarletteHTTPException, client_or_not_found)
     logger.info("frontend_enabled", dist_dir=str(dist))
     return True
+
+
+def _file_in(dist: Path, path: str) -> Path | None:
+    """The file of dist the path names, or None. The path is the client's text: a NUL or a name
+    too long for the file system raises (ValueError, OSError), which is a missing file too."""
+    try:
+        candidate = (dist / path).resolve()
+        if candidate.is_relative_to(dist) and candidate.is_file():
+            return candidate
+    except (ValueError, OSError):
+        pass
+    return None
