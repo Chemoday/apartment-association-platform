@@ -91,6 +91,7 @@ from src.modules.property.schemas import (
     first_object_in,
 )
 from src.modules.property.service import (
+    UNKNOWN_AUTHOR_BADGE,
     AudienceService,
     AuthorBadgeService,
     AuthorKey,
@@ -961,7 +962,8 @@ class CommunicationService:
         named = await self.badges.get_named_author_badges(
             building_id, (user_id for user_id, _ in keys)
         )
-        return {key: named[key[0]] for key in keys}
+        # An author not found in the building (never expected) is unknown, not a 500 (L-8).
+        return {key: named.get(key[0], UNKNOWN_AUTHOR_BADGE) for key in keys}
 
     @staticmethod
     def _as_themselves(requested: uuid.UUID | None) -> None:

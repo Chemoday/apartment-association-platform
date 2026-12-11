@@ -15,9 +15,11 @@ from src.core.security import DEMO_USER_HEADER
 from src.modules.communication.events import PostDeleted
 from src.modules.communication.models import Post
 from src.modules.communication.schemas import PostType
+from src.modules.communication.service import CommunicationService
 from src.modules.notifications.models import Delivery
 from src.modules.property.models import User
 from src.modules.property.schemas import BuildingRole
+from src.modules.property.service import UNKNOWN_AUTHOR_BADGE
 from tests.communication.conftest import CommWorld
 from tests.factories import create_membership
 
@@ -278,3 +280,18 @@ async def test_a_deletion_is_stored_in_the_buildings_event_history(
     assert record.payload["post_id"] == post["id"]
     assert record.payload["post_type"] == "BOARD_TOPIC"
     assert record.payload["deleted_by_user_id"] == str(world.board.id)
+
+
+async def test_a_named_author_who_cannot_be_found_is_an_unknown_author(
+    db_session: AsyncSession, world: CommWorld
+) -> None:
+    """A board-topic author missing from the building gave a KeyError (a 500) (audit L-8).
+    No route can reach such an author today, so the service is called directly."""
+    service = CommunicationService(db_session)
+    stranger = (world.other_chairman.id, None)  # another building: never named here
+    known = (world.board.id, None)
+
+    badges = await service._badges(world.building.id, True, [known, stranger])
+
+    assert badges[stranger] == UNKNOWN_AUTHOR_BADGE
+    assert badges[known] != UNKNOWN_AUTHOR_BADGE
