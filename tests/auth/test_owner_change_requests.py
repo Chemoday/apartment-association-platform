@@ -274,3 +274,15 @@ async def test_a_board_of_one_confirms_itself_after_the_wait_and_the_mail(
     )
     assert confirmed.status_code == 200, confirmed.text
     assert (await owner_membership(db_session, world)).ended_at is not None
+
+
+@pytest.mark.parametrize("path", ["end-requests", "membership-log"])
+async def test_an_offset_past_its_cap_is_invalid_input_not_a_crash(
+    client: AsyncClient, world, path: str
+) -> None:
+    """An offset beyond a 64-bit integer reached PostgreSQL and answered 500 (audit L-5)."""
+    response = await client.get(
+        f"{API}/{path}", params={"offset": 2**63}, headers=as_(world, world.chairman)
+    )
+
+    assert (response.status_code, response.json()["error_code"]) == (422, "VALIDATION_ERROR")

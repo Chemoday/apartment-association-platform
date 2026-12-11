@@ -2493,7 +2493,8 @@ and makes e-mail 1 due to the subject.
 
 #### `GET /api/v1/auth/end-requests?status=PENDING&limit=50&offset=0` (a board member)
 `{"requests": [EndRequestView], "total": 3}`, newest first; `status` optional (`PENDING`,
-`CONFIRMED`, `REJECTED`, `CANCELLED`, `SUPERSEDED`, `RESTORED`).
+`CONFIRMED`, `REJECTED`, `CANCELLED`, `SUPERSEDED`, `RESTORED`); `limit` 1..200 (default 50),
+`offset` 0..100000.
 ```json
 {
   "request_id": "uuid", "membership_id": "uuid", "apartment_id": "uuid", "apartment_label": "Apt. 14",
@@ -2563,7 +2564,8 @@ applies. `409 UNDO_WINDOW_PASSED`, `409 NOT_UNDOABLE` (raised, or changed since)
   longer pending).
 
 #### `GET /api/v1/auth/membership-log?apartment_id=&limit=50&offset=0` (a board member)
-The log, newest first, paginated, optionally for one object:
+The log, newest first, paginated (`limit` 1..200, default 50; `offset` 0..100000), optionally
+for one object:
 ```json
 {
   "entries": [

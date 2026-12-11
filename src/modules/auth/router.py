@@ -724,7 +724,7 @@ async def propose_end(
 async def end_requests(
     status: EndRequestStatus | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Offset = 0,
     user: CurrentUserDTO = Depends(get_bearer_user),
     service: OwnerAccessService = Depends(get_owner_access_service),
 ) -> EndRequestsResponse:
@@ -838,7 +838,7 @@ async def undo_invitation(
 async def membership_log(
     apartment_id: uuid.UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Offset = 0,
     user: CurrentUserDTO = Depends(get_bearer_user),
     service: OwnerAccessService = Depends(get_owner_access_service),
 ) -> MembershipLogResponse:
