@@ -1297,3 +1297,36 @@ async def test_a_cleared_false_alarm_is_not_sent(
     rows = await email_rows(db_session, event_type="ISSUE_URGENT")
     assert rows and {(r.status, r.error_code) for r in rows} == {("SKIPPED", "URGENT_CLEARED")}
     assert smtp_server.messages == []
+
+
+async def test_an_alert_on_its_way_when_resolved_still_gets_its_resolved_message(
+    api_client: AsyncClient,
+    world: NotifWorld,
+    email_settings: Settings,
+    db_session: AsyncSession,
+) -> None:
+    """The alert's e-mail is being sent (SENDING) as the board resolves it: it will arrive, so
+    its "resolved" must follow (audit M-12)."""
+    response = await api_client.put(
+        "/api/v1/notifications/preferences",
+        json={"preferences": [{"event_type": "EMERGENCY_RESOLVED", "channel": "email",
+                               "enabled": True}]},
+        headers=bearer(world.owner_14, email_settings),
+    )  # fmt: skip
+    assert response.status_code == 200, response.text
+    post_id, _ = await publish(api_client, world.chairman, email_settings)
+    await db_session.execute(
+        update(Delivery)
+        .where(Delivery.channel == "email", Delivery.user_id == world.owner_14.id)
+        .values(status="SENDING", lease_until=datetime.now(UTC) + timedelta(minutes=1))
+    )
+    await db_session.commit()
+
+    response = await api_client.post(
+        f"/api/v1/communication/emergencies/{post_id}/resolve",
+        headers=bearer(world.chairman, email_settings),
+    )
+
+    assert response.status_code == 200, response.text
+    resolved = await email_rows(db_session, event_type="EMERGENCY_RESOLVED")
+    assert {row.user_id for row in resolved} == {world.owner_14.id}

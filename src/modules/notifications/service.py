@@ -479,7 +479,12 @@ class NotificationsSubscriber:
                 ).where(
                     Delivery.dedup_key == emergency_key(event.post_id),
                     Delivery.channel.in_(channels),
-                    Delivery.status == DeliveryStatus.SENT,
+                    # SENDING too: an alert claimed as it is resolved may still arrive (its
+                    # send may be under way), so its "resolved" must follow (audit M-12). One
+                    # claimed but not yet checked is skipped instead, and its person gets a
+                    # "resolved" without the alert: telling once too often that an emergency is
+                    # over is the safer side. A PENDING one is skipped (POST_RESOLVED).
+                    Delivery.status.in_([DeliveryStatus.SENT, DeliveryStatus.SENDING]),
                     Delivery.user_id != event.resolved_by_user_id,
                 )
             )

@@ -1490,7 +1490,7 @@ The owner of Apt 14 also owns parking space `1` (`APARTMENT_ONLY` on both): one 
 | `event_type` | Recipients | Mandatory |
 | :--- | :--- | :--- |
 | `EMERGENCY_PUBLISHED` | active users of the targeted apartments, plus the chairman and board members; one notification per person and channel; never the author | yes |
-| `EMERGENCY_RESOLVED` | one per `EMERGENCY_PUBLISHED` notification that was sent (same channel and device), filtered by preferences; never the person who resolved it | no |
+| `EMERGENCY_RESOLVED` | one per `EMERGENCY_PUBLISHED` notification that was sent or was being sent when the alert was resolved (same channel and device; one being sent may still be skipped, so rarely a "resolved" comes without its alert), filtered by preferences; never the person who resolved it | no |
 | `READING_DEADLINE` | active members with `can_submit_readings` of apartments where at least one active meter has no reading in the open period; sent between 09:00 and 21:00 local time, starting `READING_REMINDER_DAYS_BEFORE` (default 2) days before the deadline day; if that window is missed, the next window before `due_date` is used, and a message that would go out at night (a retry, an outage) waits for 09:00 local time, and after `due_date` nothing is sent; once per period: once reminders were stored, members who become reachable later are not reminded | no |
 | `PERIOD_REVIEW` | the chairman and accountants when a period moves to `REVIEW_BY_BOARD`, except the person who moved it | no |
 | `APARTMENT_MESSAGE` | a new thread or reply (`APARTMENT_THREAD`, section 4): the active members of the thread's apartment who see the thread, except the author. A board member who is also such a member gets only this one, once | no |
