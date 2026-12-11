@@ -1,3 +1,6 @@
+import time
+
+import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -57,6 +60,45 @@ def test_mask_pii_text_keeps_meter_values_ids_and_paths() -> None:
     )
 
     assert mask_pii_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "run", ["a", "a.", "1", "a@", "%40", "1:", "+1 ", "&token=x", "token", "/secret"], ids=repr
+)
+def test_mask_pii_text_stays_linear_on_a_long_run(run: str) -> None:
+    # Every request path is scrubbed: a quadratic pattern let one 16 000-character path block
+    # the event loop for over a second (audit RT-02). Linear, it takes a few milliseconds.
+    text = (run * 16_000)[:16_000]
+    started = time.perf_counter()
+    mask_pii_text(text)
+    assert time.perf_counter() - started < 0.1
+
+
+def test_mask_pii_text_still_masks_an_address_inside_a_long_run() -> None:
+    text = "x" * 5000 + " ivan.petrov@example.com " + "1" * 5000 + ":" + "A" * 35
+
+    masked = mask_pii_text(text)
+
+    assert "ivan.petrov@example.com" not in masked
+    assert masked.count(REDACTED) == 2
+
+
+@pytest.mark.parametrize(
+    "text", ["a@b.com%20c@d.com", "a@b.com+c@d.com", "/x/a@b.ee_c@d.ee"], ids=repr
+)
+def test_mask_pii_text_masks_an_address_right_after_another(text: str) -> None:
+    masked = mask_pii_text(text)
+
+    assert "@" not in masked
+    assert masked.count(REDACTED) == 2
+
+
+def test_mask_pii_text_redacts_only_the_values_of_sensitive_query_names() -> None:
+    text = "/u?token=abc&page=2;Api-Key=zz&title=Ivan%20Petrov#top"
+
+    assert mask_pii_text(text) == (
+        f"/u?token={REDACTED}&page=2;Api-Key={REDACTED}&title={REDACTED}#top"
+    )
 
 
 def test_add_otel_trace_context_injects_ids_only_inside_a_span() -> None:

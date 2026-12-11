@@ -10,7 +10,7 @@ Pure functions: no I/O, no logging (their input is resident content).
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 OPEN, CLOSE = "⟦", "⟧"
@@ -18,7 +18,11 @@ PLACEHOLDER = re.compile(r"⟦(\d+)⟧")
 
 # In order: a link may hold an "@" or digits, an IBAN is digits too, so links go first.
 _URL = re.compile(r"(?:https?://|www\.)[^\s<>\"']+", re.IGNORECASE)
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# Starts only where a run of local-part characters starts: a failed match never restarts inside
+# the run, so a long text without an address stays linear. Replace with `sub_runs`, which also
+# tries `_EMAIL_AT` right where an address ended (a second one may follow at once).
+_EMAIL_AT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_EMAIL = re.compile(r"(?<![\w.+-])" + _EMAIL_AT.pattern)
 # The country code in either case (a lower-case "ee38 2200 ..." is typed too); the groups in
 # capitals or digits, so ordinary words after "ab12" are not an IBAN.
 _IBAN = re.compile(r"\b[A-Za-z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")
@@ -70,10 +74,37 @@ def mask(fields: Mapping[str, str]) -> Masked:
 
     for key, text in fields.items():
         text = text.replace(OPEN, "[").replace(CLOSE, "]")
-        for pattern in (_URL, _EMAIL, _IBAN, _PHONE):
+        text = _URL.sub(replace, text)
+        text = sub_runs(_EMAIL, _EMAIL_AT, replace, text)
+        for pattern in (_IBAN, _PHONE):
             text = pattern.sub(replace, text)
         masked[key] = text
     return Masked(fields=masked, originals=originals)
+
+
+def sub_runs(
+    pattern: re.Pattern[str],
+    at: re.Pattern[str],
+    replace: Callable[[re.Match[str]], str],
+    text: str,
+) -> str:
+    """`pattern.sub(replace, text)` for a pattern that starts only where a run of its first
+    class starts (a lookbehind), which keeps it linear on a long run. Right where a match ended
+    the lookbehind refuses (the character before is part of the match), so `at`, the same
+    pattern without it, is tried there once: an address that follows another at once
+    ("a@b.ee+c@d.ee") is still found, as by the pattern without the lookbehind. Neither pattern
+    may match an empty string."""
+    parts: list[str] = []
+    done = 0
+    while (match := pattern.search(text, done)) is not None:
+        while match is not None:
+            parts += (text[done : match.start()], replace(match))
+            if match.end() == done:  # an empty match: never loop on it
+                raise ValueError("sub_runs needs patterns that never match an empty string")
+            done = match.end()
+            match = at.match(text, done)
+    parts.append(text[done:])
+    return "".join(parts)
 
 
 def _is_phone(found: str, exceptions: re.Pattern[str]) -> bool:
