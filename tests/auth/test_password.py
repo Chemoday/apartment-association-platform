@@ -609,6 +609,30 @@ async def test_a_busy_server_answers_429_at_once_without_counting(
     assert await failures(db_session) == 0
 
 
+async def test_a_throttled_login_never_takes_a_place_in_the_hashing_queue(
+    db_app: FastAPI, client: AsyncClient, people: People
+) -> None:
+    """A burst from a throttled address must not fill the queue for everyone (audit DOS-02)."""
+    await with_password(client, people, people.ivan, GOOD)
+    for _ in range(5):
+        assert (await login(client, people.ivan.email, "wrong guess")).status_code == 401
+    hashing: PasswordHashing = db_app.state.auth_passwords
+    admitted = hashing.admitted
+    entered = 0
+
+    def counting_admitted():
+        nonlocal entered
+        entered += 1
+        return admitted()
+
+    hashing.admitted = counting_admitted  # type: ignore[method-assign]
+
+    response = await login(client, people.ivan.email, GOOD)
+
+    assert (response.status_code, response.json()["error_code"]) == (429, "RATE_LIMITED")
+    assert entered == 0
+
+
 async def test_an_account_closed_while_the_hash_runs_keeps_no_password(
     db_app: FastAPI, client: AsyncClient, people: People, db_session: AsyncSession
 ) -> None:
