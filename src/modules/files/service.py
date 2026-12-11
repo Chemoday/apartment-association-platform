@@ -1257,6 +1257,27 @@ async def janitor_tick(
         )
         if not locked:
             return None
+        to_purge = list(
+            await session.scalars(
+                select(StoredFile.id)
+                .where(StoredFile.purge_after <= now)
+                .order_by(StoredFile.purge_after)
+                .limit(PURGE_BATCH)
+            )
+        )
+        # Under the lock, which ends with this transaction (audit M-16): the blob first, then
+        # its row. A crash in between leaves the row, and the next round removes it (a missing
+        # blob is no error). Before the statements below, so the row locks they take are held
+        # only until the commit, not while the disk works.
+        for file_id in to_purge:
+            await asyncio.to_thread(disk.remove, file_id)
+        if to_purge:
+            result = await session.execute(
+                delete(StoredFile)
+                .where(StoredFile.id.in_(to_purge), StoredFile.purge_after <= now)
+                .execution_options(synchronize_session=False)
+            )
+            report.purged = result.rowcount or 0
         expired = await session.execute(
             update(StoredFile)
             .where(StoredFile.deleted_at.is_(None), StoredFile.delete_after <= now)
@@ -1289,27 +1310,9 @@ async def janitor_tick(
                 )
                 .execution_options(synchronize_session=False)
             )
-        to_purge = list(
-            await session.scalars(
-                select(StoredFile.id)
-                .where(StoredFile.purge_after <= now)
-                .order_by(StoredFile.purge_after)
-                .limit(PURGE_BATCH)
-            )
-        )
         await session.commit()
-    # The disk work outside the transaction: the blob first, then its row.
-    for file_id in to_purge:
-        await asyncio.to_thread(disk.remove, file_id)
-    if to_purge:
-        async with session_factory() as session:
-            result = await session.execute(
-                delete(StoredFile)
-                .where(StoredFile.id.in_(to_purge), StoredFile.purge_after <= now)
-                .execution_options(synchronize_session=False)
-            )
-            await session.commit()
-        report.purged = result.rowcount or 0
+    # Outside the lock: temporary files and the weekly comparison only touch what no round
+    # writes (files of the upload temp folder, blobs without a row older than a day).
     report.tmp_removed = await asyncio.to_thread(disk.clean_tmp, TMP_MAX_AGE)
     if await asyncio.to_thread(disk.reconcile_due, RECONCILE_EVERY):
         await _reconcile(session_factory, disk, report)

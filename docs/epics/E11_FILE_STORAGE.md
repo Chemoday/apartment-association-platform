@@ -189,8 +189,8 @@ network only the photo is retried.
   days later (`purge_after`) the blob is erased first and the row is deleted after it. This is
   the window for undoing a mistake.
 - **Background loop `files-janitor`**, after the pattern of `src/modules/auth/cleanup.py`
-  (hourly, the row work in one short transaction under an advisory lock, the disk work outside
-  the transaction): marks files past `delete_after`, erases what is past `purge_after`, removes
+  (hourly, the row work and the erasing of blobs in one short transaction under an advisory
+  lock, the temporary files and the weekly comparison after it): marks files past `delete_after`, erases what is past `purge_after`, removes
   temporary files older than an hour (`tmp/` is also emptied at startup); weekly it compares
   blobs with rows (a blob without a row and older than a day is removed, a row without a blob
   is reported as an error) and re-hashes a sample to detect disk corruption.

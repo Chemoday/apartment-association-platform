@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.communication.events import (
@@ -17,6 +17,7 @@ from src.modules.communication.events import (
     PostUnhidden,
 )
 from src.modules.communication.models import Comment, Post
+from src.modules.communication.service import CommunicationService
 from tests.communication.conftest import CommWorld
 from tests.communication.test_api import API, as_user, emergency, feed_ids, publish
 
@@ -510,3 +511,35 @@ async def test_late_records_and_hidden_items_keep_their_own_answer(
     assert late_hidden.json()["error_code"] == "POST_NOT_EDITABLE"
     assert late_thread.json()["error_code"] == "COMMENT_NOT_EDITABLE"
     assert (late_other.status_code, late_other.json()["error_code"]) == (403, "FORBIDDEN")
+
+
+async def test_a_comment_never_lands_on_a_topic_deleted_meanwhile(
+    api_client: AsyncClient,
+    world: CommWorld,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The board deletes the topic between the check and the write (audit M-10)."""
+    post = await topic(api_client, world.owner_14)
+    original = CommunicationService._visible_post
+
+    async def deleted_right_after(self, user, post_id, **options):
+        found = await original(self, user, post_id, **options)
+        await self.session.execute(
+            update(Post)
+            .where(Post.id == found.id)
+            .values(deleted_at=datetime.now(UTC), deleted_by_user_id=world.chairman.id)
+        )
+        return found
+
+    monkeypatch.setattr(CommunicationService, "_visible_post", deleted_right_after)
+
+    response = await api_client.post(
+        f"{API}/posts/{post['id']}/comments", json={"body": "Late"}, headers=as_user(world.board)
+    )
+
+    assert (response.status_code, response.json()["error_code"]) == (404, "POST_NOT_FOUND")
+    stored = await db_session.scalar(
+        select(func.count()).select_from(Comment).where(Comment.post_id == uuid.UUID(post["id"]))
+    )
+    assert stored == 0

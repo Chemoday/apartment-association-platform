@@ -538,7 +538,8 @@ the rows of `building-template` with the same options, refs `1, 2, ...` in order
   any), after the apartments and before the building meters.
 - `422 SETUP_DRAFT_INVALID` with `reason`: `INVALID_ENTRANCES` or `INVALID_METERS` (and
   `message`, the command's text), `NO_REGISTER_BLOCK` (no block yet: find the building first),
-  `REGISTER_EMPTY` (the block lists no apartment: draft by count); `404 REGISTRY_NOT_ENABLED`
+  `REGISTER_EMPTY` (the block lists no apartment: draft by count), `TOO_MANY_ROWS` (the draft
+  would have more than the 10000 rows `check` accepts: fewer meters or objects); `404 REGISTRY_NOT_ENABLED`
   for `REGISTER` without a provider of the building's country.
 
 #### `POST /api/v1/setup/draft/csv`
@@ -1490,7 +1491,7 @@ The owner of Apt 14 also owns parking space `1` (`APARTMENT_ONLY` on both): one 
 | `event_type` | Recipients | Mandatory |
 | :--- | :--- | :--- |
 | `EMERGENCY_PUBLISHED` | active users of the targeted apartments, plus the chairman and board members; one notification per person and channel; never the author | yes |
-| `EMERGENCY_RESOLVED` | one per `EMERGENCY_PUBLISHED` notification that was sent (same channel and device), filtered by preferences; never the person who resolved it | no |
+| `EMERGENCY_RESOLVED` | one per `EMERGENCY_PUBLISHED` notification that was sent or was being sent when the alert was resolved (same channel and device; one being sent may still be skipped, so rarely a "resolved" comes without its alert), filtered by preferences; never the person who resolved it | no |
 | `READING_DEADLINE` | active members with `can_submit_readings` of apartments where at least one active meter has no reading in the open period; sent between 09:00 and 21:00 local time, starting `READING_REMINDER_DAYS_BEFORE` (default 2) days before the deadline day; if that window is missed, the next window before `due_date` is used, and a message that would go out at night (a retry, an outage) waits for 09:00 local time, and after `due_date` nothing is sent; once per period: once reminders were stored, members who become reachable later are not reminded | no |
 | `PERIOD_REVIEW` | the chairman and accountants when a period moves to `REVIEW_BY_BOARD`, except the person who moved it | no |
 | `APARTMENT_MESSAGE` | a new thread or reply (`APARTMENT_THREAD`, section 4): the active members of the thread's apartment who see the thread, except the author. A board member who is also such a member gets only this one, once | no |
@@ -2492,7 +2493,8 @@ and makes e-mail 1 due to the subject.
 
 #### `GET /api/v1/auth/end-requests?status=PENDING&limit=50&offset=0` (a board member)
 `{"requests": [EndRequestView], "total": 3}`, newest first; `status` optional (`PENDING`,
-`CONFIRMED`, `REJECTED`, `CANCELLED`, `SUPERSEDED`, `RESTORED`).
+`CONFIRMED`, `REJECTED`, `CANCELLED`, `SUPERSEDED`, `RESTORED`); `limit` 1..200 (default 50),
+`offset` 0..100000.
 ```json
 {
   "request_id": "uuid", "membership_id": "uuid", "apartment_id": "uuid", "apartment_label": "Apt. 14",
@@ -2562,7 +2564,8 @@ applies. `409 UNDO_WINDOW_PASSED`, `409 NOT_UNDOABLE` (raised, or changed since)
   longer pending).
 
 #### `GET /api/v1/auth/membership-log?apartment_id=&limit=50&offset=0` (a board member)
-The log, newest first, paginated, optionally for one object:
+The log, newest first, paginated (`limit` 1..200, default 50; `offset` 0..100000), optionally
+for one object:
 ```json
 {
   "entries": [
@@ -3423,7 +3426,8 @@ A background job, every 10 minutes between 09:00 and 21:00 local time:
   - an **official notice** for a task with a `notice`: the board's title and text as written,
     plus a line with the planned date, to its target, `origin` `MAINTENANCE`. A target that is no
     longer valid: the notice is not published, `notice_failed` becomes `true`, and the board
-    topic says so; it is never retried.
+    topic says so; it is never retried, but a publication again after the date moved tries anew
+  (and clears `notice_failed` when it succeeds).
 - While the occurrence is overdue: the day after the due date (or at once when it was published
   late), then every `maintenance.overdue_reminder_days` days (section 9), a comment on the same
   board topic, "Still not done: overdue since {date} (reminder {n})". A board topic deleted

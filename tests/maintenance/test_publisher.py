@@ -441,3 +441,38 @@ async def test_nothing_is_published_while_nobody_is_on_the_board(
     somebody = await publisher.tick(now=at(due))
 
     assert (nobody.published, somebody.published) == (0, 1)
+
+
+async def test_a_notice_published_after_a_move_clears_its_failure(
+    api_client: AsyncClient,
+    db_session: AsyncSession,
+    publisher: Publisher,
+    world: MaintWorld,
+) -> None:
+    """A notice that failed once and is published after the date moved no longer reads as
+    failed (audit L-4)."""
+    due = local_today() + timedelta(days=10)
+    notice = {"title": "Works", "body": "Stairs.", "target_scope": "ENTRANCE", "target_entrance": 2}
+    task = await created(api_client, world.chairman, **calendar_task(due, notice=notice))
+    await db_session.execute(
+        update(Task).where(Task.id == uuid.UUID(task["id"])).values(notice_target_entrance=9)
+    )
+    await publisher.tick(now=at(due - timedelta(days=14)))  # fails: no entrance 9
+    await db_session.execute(
+        update(Task).where(Task.id == uuid.UUID(task["id"])).values(notice_target_entrance=2)
+    )
+    later = due + timedelta(days=30)
+    moved = await api_client.patch(
+        f"{API}/tasks/{task['id']}",
+        json={"next_due_date": later.isoformat()},
+        headers=as_user(world.chairman),
+    )
+    assert moved.status_code == 200, moved.text
+
+    await publisher.tick(now=at(later - timedelta(days=14)))
+
+    view = (
+        await api_client.get(f"{API}/tasks/{task['id']}", headers=as_user(world.chairman))
+    ).json()
+    assert view["current"]["notice_post_id"] is not None
+    assert view["current"]["notice_failed"] is False

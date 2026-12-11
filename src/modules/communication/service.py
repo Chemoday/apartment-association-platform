@@ -56,6 +56,7 @@ from src.modules.communication.policies import (
     edit_window_closed,
     is_deletable,
     may_address,
+    may_start_thread,
     post_editable_until,
     post_is_editable,
     sees_all_targets,
@@ -91,6 +92,7 @@ from src.modules.property.schemas import (
     first_object_in,
 )
 from src.modules.property.service import (
+    UNKNOWN_AUTHOR_BADGE,
     AudienceService,
     AuthorBadgeService,
     AuthorKey,
@@ -460,6 +462,15 @@ class CommunicationService:
             )
         if problem := target_problem(request.post_type, target):
             raise _invalid_target(problem)
+        if request.post_type == PostType.APARTMENT_THREAD:
+            (apartment_id,) = target.apartment_ids
+            is_member = user.membership_for(apartment_id) is not None
+            if not may_start_thread(user.building_role, is_member):
+                raise DomainError(
+                    status_code=403,
+                    error_code="FORBIDDEN",
+                    message="You can write to the board only from an apartment you belong to.",
+                )
         if missing := await self.audience.target_problem_in_building(user.building_id, target):
             message, extra = missing
             raise _invalid_target(message, **extra)
@@ -550,16 +561,18 @@ class CommunicationService:
         self.session.add(comment)
         await self.session.flush()
         # greatest(): a concurrent comment with a later time is never overwritten by this one.
-        # The update waits for a concurrent hide and re-reads the row, so a comment never lands
-        # on a topic the board hid meanwhile (the request rolls back with POST_HIDDEN).
+        # The update waits for a concurrent hide or delete and re-reads the row, so a comment
+        # never lands on a topic the board hid or deleted meanwhile (the request rolls back with
+        # POST_HIDDEN, or POST_NOT_FOUND as for any deleted topic).
         touched = await self.session.scalar(
             update(Post)
-            .where(Post.id == post.id, Post.hidden_at.is_(None))
+            .where(Post.id == post.id, Post.hidden_at.is_(None), Post.deleted_at.is_(None))
             .values(last_activity_at=func.greatest(Post.last_activity_at, comment.created_at))
             .returning(Post.id)
         )
         if touched is None:
-            raise _post_hidden()
+            deleted = await self.session.scalar(select(Post.deleted_at).where(Post.id == post.id))
+            raise _post_not_found() if deleted is not None else _post_hidden()
         if post.post_type == PostType.APARTMENT_THREAD:
             self._message_posted(post, comment.id, user.id, author_apartment_id)
         key = (user.id, author_apartment_id)
@@ -901,15 +914,9 @@ class CommunicationService:
     async def _check_new_thread(
         self, user: CurrentUserDTO, request: PostCreateRequest
     ) -> uuid.UUID | None:
-        """A thread goes to one apartment of the building (checked before): the board writes to
-        any of them, anyone else only from their own. Returns the author's apartment."""
+        """A thread goes to one apartment of the building, from the caller's own unless they are
+        the board (both checked with the target). Returns the author's apartment."""
         (apartment_id,) = request.target_apartment_ids or ()
-        if not sees_all_targets(user.building_role) and user.membership_for(apartment_id) is None:
-            raise DomainError(
-                status_code=403,
-                error_code="FORBIDDEN",
-                message="You can write to the board only from an apartment you belong to.",
-            )
         if not await self.people.has_active_members(apartment_id):
             raise DomainError(
                 status_code=422,
@@ -959,7 +966,8 @@ class CommunicationService:
         named = await self.badges.get_named_author_badges(
             building_id, (user_id for user_id, _ in keys)
         )
-        return {key: named[key[0]] for key in keys}
+        # An author not found in the building (never expected) is unknown, not a 500 (L-8).
+        return {key: named.get(key[0], UNKNOWN_AUTHOR_BADGE) for key in keys}
 
     @staticmethod
     def _as_themselves(requested: uuid.UUID | None) -> None:

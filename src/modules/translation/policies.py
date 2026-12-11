@@ -88,7 +88,11 @@ def answer_problem(sent: Mapping[str, str], answer: Mapping[str, str]) -> str | 
         ):
             return "LENGTH"
     source_total, answer_total = total_length(sent), total_length(answer)
-    if not MIN_RATIO <= answer_total / source_total <= MAX_RATIO:
+    # A few characters more or less are no sign (a short text may double): only a difference of
+    # LENGTH_CHECK_FROM characters or more is held to the ratio (audit L-2).
+    if abs(answer_total - source_total) >= LENGTH_CHECK_FROM and not (
+        MIN_RATIO <= answer_total / source_total <= MAX_RATIO
+    ):
         return "LENGTH"
     return None
 

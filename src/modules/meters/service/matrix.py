@@ -51,13 +51,11 @@ class ReadingMatrixService:
             )
         )
         apartments = await self.buildings.list_apartments(user.building_id)
-        # One query for every meter's history: the previous value and whether it has a start.
-        histories = await self.store.meter_histories([meter.id for meter in meters])
+        # One query for every meter's previous value (whether it has a start), not its history.
+        previous = await self.store.previous_of_meters(meters, period)
 
         def cell(meter: MeterDevice) -> MatrixMeter:
-            return self._matrix_cell(
-                meter, readings.get(meter.id), histories.previous_value(meter, period)
-            )
+            return self._matrix_cell(meter, readings.get(meter.id), previous[meter.id][0])
 
         rows = []
         for apartment in apartments:

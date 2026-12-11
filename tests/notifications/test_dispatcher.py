@@ -25,7 +25,7 @@ from src.modules.communication.schemas import PostCategory, TargetScope
 from src.modules.notifications import dispatcher as dispatcher_module
 from src.modules.notifications.dispatcher import Dispatcher, Outcome
 from src.modules.notifications.models import Delivery, Preference
-from src.modules.notifications.policies import MAX_ATTEMPTS, unsubscribe_token
+from src.modules.notifications.policies import DISPATCH_BATCH_SIZE, MAX_ATTEMPTS, unsubscribe_token
 from src.modules.notifications.service import NotificationsSubscriber
 from src.modules.property.models import ApartmentMembership, Building, User
 from src.modules.property.schemas import BuildingRole, Locale
@@ -1297,3 +1297,89 @@ async def test_a_cleared_false_alarm_is_not_sent(
     rows = await email_rows(db_session, event_type="ISSUE_URGENT")
     assert rows and {(r.status, r.error_code) for r in rows} == {("SKIPPED", "URGENT_CLEARED")}
     assert smtp_server.messages == []
+
+
+async def test_an_alert_on_its_way_when_resolved_still_gets_its_resolved_message(
+    api_client: AsyncClient,
+    world: NotifWorld,
+    email_settings: Settings,
+    db_session: AsyncSession,
+) -> None:
+    """The alert's e-mail is being sent (SENDING) as the board resolves it: it will arrive, so
+    its "resolved" must follow (audit M-12)."""
+    response = await api_client.put(
+        "/api/v1/notifications/preferences",
+        json={"preferences": [{"event_type": "EMERGENCY_RESOLVED", "channel": "email",
+                               "enabled": True}]},
+        headers=bearer(world.owner_14, email_settings),
+    )  # fmt: skip
+    assert response.status_code == 200, response.text
+    post_id, _ = await publish(api_client, world.chairman, email_settings)
+    await db_session.execute(
+        update(Delivery)
+        .where(Delivery.channel == "email", Delivery.user_id == world.owner_14.id)
+        .values(status="SENDING", lease_until=datetime.now(UTC) + timedelta(minutes=1))
+    )
+    await db_session.commit()
+
+    response = await api_client.post(
+        f"/api/v1/communication/emergencies/{post_id}/resolve",
+        headers=bearer(world.chairman, email_settings),
+    )
+
+    assert response.status_code == 200, response.text
+    resolved = await email_rows(db_session, event_type="EMERGENCY_RESOLVED")
+    assert {row.user_id for row in resolved} == {world.owner_14.id}
+
+
+class CountingChannel:
+    """Records the sends in flight and their order, each held until the next loop turns."""
+
+    name = "email"
+
+    def __init__(self) -> None:
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self.events: list[tuple[str, bool]] = []
+
+    async def send(self, message: OutgoingMessage) -> DeliveryResult:
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        self.events.append(("start", message.urgent))
+        for _ in range(3):  # let the other sends of the batch start meanwhile
+            await asyncio.sleep(0)
+        self.events.append(("end", message.urgent))
+        self.in_flight -= 1
+        return DeliveryResult(ok=True)
+
+
+async def test_a_batch_sends_its_emergencies_first_then_a_few_at_a_time(
+    db_app: FastAPI, world: NotifWorld, email_settings: Settings, db_session: AsyncSession
+) -> None:
+    """Ten sends one after another let one slow provider hold the batch for ten timeouts, while
+    the emergency of the next batch waited (audit M-12)."""
+    now = datetime.now(UTC)
+    for n in range(DISPATCH_BATCH_SIZE):
+        db_session.add(
+            Delivery(
+                user_id=world.owner_14.id, channel="email", event_type="PERIOD_REVIEW",
+                dedup_key=f"batch-order:{n}", subject_type="period", subject_id=uuid.uuid4(),
+                params={"period_code": "2026-11"}, locale="en", priority=0 if n < 2 else 1,
+                status="PENDING", attempts=0, next_attempt_at=now, created_at=now,
+            )
+        )  # fmt: skip
+    await db_session.commit()
+    channel = CountingChannel()
+    plugins = PluginRegistry(email_settings)
+    plugins.register_channel(channel)
+    dispatcher = Dispatcher(
+        lambda: db_app.state.notifications_session_factory, plugins, email_settings
+    )
+
+    assert await dispatcher.tick() == DISPATCH_BATCH_SIZE
+
+    assert channel.most_in_flight == dispatcher_module.MAX_PARALLEL_SENDS
+    first_other = channel.events.index(("start", False))
+    assert channel.events[:first_other].count(("end", True)) == 2, "emergencies end first"
+    sent = await email_rows(db_session, event_type="PERIOD_REVIEW")
+    assert {row.status for row in sent} == {"SENT"}

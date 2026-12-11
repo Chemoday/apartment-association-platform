@@ -667,7 +667,7 @@ class MaintenanceService:
                     ),
                     origin=PostOrigin.MAINTENANCE,
                 )
-                occurrence.notice_post_id = notice.id
+                occurrence.notice_post_id, occurrence.notice_failed = notice.id, False
             else:
                 occurrence.notice_failed = True
         # A republication after a move keeps the topic and says the new date on it.
