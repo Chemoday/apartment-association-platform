@@ -538,7 +538,8 @@ the rows of `building-template` with the same options, refs `1, 2, ...` in order
   any), after the apartments and before the building meters.
 - `422 SETUP_DRAFT_INVALID` with `reason`: `INVALID_ENTRANCES` or `INVALID_METERS` (and
   `message`, the command's text), `NO_REGISTER_BLOCK` (no block yet: find the building first),
-  `REGISTER_EMPTY` (the block lists no apartment: draft by count); `404 REGISTRY_NOT_ENABLED`
+  `REGISTER_EMPTY` (the block lists no apartment: draft by count), `TOO_MANY_ROWS` (the draft
+  would have more than the 10000 rows `check` accepts: fewer meters or objects); `404 REGISTRY_NOT_ENABLED`
   for `REGISTER` without a provider of the building's country.
 
 #### `POST /api/v1/setup/draft/csv`

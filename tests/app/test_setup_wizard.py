@@ -11,6 +11,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.filling import router as filling_router
 from src.app.filling.compare import RegisterWarningCode
 from src.app.filling.layout import ProblemCode
 from src.app.filling.service import SetupReason, SetupState, setup_status
@@ -505,3 +506,51 @@ def test_every_code_of_the_wizard_is_in_the_contract() -> None:
     ]
     missing = [str(code) for code in codes if f"`{code}`" not in section]
     assert missing == []
+
+
+# --- Resources (audit M-15) ----------------------------------------------------------------------
+
+
+async def test_no_transaction_is_held_while_the_file_arrives(
+    api_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow upload of up to 3 minutes must not keep a pooled connection in a transaction."""
+    _, chairman = await real_building(db_session)
+    held: list[bool] = []
+    real_read = filling_router.read_body
+
+    async def read_body(*args, **kwargs):
+        held.append(db_session.in_transaction())
+        return await real_read(*args, **kwargs)
+
+    monkeypatch.setattr(filling_router, "read_body", read_body)
+    data = "apartment;entrance;area_m2;resource\r\n14;1;45,36;COLD_WATER\r\n"
+
+    response = await api_client.post(
+        f"{API}/csv",
+        headers={**as_user(chairman), "Content-Type": "text/csv"},
+        content=data.encode("utf-8"),
+    )
+
+    assert response.status_code == 200, response.text
+    assert held == [False]
+
+
+async def test_a_draft_longer_than_the_check_accepts_is_refused(
+    api_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """The check takes at most MAX_ROWS rows: a draft must never offer more."""
+    _, chairman = await real_building(db_session)
+
+    response = await api_client.post(
+        f"{API}/draft",
+        headers=as_user(chairman),
+        json={"source": "COUNT", "apartments": 1000,
+              "meters": "COLD_WATER:4,HOT_WATER:4,ELECTRICITY:3"},
+    )  # fmt: skip
+
+    assert response.status_code == 422, response.status_code
+    assert (response.json()["error_code"], response.json()["reason"]) == (
+        "SETUP_DRAFT_INVALID",
+        "TOO_MANY_ROWS",
+    )

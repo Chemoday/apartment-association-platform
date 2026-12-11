@@ -880,7 +880,8 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
 - **Errors of the steps:** `422 SETUP_DRAFT_INVALID` by `reason` (`INVALID_ENTRANCES`,
   `INVALID_METERS` at their field with the `message`; `NO_REGISTER_BLOCK` "Find the building in
   the register first"; `REGISTER_EMPTY` "The register lists no apartments for this building;
-  enter their number"); `422 INVALID_FILE` by `reason` and `row` ("The file is not UTF-8: save
+  enter their number"; `TOO_MANY_ROWS` "The draft would have more than 10000 rows: choose fewer
+  meters, parking spaces or garages"); `422 INVALID_FILE` by `reason` and `row` ("The file is not UTF-8: save
   it as CSV UTF-8", "Row 7 has 9 cells instead of 11", "Row 7 has a cell longer than 200
   characters", ...); `413 FILE_TOO_LARGE` "The file is larger than 5 MB" (refuse it in the
   browser first, by `file.size`); `404 REGISTRY_NOT_ENABLED` hide the register option.

@@ -65,8 +65,10 @@ from src.app.filling.service import (
 )
 from src.app.filling.template import (
     MAX_FILE_BYTES,
+    MAX_ROWS,
     FileProblem,
     TemplateError,
+    TemplateRead,
     TemplateRow,
     read_template_report,
     write_template,
@@ -220,7 +222,12 @@ async def _draft(
     objects = object_rows(ObjectKind.PARKING, body.parking) + object_rows(
         ObjectKind.GARAGE, body.garages
     )
-    return template_rows(apartments, entrances, meters, body.building_meters, objects), left_out
+    rows = template_rows(apartments, entrances, meters, body.building_meters, objects)
+    if len(rows) > MAX_ROWS:  # the check would refuse them: never offer a draft it cannot take
+        raise _draft_invalid(
+            "TOO_MANY_ROWS", f"The draft has {len(rows)} rows; at most {MAX_ROWS} can be checked."
+        )
+    return rows, left_out
 
 
 @router.post("/draft", response_model=DraftResponse, responses=error_responses(_DRAFT_ERRORS))
@@ -261,6 +268,18 @@ def _invalid_file(error: TemplateError) -> DomainError:
     )
 
 
+def _read_file(data: bytes) -> TemplateRead:
+    read = read_template_report(data)
+    for row in read.rows:
+        if any(len(cell) > MAX_CELL_LENGTH for cell in row.cells.values()):
+            raise TemplateError(
+                f"row {row.ref}: a cell longer than {MAX_CELL_LENGTH} characters",
+                FileProblem.CELL_TOO_LONG,
+                row.ref,
+            )
+    return read
+
+
 @router.post(
     "/csv",
     response_model=CsvResponse,
@@ -284,21 +303,14 @@ def _invalid_file(error: TemplateError) -> DomainError:
 async def upload_csv(request: Request, session: DbSession, user: Chairman) -> CsvResponse:
     """The chairman's own file, read like `import-building` reads it; nothing checked yet."""
     await _open(session, user)
+    # No transaction (and no pooled connection) is held while a slow upload arrives (M-15).
+    await session.commit()
     # The transport as for every upload (section 12): Content-Length first, then a capped read.
     data = await read_body(request, declared_length(request, MAX_FILE_BYTES), MAX_FILE_BYTES)
     try:
-        read = read_template_report(data)
+        read = await run_in_threadpool(_read_file, data)  # 5 MiB: off the event loop
     except TemplateError as error:
         raise _invalid_file(error) from None
-    for row in read.rows:
-        if any(len(cell) > MAX_CELL_LENGTH for cell in row.cells.values()):
-            raise _invalid_file(
-                TemplateError(
-                    f"row {row.ref}: a cell longer than {MAX_CELL_LENGTH} characters",
-                    FileProblem.CELL_TOO_LONG,
-                    row.ref,
-                )
-            )
     return CsvResponse(
         rows=[SetupRow(ref=row.ref, cells=row.cells) for row in read.rows],
         ignored_columns=read.ignored_columns,
