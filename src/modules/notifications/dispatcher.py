@@ -3,8 +3,9 @@
 Protocol (docs/ARCHITECTURE.md 3.3):
 1. a short transaction claims up to DISPATCH_BATCH_SIZE due rows with FOR UPDATE SKIP LOCKED and
    a lease (status SENDING, attempts + 1); expired leases at the last attempt become FAILED;
-2. send-time checks and rendering read in a second short session; the sends then run one after
-   another with no transaction open;
+2. send-time checks and rendering read in a second short session; the sends then run with no
+   transaction open, at most MAX_PARALLEL_SENDS at a time, so one slow provider cannot hold the
+   whole batch (and the emergency claimed by the next one) for ten timeouts in a row;
 3. a third transaction records each result, fenced on status and attempts, so a worker that lost
    its lease cannot overwrite the row another worker took over.
 Delivery is at least once: a crash after a send but before step 3 sends that message again.
@@ -82,6 +83,8 @@ _revoked_bindings = _meter.create_counter(
 DISPATCH_INTERVAL_SECONDS = 5.0
 # One send as a whole (a plugin's own timeout is per protocol step), so a batch fits in the lease.
 SEND_TIMEOUT_SECONDS = 10.0
+# Sends of one batch at once: a batch of DISPATCH_BATCH_SIZE takes at most two send timeouts.
+MAX_PARALLEL_SENDS = 5
 
 
 def _now() -> datetime:
@@ -207,7 +210,22 @@ class Dispatcher:
         # Read only; the session is closed before sending, so no transaction stays open.
         async with self._session() as session:
             prepared = [await self._prepare_isolated(session, row, clock()) for row in claimed]
-        results = [(item.row, item.outcome or await self._send(item)) for item in prepared]
+        slots = asyncio.Semaphore(MAX_PARALLEL_SENDS)
+
+        async def outcome_of(item: _Prepared) -> Outcome:
+            if item.outcome is not None:
+                return item.outcome
+            async with slots:
+                return await self._send(item)
+
+        # Emergencies (priority 0) go out before the rest of the batch starts.
+        results: list[tuple[Claimed, Outcome]] = []
+        for group in (
+            [item for item in prepared if item.row.priority == 0],
+            [item for item in prepared if item.row.priority != 0],
+        ):
+            outcomes = await asyncio.gather(*(outcome_of(item) for item in group))
+            results += [(item.row, outcome) for item, outcome in zip(group, outcomes, strict=True)]
         # One short transaction per result, so a failing update never resends the whole batch.
         for row, outcome in results:
             try:

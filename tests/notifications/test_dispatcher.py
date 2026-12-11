@@ -25,7 +25,7 @@ from src.modules.communication.schemas import PostCategory, TargetScope
 from src.modules.notifications import dispatcher as dispatcher_module
 from src.modules.notifications.dispatcher import Dispatcher, Outcome
 from src.modules.notifications.models import Delivery, Preference
-from src.modules.notifications.policies import MAX_ATTEMPTS, unsubscribe_token
+from src.modules.notifications.policies import DISPATCH_BATCH_SIZE, MAX_ATTEMPTS, unsubscribe_token
 from src.modules.notifications.service import NotificationsSubscriber
 from src.modules.property.models import ApartmentMembership, Building, User
 from src.modules.property.schemas import BuildingRole, Locale
@@ -1330,3 +1330,56 @@ async def test_an_alert_on_its_way_when_resolved_still_gets_its_resolved_message
     assert response.status_code == 200, response.text
     resolved = await email_rows(db_session, event_type="EMERGENCY_RESOLVED")
     assert {row.user_id for row in resolved} == {world.owner_14.id}
+
+
+class CountingChannel:
+    """Records the sends in flight and their order, each held until the next loop turns."""
+
+    name = "email"
+
+    def __init__(self) -> None:
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self.events: list[tuple[str, bool]] = []
+
+    async def send(self, message: OutgoingMessage) -> DeliveryResult:
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        self.events.append(("start", message.urgent))
+        for _ in range(3):  # let the other sends of the batch start meanwhile
+            await asyncio.sleep(0)
+        self.events.append(("end", message.urgent))
+        self.in_flight -= 1
+        return DeliveryResult(ok=True)
+
+
+async def test_a_batch_sends_its_emergencies_first_then_a_few_at_a_time(
+    db_app: FastAPI, world: NotifWorld, email_settings: Settings, db_session: AsyncSession
+) -> None:
+    """Ten sends one after another let one slow provider hold the batch for ten timeouts, while
+    the emergency of the next batch waited (audit M-12)."""
+    now = datetime.now(UTC)
+    for n in range(DISPATCH_BATCH_SIZE):
+        db_session.add(
+            Delivery(
+                user_id=world.owner_14.id, channel="email", event_type="PERIOD_REVIEW",
+                dedup_key=f"batch-order:{n}", subject_type="period", subject_id=uuid.uuid4(),
+                params={"period_code": "2026-11"}, locale="en", priority=0 if n < 2 else 1,
+                status="PENDING", attempts=0, next_attempt_at=now, created_at=now,
+            )
+        )  # fmt: skip
+    await db_session.commit()
+    channel = CountingChannel()
+    plugins = PluginRegistry(email_settings)
+    plugins.register_channel(channel)
+    dispatcher = Dispatcher(
+        lambda: db_app.state.notifications_session_factory, plugins, email_settings
+    )
+
+    assert await dispatcher.tick() == DISPATCH_BATCH_SIZE
+
+    assert channel.most_in_flight == dispatcher_module.MAX_PARALLEL_SENDS
+    first_other = channel.events.index(("start", False))
+    assert channel.events[:first_other].count(("end", True)) == 2, "emergencies end first"
+    sent = await email_rows(db_session, event_type="PERIOD_REVIEW")
+    assert {row.status for row in sent} == {"SENT"}
