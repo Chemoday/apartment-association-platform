@@ -15,7 +15,7 @@ from src.core.security import DEMO_USER_HEADER
 from src.modules.meters.events import MeterReadingSubmitted, ReadingPeriodStatusChanged
 from src.modules.meters.models import MeterDevice, MeterReading, MeterReadingLog, ReadingPeriod
 from src.modules.meters.schemas import MeterUnit, PeriodStatus, ReadingSource, ResourceType
-from src.modules.property.models import ApartmentMembership
+from src.modules.property.models import Apartment, ApartmentMembership
 from src.modules.property.schemas import BuildingRole
 from tests.db_utils import failing_commit
 from tests.factories import (
@@ -877,25 +877,57 @@ async def test_whitespace_reason_counts_as_missing(
     assert response.json()["error_code"] == "REASON_REQUIRED"
 
 
-async def test_staff_who_live_in_the_building_submit_as_residents_while_open(
+async def test_staff_who_live_in_the_building_always_submit_as_the_board(
     api_client: AsyncClient, db_session: AsyncSession, world: MetersWorld
 ) -> None:
-    apartment_id = world.meter_14.apartment_id
-    await db_session.execute(
-        ApartmentMembership.__table__.insert().values(
-            id=uuid.uuid4(),
-            apartment_id=apartment_id,
-            user_id=world.chairman.id,
-            relation_type="OWNER",
-        )
-    )
+    """Owner decision 2026-12-11 (audit M-9): the board role wins in the own apartment too."""
+    apartment = await db_session.get(Apartment, world.meter_14.apartment_id)
+    await create_membership(db_session, world.chairman, apartment, started_at=LONG_AGO)
 
     open_period = await submit(api_client, world.chairman, world.meter_14, "120.000")
-    await set_status(api_client, world.chairman, "REVIEW_BY_BOARD")
-    in_review = await submit(api_client, world.chairman, world.meter_14, "121.000", reason="Fix")
 
-    assert open_period.json()["source"] == "RESIDENT"
-    assert in_review.json()["source"] == "ADMIN_OVERRIDE"
+    assert open_period.json()["source"] == "ADMIN_OVERRIDE"
+
+
+async def test_a_chairman_who_lives_there_corrects_a_board_value_of_their_apartment(
+    api_client: AsyncClient, world: MetersWorld, db_session: AsyncSession
+) -> None:
+    """Before, the chairman wrote there as a resident and got READING_SET_BY_BOARD (M-9)."""
+    apartment = await db_session.get(Apartment, world.meter_14.apartment_id)
+    await create_membership(db_session, world.chairman, apartment, started_at=LONG_AGO)
+    await submit(api_client, world.owner_14, world.meter_14, "120.000")
+    await set_status(api_client, world.chairman, "REVIEW_BY_BOARD")
+    await submit(api_client, world.accountant, world.meter_14, "121.000", reason="Photo")
+    await set_status(api_client, world.chairman, "OPEN_FOR_RESIDENTS")
+
+    corrected = await submit(api_client, world.chairman, world.meter_14, "122.000", reason="Again")
+
+    assert corrected.status_code == 200, corrected.text
+    assert corrected.json()["source"] == "ADMIN_OVERRIDE"
+
+
+async def test_a_co_resident_cannot_overwrite_the_chairmans_own_reading(
+    api_client: AsyncClient, world: MetersWorld, db_session: AsyncSession
+) -> None:
+    """Before, the chairman's value stayed a resident's, which a co-resident could replace (M-9);
+    a change of an existing reading needs a reason now, as for any board correction."""
+    apartment = await db_session.get(Apartment, world.meter_14.apartment_id)
+    await create_membership(db_session, world.chairman, apartment, started_at=LONG_AGO)
+    await submit(api_client, world.owner_14, world.meter_14, "120.000")
+
+    without_reason = await submit(api_client, world.chairman, world.meter_14, "121.000")
+    corrected = await submit(api_client, world.chairman, world.meter_14, "121.000", reason="Fix")
+    overwritten = await submit(api_client, world.owner_14, world.meter_14, "125.000")
+
+    assert (without_reason.status_code, without_reason.json()["error_code"]) == (
+        422,
+        "REASON_REQUIRED",
+    )
+    assert corrected.json()["source"] == "ADMIN_OVERRIDE"
+    assert (overwritten.status_code, overwritten.json()["error_code"]) == (
+        409,
+        "READING_SET_BY_BOARD",
+    )
 
 
 async def test_board_entry_for_an_apartment_in_an_open_period(

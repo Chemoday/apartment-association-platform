@@ -322,7 +322,7 @@ async def test_a_chairman_living_in_the_building_writes_as_the_board_outside_the
     assert board.json()["source"] == "ADMIN_OVERRIDE"
 
 
-async def test_a_chairman_living_in_the_building_submits_the_target_as_a_resident(
+async def test_a_chairman_living_in_the_building_submits_the_target_as_the_board(
     api_client: AsyncClient,
     db_session: AsyncSession,
     world: MetersWorld,
@@ -336,7 +336,7 @@ async def test_a_chairman_living_in_the_building_submits_the_target_as_a_residen
 
     own = await submit(api_client, world.chairman, world.meter_5, "2026-10", "12")
     assert own.status_code == 200, own.text
-    assert own.json()["source"] == "RESIDENT"
+    assert own.json()["source"] == "ADMIN_OVERRIDE"  # owner decision 2026-12-11 (M-9)
 
 
 async def test_staff_are_not_limited_to_the_target(
