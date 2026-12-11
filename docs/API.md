@@ -6,7 +6,7 @@ All responses include `X-Trace-Id` header populated by OpenTelemetry middleware 
 - Every endpoint lists its error statuses, and each status lists its possible `error_code` values. All errors use the `ErrorResponse` schema (section 0).
 - Meter values are strings with a pattern in both directions (`"1254.100"`); numbers are rejected.
 - TypeScript types: `npx openapi-typescript docs/openapi.json -o src/api/schema.ts`.
-- Interactive docs of a running instance: `/docs` (Swagger UI) and `/openapi.json`.
+- Interactive docs of a running instance: `/docs` (Swagger UI), `/redoc` and `/openapi.json`, only where `ENVIRONMENT` is `local`, `dev` or `test`; elsewhere they answer `404` and the contract is this file and `docs/openapi.json`.
 - After any API change, regenerate the file with `uv run python -m src.app.openapi`; `tests/app/test_openapi.py` fails while it is out of date.
 
 ## 0. Authentication & Error Format

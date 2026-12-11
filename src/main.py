@@ -13,7 +13,7 @@ from src.app.demo import router as demo_router
 from src.app.filling.router import router as setup_router
 from src.app.pulse import router as pulse_router
 from src.core.body_limit import BodyLimitMiddleware
-from src.core.config import Settings, get_settings
+from src.core.config import NON_PRODUCTION_ENVIRONMENTS, Settings, get_settings
 from src.core.database import async_session_factory, engine
 from src.core.domain_events import run_relay_loop
 from src.core.event_bus import InMemoryEventBus
@@ -203,7 +203,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(level=settings.LOG_LEVEL, json_logs=settings.LOG_JSON)
 
-    app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, lifespan=lifespan)
+    # The interactive docs and the live contract only where nobody depends on the installation
+    # (audit LOW 1, DOS-09): the page loads Swagger from a CDN, and the contract is 370 KB built
+    # on request. The frontend works against the committed docs/openapi.json.
+    docs = settings.ENVIRONMENT in NON_PRODUCTION_ENVIRONMENTS
+    app = FastAPI(
+        title=settings.APP_NAME,
+        version=settings.APP_VERSION,
+        lifespan=lifespan,
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
+    )
     app.state.settings = settings
     # One event bus per app instance: handlers subscribed here never leak into another app.
     app.state.event_bus = InMemoryEventBus()

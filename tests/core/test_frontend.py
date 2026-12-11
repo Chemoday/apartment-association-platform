@@ -21,8 +21,10 @@ def dist(tmp_path: Path) -> Path:
     return tmp_path
 
 
-async def client_for(dist_dir: Path) -> AsyncClient:
-    settings = Settings(**{**get_settings().model_dump(), "FRONTEND_DIST_DIR": str(dist_dir)})
+async def client_for(dist_dir: Path, **overrides: object) -> AsyncClient:
+    settings = Settings(
+        **{**get_settings().model_dump(), "FRONTEND_DIST_DIR": str(dist_dir), **overrides}
+    )
     return AsyncClient(transport=ASGITransport(app=create_app(settings)), base_url="http://test")
 
 
@@ -89,3 +91,28 @@ async def test_without_a_build_the_backend_is_api_only(tmp_path: Path) -> None:
 
     assert response.status_code == 404
     assert response.json()["error_code"] == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("environment", ["prod", "staging"])
+async def test_the_docs_and_the_live_contract_are_not_served_in_production(
+    dist: Path, environment: str
+) -> None:
+    """The page loads Swagger from a CDN; the contract stays in docs/openapi.json (audit LOW 1)."""
+    production = {
+        "ENVIRONMENT": environment,
+        "DEMO_MODE_ENABLED": False,
+        "AUTH_ALLOW_SESSIONLESS_TOKENS": False,
+        "FILES_IN_DEMO": False,
+    }
+    async with await client_for(dist, **production) as client:
+        answers = [await client.get(path) for path in ("/docs", "/redoc", "/openapi.json")]
+
+    assert [answer.status_code for answer in answers] == [404, 404, 404]
+    assert all(answer.json()["error_code"] == "NOT_FOUND" for answer in answers)
+
+
+async def test_the_docs_are_served_in_dev(dist: Path) -> None:
+    async with await client_for(dist, ENVIRONMENT="dev") as client:
+        contract = await client.get("/openapi.json")
+
+    assert contract.status_code == 200 and "paths" in contract.json()
