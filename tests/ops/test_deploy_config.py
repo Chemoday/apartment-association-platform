@@ -950,3 +950,10 @@ def test_the_load_test_target_writes_the_same_secrets() -> None:
     target = (DEPLOY.parent / "tests" / "load" / "target.sh").read_text()
     listed = re.search(r"for name in ([A-Z0-9_ \\\n]+); do", target).group(1)
     assert set(listed.replace("\\", " ").split()) == SECRET_NAMES
+
+
+def test_the_base_images_of_the_backend_image_are_pinned_by_digest() -> None:
+    """A tag can be moved to another image (audit M-8)."""
+    dockerfile = (DEPLOY.parent / "Dockerfile").read_text()
+    bases = re.findall(r"^FROM\s+(\S+)", dockerfile, re.M)
+    assert bases and all(re.search(r"@sha256:[0-9a-f]{64}$", base) for base in bases), bases
