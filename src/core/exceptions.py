@@ -42,13 +42,14 @@ def not_found(error_code: str, message: str) -> DomainError:
     return DomainError(status_code=404, error_code=error_code, message=message)
 
 
+def error_payload(exc: DomainError) -> dict[str, Any]:
+    return {"error_code": exc.error_code, "message": exc.message, **exc.extra}
+
+
 async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
-    payload = {
-        "error_code": exc.error_code,
-        "message": exc.message,
-        **exc.extra,
-    }
-    return JSONResponse(status_code=exc.status_code, content=payload, headers=exc.headers)
+    return JSONResponse(
+        status_code=exc.status_code, content=error_payload(exc), headers=exc.headers
+    )
 
 
 async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -79,18 +80,24 @@ async def http_error_handler(request: Request, exc: StarletteHTTPException) -> J
 
 
 async def send_error(
-    send: Send, status: int, payload: dict[str, Any], *, close: bool = False
+    send: Send,
+    status: int,
+    payload: dict[str, Any],
+    *,
+    close: bool = False,
+    headers: dict[str, str] | None = None,
 ) -> None:
     """An error in the format above, sent by a plain ASGI middleware before any route runs;
     `close` ends the connection (a body that is not read)."""
     body = json.dumps(payload).encode()
-    headers = [
+    raw_headers = [
         (b"content-type", b"application/json"),
         (b"content-length", str(len(body)).encode()),
+        *((name.lower().encode(), value.encode()) for name, value in (headers or {}).items()),
     ]
     if close:
-        headers.append((b"connection", b"close"))
-    await send({"type": "http.response.start", "status": status, "headers": headers})
+        raw_headers.append((b"connection", b"close"))
+    await send({"type": "http.response.start", "status": status, "headers": raw_headers})
     await send({"type": "http.response.body", "body": body})
 
 

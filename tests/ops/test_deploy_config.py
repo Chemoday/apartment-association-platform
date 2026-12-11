@@ -132,7 +132,7 @@ def test_edge_limits_request_bodies_and_raises_them_only_on_upload_routes() -> N
 
     assert re.findall(r"max_size (\S+)", site_rules) == ["4MB", "20MB", "8MB", "2MB", "1MB"]
     assert "path_regexp ^/api/v1/issues/[^/]+/photos$" in site_rules
-    assert "path /api/v1/setup/*" in site_rules
+    assert "path_regexp ^/api/v1/setup/(csv|check|apply)$" in site_rules
     # Every environment of both kinds of server goes through the same limits and timeouts.
     for edge in (caddyfile, site):
         assert "max_size" not in edge

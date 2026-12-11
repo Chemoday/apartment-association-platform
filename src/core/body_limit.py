@@ -8,33 +8,91 @@ answered `413 REQUEST_TOO_LARGE` before any route reads it, so nobody can make t
 gigabytes in memory. The upload routes check their bodies themselves (a `Content-Length` first,
 then a capped read, with their own errors such as `FILE_TOO_LARGE`), so they are left to it. The
 table equals the edge's (tests/core/test_body_limit.py).
+
+FastAPI reads and parses a JSON body before the dependencies that check the caller, so the
+routes marked `signed_in` (the setup wizard, the bulk invitations) refuse a body without a
+validly signed access token (or, in demo mode, the demo header) before reading it: no
+anonymous client makes the process hold and parse megabytes (audit DOS-01). The session itself is
+checked by the route, as always.
 """
 
 import re
+from typing import NamedTuple
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from src.core.exceptions import send_error
+from src.core.config import Settings, get_settings
+from src.core.exceptions import DomainError, error_payload, send_error
+from src.core.security import DEMO_USER_HEADER, decode_access_token
 
 DEFAULT_LIMIT = 1_000_000  # bytes, decimal like Caddy's "1MB"
-# (method, path, limit, the route checks its body itself): the routes the edge allows more, in
-# the edge's order.
-ROUTE_LIMITS: tuple[tuple[str, re.Pattern[str], int, bool], ...] = (
-    ("POST", re.compile(r"/api/v1/issues/[^/]+/photos"), 4_000_000, True),
-    ("POST", re.compile(r"/api/v1/documents"), 20_000_000, True),
+
+
+class RouteLimit(NamedTuple):
+    method: str
+    path: re.Pattern[str]
+    limit: int
+    self_checked: bool  # the route checks its body itself: the middleware leaves it alone
+    signed_in: bool  # a body is refused unread without a signed-in caller (audit DOS-01)
+
+
+# The routes the edge allows more, in the edge's order. A new route with a raised limit decides
+# `signed_in` here: True for a route whose body FastAPI would parse before checking the caller.
+ROUTE_LIMITS: tuple[RouteLimit, ...] = (
+    RouteLimit("POST", re.compile(r"/api/v1/issues/[^/]+/photos"), 4_000_000, True, False),
+    RouteLimit("POST", re.compile(r"/api/v1/documents"), 20_000_000, True, False),
     # The spreadsheet upload checks itself too (5 MiB), but the rows of check and apply are JSON.
-    ("POST", re.compile(r"/api/v1/setup/.*"), 8_000_000, False),
+    RouteLimit("POST", re.compile(r"/api/v1/setup/(csv|check|apply)"), 8_000_000, False, True),
     # A list of up to 1 MiB of text inside JSON (docs/API.md section 7, bulk invitations).
-    ("POST", re.compile(r"/api/v1/auth/invitations/bulk(/preview)?"), 2_000_000, False),
+    RouteLimit(
+        "POST", re.compile(r"/api/v1/auth/invitations/bulk(/preview)?"), 2_000_000, False, True
+    ),
 )
+
+
+def _route(method: str, path: str) -> RouteLimit | None:
+    return next(
+        (route for route in ROUTE_LIMITS if method == route.method and route.path.fullmatch(path)),
+        None,
+    )
 
 
 def body_limit(method: str, path: str) -> int | None:
     """The limit the middleware enforces; None for an upload route that checks itself."""
-    for route_method, pattern, limit, self_checked in ROUTE_LIMITS:
-        if method == route_method and pattern.fullmatch(path):
-            return None if self_checked else limit
-    return DEFAULT_LIMIT
+    route = _route(method, path)
+    if route is None:
+        return DEFAULT_LIMIT
+    return None if route.self_checked else route.limit
+
+
+def needs_sign_in(method: str, path: str) -> bool:
+    """Whether a body of the route is refused unread unless the request carries a signed-in
+    caller."""
+    route = _route(method, path)
+    return route is not None and route.signed_in
+
+
+def _not_signed_in(scope: Scope) -> DomainError | None:
+    """The 401 of a request with neither a validly signed access token nor, in demo mode, the
+    demo header; None when it has one."""
+    app = scope.get("app")
+    settings: Settings = getattr(getattr(app, "state", None), "settings", None) or get_settings()
+    headers = dict(scope.get("headers", []))
+    scheme, _, token = headers.get(b"authorization", b"").decode("latin-1").partition(" ")
+    if scheme.lower() == "bearer" and token:
+        try:
+            decode_access_token(token.strip(), settings)
+        except DomainError as error:
+            return error
+        return None
+    if settings.DEMO_MODE_ENABLED and DEMO_USER_HEADER.lower().encode() in headers:
+        return None
+    return DomainError(
+        401,
+        "NOT_AUTHENTICATED",
+        "Authentication is required.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def _declared(scope: Scope) -> int | None:
@@ -61,10 +119,15 @@ class BodyLimitMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = body_limit(scope["method"], scope["path"])
-        if limit is None:
+        route = _route(scope["method"], scope["path"])
+        # The sign-in first: a route that checks its own body may still want it.
+        if route is not None and route.signed_in and (error := _not_signed_in(scope)) is not None:
+            await send_error(send, 401, error_payload(error), close=True, headers=error.headers)
+            return
+        if route is not None and route.self_checked:
             await self.app(scope, receive, send)
             return
+        limit = route.limit if route is not None else DEFAULT_LIMIT
         declared = _declared(scope)
         if declared is not None and declared > limit:
             await _refuse(send, limit)

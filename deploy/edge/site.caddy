@@ -45,9 +45,10 @@ handle @aap_document_upload {
 }
 
 # The setup wizard (E13 R7): the chairman's spreadsheet (5 MiB) and up to 10000 rows as JSON.
+# Only the routes that carry them; a draft's request is small.
 @aap_building_setup {
 	method POST
-	path /api/v1/setup/*
+	path_regexp ^/api/v1/setup/(csv|check|apply)$
 }
 handle @aap_building_setup {
 	request_body {

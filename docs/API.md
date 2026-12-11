@@ -49,8 +49,8 @@ the whole number. A number without `+`, or one that cannot exist, is
 (docs/DEPLOYMENT.md, "Resource limits and disk hygiene") accepts at most **1 MB** (1,000,000
 bytes) of request body on every route, and more only on upload routes (4 MB for
 `POST /api/v1/issues/{id}/photos`, 20 MB for `POST /api/v1/documents`, epic E11) and on the
-setup wizard (8 MB for every `POST /api/v1/setup/...`, epic E13 R7: the chairman's spreadsheet
-and up to 10000 rows) and on the bulk invitations (2 MB for `POST
+setup wizard (8 MB for `POST /api/v1/setup/csv`, `.../check` and `.../apply`, epic E13 R7: the
+chairman's spreadsheet and up to 10000 rows) and on the bulk invitations (2 MB for `POST
 /api/v1/auth/invitations/bulk` and `.../bulk/preview`, so their list of 1 MiB fits in its JSON). A
 larger body is cut off at the limit and answered
 `413` with an **empty, non-JSON body** (no `error_code`, no `trace_id`), because the backend never
@@ -62,6 +62,12 @@ is answered `413 REQUEST_TOO_LARGE` with the usual JSON and `max_bytes`, before 
 it; the photo and document uploads keep their own checks and errors (`FILE_TOO_LARGE`, section
 12). Behind the edge the edge's bare `413` comes first; the backend's limit only matters where
 the backend is reached directly.
+
+**A large JSON body needs a sign-in first.** On the setup routes and the bulk invitations above,
+a request without a validly signed access token (or, in demo mode, `X-Demo-User-Id`) is answered
+`401 NOT_AUTHENTICATED` (`INVALID_TOKEN` for a token that is not valid) before its body is read,
+so nobody who is not signed in can make the server read and parse megabytes. The session and the
+role are checked by the route as before.
 
 Section 12 (uploaded files) adds `UPLOAD_INTERRUPTED` (400), `UPLOADS_DISABLED` (403),
 `UPLOAD_TIMEOUT` (408),
