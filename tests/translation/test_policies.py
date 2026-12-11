@@ -129,3 +129,22 @@ async def test_a_failed_leader_releases_the_key() -> None:
         raise ValueError
     with flights.lead("k"):
         pass
+
+
+# "Fine, all clear" in Russian (texts below MIN_CHARS letters are never sent at all).
+RU_CLEAR = (
+    "\u0425\u043e\u0440\u043e\u0448\u043e, "
+    "\u0432\u0441\u0451 \u043f\u043e\u043d\u044f\u0442\u043d\u043e"
+)
+
+
+@pytest.mark.parametrize(
+    ("sent", "answer"),
+    [
+        ({"title": "Selge"}, {"title": RU_CLEAR}),
+        ({"body": "Aitäh!"}, {"body": "Thank you very much!"}),
+    ],
+)
+def test_a_short_text_may_grow_by_a_few_characters(sent: dict, answer: dict) -> None:
+    """The whole text's ratio refused short texts that grew a little (audit L-2)."""
+    assert answer_problem(sent, answer) is None
