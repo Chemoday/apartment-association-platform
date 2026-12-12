@@ -413,6 +413,7 @@ check_forward() {  # <version asked for>
 # commit; for a commit its source archive. Only deploy/, install/ and VERSION are kept.
 fetch_release() {
     install -d -m 755 "$AAP_ROOT" "$AAP_ROOT/releases"
+    restore_aside
     if [[ -z "$REF" ]]; then
         fetch_version
         return 0
@@ -540,8 +541,16 @@ keep_release_parts() {  # <downloaded directory>
         ! -name release.json ! -name IMAGE_DIGEST -exec rm -rf -- {} +
 }
 
-# The old directory is moved aside before the new one takes its place, and removed only then: a
-# run stopped halfway never leaves the release missing.
+# The old directory is moved aside before the new one takes its place, and removed only then:
+# nothing is lost when a run stops halfway (the next one puts an aside release back).
+restore_aside() {
+    local lone
+    [[ -n "$REF" && ! -e "$AAP_ROOT/releases/$REF" ]] || return 0
+    for lone in "$AAP_ROOT/releases/.replaced.$REF".*; do
+        if [[ -d "$lone" && ! -L "$lone" ]]; then mv -T "$lone" "$AAP_ROOT/releases/$REF"; return 0; fi
+    done
+}
+
 place_release() {  # <downloaded directory>
     local release_dir="$AAP_ROOT/releases/$REF" aside=""
     chmod 755 "$1"

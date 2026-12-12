@@ -225,6 +225,8 @@ def host(tmp_path: Path) -> dict:
         'if [[ "$1 $2" == "image ls" && "$*" == *"{{.Tag}}"* ]]; then\n'
         f"  printf '%s\\n' {' '.join(repr(t) for t in tags.split())}\n"
         "fi\n"
+        'if [[ "$1" == ps ]]; then [[ -z "${FAIL_PS:-}" ]] || exit 1;'
+        ' printf "%s\\n" "${PS_CONFIG_FILES:-}"; exit 0; fi\n'
         'if [[ "$1 $2" == "network inspect" ]]; then\n'
         f'  line=$(grep -m1 "^$3\\( \\|$\\)" {networks}) || exit 1\n'
         '  [[ "$*" == *--format* ]] && echo "${line#* }"\n'
@@ -282,9 +284,12 @@ def test_cleanup_keeps_current_and_previous_releases_of_every_environment(host: 
     assert not any("prune" in line for line in host["calls"].read_text().splitlines())
 
 
-def _cleanup(host: dict) -> subprocess.CompletedProcess:
+def _cleanup(host: dict, **env: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", str(DEPLOY / "cleanup.sh")], env=host["env"], capture_output=True, text=True
+        ["bash", str(DEPLOY / "cleanup.sh")],
+        env={**host["env"], **env},
+        capture_output=True,
+        text=True,
     )
 
 
@@ -338,6 +343,83 @@ def test_cleanup_removes_nothing_while_the_current_release_of_an_environment_is_
     assert "cannot be read; nothing removed" in result.stdout
     assert _removed_images(host) == set()
     assert len([p for p in host["releases"].iterdir() if p.is_dir()]) == 5
+
+
+def test_cleanup_keeps_the_releases_of_an_environment_the_settings_leave_out(host: dict) -> None:
+    """Review N2: a wrong ENVIRONMENTS never hides prod's releases."""
+    conf = Path(host["env"]["AAP_CONF"])
+    conf.write_text(conf.read_text() + "ENVIRONMENTS=dev\n")
+
+    assert _cleanup(host).returncode == 0
+    assert SHA_PROD not in _removed_images(host)
+    assert (host["releases"] / SHA_PROD).is_dir()
+
+
+@pytest.mark.parametrize("broken", ["current_sha missing after a deploy", "previous_sha garbage"])
+def test_cleanup_removes_nothing_while_any_state_is_broken(host: dict, broken: str) -> None:
+    """Review N3."""
+    prod = host["root"] / "prod"
+    if broken.startswith("current_sha"):
+        (prod / "history").write_text(f"2026-12-01T10:00:00Z {SHA_PROD}\n")
+        (prod / "current_sha").unlink()
+    else:
+        (prod / "previous_sha").write_text("garbage\n")
+
+    result = _cleanup(host)
+
+    assert "nothing removed" in result.stdout
+    assert _removed_images(host) == set()
+
+
+def test_cleanup_keeps_the_release_a_container_runs_from(host: dict) -> None:
+    """Review N4: a deploy that could not write its state still runs; its release stays."""
+    config = f"{host['releases']}/{SHA_OLD}/deploy/docker-compose.deploy.yml"
+
+    assert _cleanup(host, PS_CONFIG_FILES=config).returncode == 0
+    assert SHA_OLD not in _removed_images(host)
+    assert (host["releases"] / SHA_OLD).is_dir()
+
+
+def test_cleanup_keeps_a_release_just_moved_aside(host: dict) -> None:
+    """Review N5: a rename keeps the old mtime; the sweep goes by ctime."""
+    aside = host["releases"] / f".replaced.{SHA_DEV}.4242"
+    aside.mkdir()
+    os.utime(aside, (time.time() - 5 * 3600, time.time() - 5 * 3600))
+
+    assert _cleanup(host).returncode == 0
+    assert aside.is_dir()
+
+
+def test_cleanup_removes_nothing_while_docker_cannot_say_which_releases_run(host: dict) -> None:
+    """Review R1: an outside answer that fails never makes a release unneeded."""
+    assert _cleanup(host, FAIL_PS="1").returncode == 0
+    assert _removed_images(host) == set()
+    assert len([p for p in host["releases"].iterdir() if p.is_dir()]) == 5
+
+
+def test_cleanup_puts_back_a_release_left_only_aside(host: dict) -> None:
+    """Review R3: a gate stopped between its renames, long ago; the release is prod's current."""
+    aside = host["releases"] / f".replaced.{SHA_PROD}.4242"
+    (host["releases"] / SHA_PROD).rename(aside)
+    os.utime(aside, (time.time() - 5 * 3600, time.time() - 5 * 3600))
+
+    assert _cleanup(host).returncode == 0
+    assert (host["releases"] / SHA_PROD).is_dir()
+    assert not aside.exists()
+
+
+def test_a_deploy_whose_state_cannot_be_written_fails_loudly_and_cleans_nothing(
+    host: dict,
+) -> None:
+    """Review N4: the release runs; the clean-up must not act on a stale state."""
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+    (host["root"] / "dev" / "current_sha.new").mkdir()  # a write there fails
+
+    result = _deploy(host, "f" * 40)
+
+    assert result.returncode == 1
+    assert "RUNS, but" in result.stdout
+    assert _removed_images(host) == set()
 
 
 def test_cleanup_never_follows_a_link_under_releases(host: dict, tmp_path: Path) -> None:

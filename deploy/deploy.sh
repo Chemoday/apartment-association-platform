@@ -176,13 +176,17 @@ fi
 
 log "starting $SHA (previous: ${previous:-none})"
 
-# --wait blocks until every service reports healthy; the backend healthcheck hits /health/ready.
 # The state files are replaced whole: written beside, then renamed. A file emptied by a full disk
-# would make the live release unknown to the clean-up (deploy/releases.sh).
+# would make the live release unknown to the clean-up (deploy/releases.sh), which then removes
+# nothing; a release whose state could not be written at all is still live by its containers.
 write_state() {  # <file> <commit>
-    printf '%s\n' "$2" > "$1.new" && mv -f "$1.new" "$1"
+    if ! { printf '%s\n' "$2" > "$1.new" && mv -f "$1.new" "$1"; }; then
+        log "$SHA RUNS, but $1 could not be written (a full disk?): fix it before the next deploy"
+        exit 1
+    fi
 }
 
+# --wait blocks until every service reports healthy; the backend healthcheck hits /health/ready.
 if compose up -d --remove-orphans --wait --wait-timeout 180; then
     if [[ -n "$previous" && "$previous" != "$SHA" ]]; then
         write_state "$ENV_DIR/previous_sha" "$previous"

@@ -5,6 +5,7 @@ and runs with deploy/ of the newest commit of main. The gate runs against a temp
 a stub curl that answers for GitHub, and release archives whose deploy.sh only says who it is.
 """
 
+import fcntl
 import io
 import json
 import os
@@ -128,6 +129,19 @@ def test_a_pull_request_head_gets_the_scripts_of_the_newest_main_each_time(gate:
     assert result.stdout.strip() == f"deploy.sh of {MAIN} runs dev {PR_HEAD}"
 
 
+def test_a_release_a_stopped_gate_left_aside_is_put_back(gate: dict) -> None:
+    """Review N5: stopped between its two renames, the gate left the release only aside."""
+    aside = gate["releases"] / f".replaced.{ON_MAIN}.4242"
+    (aside / "deploy").mkdir(parents=True)
+    (aside / "deploy/deploy.sh").write_text('echo "kept $2"\n')
+    (aside / "DEPLOY_FROM").write_text(f"{ON_MAIN}\n")
+
+    result = _run(gate, f"deploy dev {ON_MAIN} {DIGEST}")
+
+    assert result.stdout.strip() == f"kept {ON_MAIN}"
+    assert not aside.exists()
+
+
 @pytest.mark.parametrize("commit", [MAIN, ON_MAIN])
 def test_a_commit_of_main_runs_with_its_own_deploy_scripts(gate: dict, commit: str) -> None:
     result = _run(gate, f"deploy dev {commit} {DIGEST}")
@@ -242,6 +256,7 @@ def test_every_deploy_but_a_preview_runs_only_an_image_ci_attested_on_main() -> 
 PREVIOUS = "e" * 40  # dev's previous release: a pull request's head from before the change
 SOURCE = "f" * 40  # the commit of main bootstrap.sh runs from
 COMPARE = {
+    SOURCE: (200, '{"status": "identical"}'),
     ON_MAIN: (200, '{"status": "behind"}'),
     PR_HEAD: (200, '{"status": "diverged"}'),
     PREVIOUS: (404, '{"message": "Not Found"}'),
@@ -276,6 +291,7 @@ def _mark(
     root: Path,
     answers: dict[str, tuple[int, str]],
     source: str = SOURCE,
+    **env: str,
 ) -> subprocess.CompletedProcess[str]:
     """mark_releases of bootstrap.sh with its helpers; GitHub answers `answers[sha]`."""
     bootstrap = (GATE.parent / "bootstrap.sh").read_text()
@@ -301,7 +317,9 @@ def _mark(
         f'case "$url" in\n{cases}  *) echo 000; exit 7 ;;\nesac\n'
     )
     (bin_dir / "chown").write_text("#!/bin/sh\nexit 0\n")
-    for tool in ("curl", "chown"):
+    # No container runs from an old release; Docker answers (when it cannot, all is live).
+    (bin_dir / "docker").write_text("#!/bin/sh\nexit 0\n")
+    for tool in ("curl", "chown", "docker"):
         (bin_dir / tool).chmod(0o755)
     script = (
         "set -euo pipefail\n"
@@ -318,6 +336,7 @@ def _mark(
             "REPO": REPO,
             "HERE": str(here),
             "SOURCE_SHA": source,
+            **env,
         },
         capture_output=True,
         text=True,
@@ -357,8 +376,11 @@ def test_bootstrap_marks_live_releases_of_main_and_gives_others_the_scripts_of_m
     [
         pytest.param({}, id="GitHub unreachable"),
         # A wrong REPO that names another existing repository: every commit is "not found".
-        pytest.param({sha: (404, "{}") for sha in (ON_MAIN, PR_HEAD, PREVIOUS)}, id="wrong repo"),
+        pytest.param(
+            {sha: (404, "{}") for sha in (SOURCE, ON_MAIN, PR_HEAD, PREVIOUS)}, id="wrong repo"
+        ),
         pytest.param({**COMPARE, ON_MAIN: (200, '{"status": "diverged"}')}, id="main rewritten"),
+        pytest.param({**COMPARE, SOURCE: (200, '{"status": "ahead"}')}, id="source not on main"),
         pytest.param({**COMPARE, PREVIOUS: (403, "rate limit")}, id="403 halfway"),
         pytest.param({**COMPARE, PR_HEAD: (429, "")}, id="429"),
         pytest.param({**COMPARE, PR_HEAD: (502, "")}, id="5xx"),
@@ -381,6 +403,18 @@ def test_bootstrap_changes_nothing_unless_github_answers_plainly_for_every_live_
         assert "own scripts" in (old_host / "releases" / sha / "deploy/deploy.sh").read_text()
 
 
+def test_bootstrap_without_prod_anchors_on_its_own_commit(tmp_path: Path, old_host: Path) -> None:
+    """Review N7: a host where prod never ran, with a wrong REPO: its own commit is not found."""
+    (old_host / "prod" / "current_sha").unlink()
+    wrong = {sha: (404, "{}") for sha in (SOURCE, ON_MAIN, PR_HEAD, PREVIOUS)}
+
+    result = _mark(tmp_path, old_host, wrong)
+
+    assert result.returncode == 1
+    assert f"does not place {SOURCE} on main" in result.stderr
+    assert not (old_host / "releases" / PR_HEAD / "DEPLOY_FROM").exists()
+
+
 def test_bootstrap_needs_its_commit_to_give_a_release_the_scripts_of_main(
     tmp_path: Path, old_host: Path
 ) -> None:
@@ -401,6 +435,47 @@ def test_bootstrap_asks_github_nothing_when_every_live_release_is_marked(
     result = _mark(tmp_path, old_host, {})
 
     assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "github.calls").exists()
+
+
+def test_bootstrap_changes_nothing_while_a_deploy_holds_the_releases(
+    tmp_path: Path, old_host: Path
+) -> None:
+    """Review D4: no release changes under a deploy that is placing or starting one."""
+    lock = old_host / "releases" / ".deploy.lock"
+    with lock.open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_SH)
+        result = _mark(tmp_path, old_host, COMPARE, MARK_LOCK_WAIT="1")
+
+    assert result.returncode == 1
+    assert "a deploy holds the releases" in result.stderr
+    for sha in (ON_MAIN, PR_HEAD, PREVIOUS):
+        assert not (old_host / "releases" / sha / "DEPLOY_FROM").exists()
+        assert "own scripts" in (old_host / "releases" / sha / "deploy/deploy.sh").read_text()
+
+
+def test_bootstrap_stopped_between_its_renames_gives_the_release_its_scripts_back(
+    tmp_path: Path, old_host: Path
+) -> None:
+    """Review N6: even when GitHub then answers nothing usable."""
+    release = old_host / "releases" / PR_HEAD
+    (release / "deploy").rename(release / ".deploy.old")
+
+    result = _mark(tmp_path, old_host, {})
+
+    assert result.returncode == 1
+    assert (release / "deploy" / "deploy.sh").is_file()
+
+
+def test_bootstrap_changes_nothing_while_the_state_of_an_environment_is_unknown(
+    tmp_path: Path, old_host: Path
+) -> None:
+    (old_host / "prod" / "current_sha").write_text("")
+
+    result = _mark(tmp_path, old_host, COMPARE)
+
+    assert result.returncode == 1
+    assert "cannot be read" in result.stderr
     assert not (tmp_path / "github.calls").exists()
 
 
@@ -434,3 +509,65 @@ def test_the_scripts_that_read_a_history_share_one_program_that_takes_only_diges
             [awk, "-v", f"sha={MAIN}", program, str(history)], capture_output=True, text=True
         )
         assert found.stdout == f"{DIGEST}\n", awk
+
+
+# --- Images of an earlier name (bootstrap.sh REMOVE_IMAGES_OF) -----------------------------------
+
+OWN_IMAGE = "ghcr.io/example/aap"
+OLD_IMAGE = "ghcr.io/example/old-name"  # the repository's name before a rename
+
+
+def _remove_old_images(tmp_path: Path, value: str) -> tuple[subprocess.CompletedProcess, str]:
+    bootstrap = (GATE.parent / "bootstrap.sh").read_text()
+    start = bootstrap.index("remove_old_images() {")
+    function = bootstrap[start : bootstrap.index("\n}\n", start) + 3]
+    bin_dir = tmp_path / "images-bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "docker.calls"
+    # `docker image ls <pattern>` widens a pattern: here it lists the host's own tags as well.
+    (bin_dir / "docker").write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {calls}\n'
+        'if [ "$1 $2" = "image ls" ]; then\n'
+        f"  printf '%s\\n' {OLD_IMAGE}:{MAIN} {OWN_IMAGE}:{ON_MAIN} {OWN_IMAGE}:{PR_HEAD}\n"
+        "fi\n"
+    )
+    (bin_dir / "docker").chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail\nlog() {{ echo "$*"; }}\n{function}\nremove_old_images'],
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "IMAGE": OWN_IMAGE,
+            "REPO": REPO,
+            "REMOVE_IMAGES_OF": value,
+        },
+        capture_output=True,
+        text=True,
+    )
+    return result, calls.read_text() if calls.exists() else ""
+
+
+@pytest.mark.parametrize(
+    "value",
+    [OWN_IMAGE, "GHCR.IO/EXAMPLE/AAP", "ghcr.io/example/*", "ghcr.io/*/aap", f"{OWN_IMAGE}:x",
+     f"{OLD_IMAGE}@{DIGEST}", "ghcr.io/example/[a-z]*", "postgres", "caddy",
+     "ghcr.io/someone-else/vpn"],
+)  # fmt: skip
+def test_old_images_are_never_named_by_a_pattern_or_as_the_own_image(
+    tmp_path: Path, value: str
+) -> None:
+    """Review N1: the tags of the own image are the releases of dev and prod."""
+    result, calls = _remove_old_images(tmp_path, value)
+
+    assert result.returncode == 1
+    assert "nothing removed" in result.stderr
+    assert "image rm" not in calls
+
+
+def test_only_the_tags_of_the_old_image_itself_are_removed(tmp_path: Path) -> None:
+    result, calls = _remove_old_images(tmp_path, OLD_IMAGE)
+
+    assert result.returncode == 0, result.stderr
+    removed = [line for line in calls.splitlines() if line.startswith("image rm")]
+    assert removed == [f"image rm {OLD_IMAGE}:{MAIN}"]

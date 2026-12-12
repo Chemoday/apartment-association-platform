@@ -473,6 +473,22 @@ def test_a_version_whose_release_json_does_not_describe_it_is_refused(
     assert list((root / "releases").iterdir()) == []
 
 
+def test_a_release_a_stopped_run_left_aside_is_put_back(tmp_path: Path, release: Path) -> None:
+    """Review N5: stopped between its two renames, a run left the release only aside."""
+    root = tmp_path / "aap"
+    _installed(root, OLD, "v0.2.0")
+    (root / "releases" / OLD / "IMAGE_DIGEST").write_text(f"{DIGEST}\n")
+    aside = root / "releases" / f".replaced.{OLD}.4242"
+    (root / "releases" / OLD).rename(aside)
+
+    result = bash(root, f"REF={OLD}; fetch_release", **_curl(tmp_path, release))
+
+    assert result.returncode == 0, result.stderr
+    assert (root / "releases" / OLD / "IMAGE_DIGEST").read_text() == f"{DIGEST}\n"
+    assert not aside.exists()
+    assert not (tmp_path / "curl.calls").exists()  # nothing downloaded again
+
+
 def test_a_placed_version_without_its_digest_is_downloaded_again(
     tmp_path: Path, release: Path, source: tuple[Path, str]
 ) -> None:

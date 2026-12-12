@@ -266,11 +266,14 @@ Several instances and unrelated services share the host, so nothing may grow wit
   host, and with `install.sh` / `update.sh` of a release on an association's own VPS.
 - **A live release is never removed.** `deploy/releases.sh` holds the one rule every script that
   removes release directories or images follows (`cleanup.sh`, `bootstrap.sh`): the current and
-  the previous release of each environment, and every release whose directory changed in the
-  last two hours (`ssh-gate.sh` places or touches it before the deploy starts), are live. The
-  rule is asked right before each removal, never once ahead; when the current release of an
-  environment cannot be read (an empty `current_sha`), nothing is removed at all; links under
-  `releases/` are never followed. `deploy.sh` replaces the state files by renaming, and
+  the previous release of each environment, every release whose directory changed in the last
+  two hours (`ssh-gate.sh` places or touches it before the deploy starts), and the release a
+  container of the host was started from, are live. The environments are those `ENVIRONMENTS`
+  names and every other directory of `/opt/aap` that holds deploy state, so a wrong list hides
+  none. The rule is asked right before each removal, never once ahead; when the state of an
+  environment cannot be read (an empty or broken `current_sha` or `previous_sha`, or a history
+  without a `current_sha`), nothing is removed at all; links under `releases/` are never
+  followed. `deploy.sh` replaces the state files by renaming, and
   `ssh-gate.sh` and `install.sh` replace a release directory by moving the old one aside first.
   `tests/ops/test_deletions.py` lists every deletion of the host scripts with the reason it is
   safe; a new one fails the tests until it is reviewed.
@@ -278,7 +281,12 @@ Several instances and unrelated services share the host, so nothing may grow wit
   `/opt/aap/releases/.deploy.lock`; the clean-up runs only when it gets the exclusive lock at
   once, and `bootstrap.sh` waits for it before it changes a release.
 - Images of an earlier repository name are removed only when the host file lists them in
-  `REMOVE_IMAGES_OF` (a rollback to a commit before the rename needs them).
+  `REMOVE_IMAGES_OF` (a rollback to a commit before the rename needs them): plain names only (no
+  pattern, tag or digest, which `docker image ls` would widen), never the host's own image, and
+  each listed tag is checked again.
+- A rollback to a release placed before task 011 (2026-12) runs that release's own `deploy.sh`
+  and `cleanup.sh`, which follow the older rules (the image by its tag, the live set computed
+  once); such releases age out with the next two deploys of each environment.
 - Where a disk warning goes beyond the journal is open (B-11). Check it with
   `systemctl --failed` or `journalctl -t aap-disk-check`.
 
@@ -580,8 +588,10 @@ dev fails at the old gate; run `bootstrap.sh` with the merge commit as above; re
 Deploy job; add the line to `deploy/HOST_CHANGELOG.md`. Of the live releases placed before (no
 `DEPLOY_FROM`), `bootstrap.sh` marks a commit of `main` and gives any other one the `deploy/` of
 its own commit of `main`, so a branch's own scripts never run again. It removes no release,
-whatever GitHub answers; it first needs GitHub to place prod's current commit on `main` (a wrong
-`REPO` names another repository) and a plain answer for every live release, and otherwise stops
+whatever GitHub answers. It first needs readable deploy state, `--source-sha`, GitHub to place
+both that commit and prod's current one on `main` (a wrong `REPO` names another repository, a
+wrong `--source-sha` another commit), and a plain answer for every live release; it waits for
+the deploy lock and checks each release again right before it changes it; otherwise it stops
 before changing anything. Releases no environment needs are left to the clean-up.
 
 ### A new VPS from scratch
@@ -741,8 +751,9 @@ migrations and `Z` for fixes only.
   that file exists, otherwise from the release's `environments/<env>.env` (dev and prod). The deploy
   compose file passes `ENVIRONMENT` (default: the environment's name), `PUBLIC_BASE_URL`, the
   `SMTP_*` settings and `NOTIFICATIONS_HASH_SECRET` on, all empty unless set.
-- **`deploy/cleanup.sh`** keeps the releases of the environments in `ENVIRONMENTS` of `aap.conf`
-  (default `dev prod`).
+- **`deploy/cleanup.sh`** keeps every live release by the rule of `deploy/releases.sh` (section
+  "Server layout"): the environments of `ENVIRONMENTS` in `aap.conf` and any other that holds
+  deploy state.
 - **The edge proxy:** the edge rules of one site (upload limits, the reverse proxy) are
   `deploy/edge/site.caddy`, imported inside each site block by `deploy/edge/Caddyfile` and by
   `install/Caddyfile` with the backend's alias as argument (docs/CONTRACT.md section 1, "The edge

@@ -54,7 +54,13 @@ main_head() {
 # later rollback to <sha>. A directory without DEPLOY_FROM (placed before task 011, 2026-12) may
 # hold a pull request's own scripts: it is downloaded again.
 place_release() {
-    local sha=$1 scripts_from=$2 release_dir="$AAP_ROOT/releases/$1"
+    local sha=$1 scripts_from=$2 release_dir="$AAP_ROOT/releases/$1" lone
+    # A gate stopped between the two renames below left the release only aside: it goes back.
+    if [[ ! -e "$release_dir" ]]; then
+        for lone in "$AAP_ROOT/releases/.replaced.$sha".*; do
+            if [[ -d "$lone" && ! -L "$lone" ]]; then mv -T "$lone" "$release_dir"; break; fi
+        done
+    fi
     if [[ -f "$release_dir/deploy/deploy.sh" \
         && "$(cat "$release_dir/DEPLOY_FROM" 2> /dev/null)" == "$scripts_from" ]]; then
         # A fresh mtime keeps the release from deploy/cleanup.sh while this deploy starts.
@@ -72,8 +78,8 @@ place_release() {
     find "$tmp" -mindepth 1 -maxdepth 1 ! -name deploy -exec rm -rf -- {} +
     printf '%s\n' "$scripts_from" > "$tmp/DEPLOY_FROM"
     chmod 755 "$tmp"
-    # Moved aside first and removed only once the new one is in place: a gate stopped halfway
-    # never leaves the release missing (a rollback and the backups need it).
+    # Moved aside first and removed only once the new one is in place: nothing is lost when the
+    # gate stops halfway (the next run puts an aside release back, above).
     local aside=""
     if [[ -e "$release_dir" ]]; then
         aside="$AAP_ROOT/releases/.replaced.$sha.$$"
