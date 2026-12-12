@@ -1,7 +1,10 @@
 name: Deploy
 
 # Called by CI for automatic dev deploys, or run manually to promote to prod / roll back.
-# A rollback is a manual run with an older image tag (any commit SHA that CI built).
+# A rollback is a manual run with an older image tag (any commit of main that CI built).
+# The server runs the image by its digest (docs/CONTRACT.md section 1): CI passes the digest it
+# built; a manual run without one takes the digest of the commit's image. Every image but the
+# preview of a pull request must carry CI's provenance attestation, made on main for that commit.
 on:
   workflow_dispatch:
     inputs:
@@ -14,6 +17,10 @@ on:
         description: Full commit SHA of a CI-built image (an older SHA rolls back)
         type: string
         required: true
+      image_digest:
+        description: Digest of that image (sha256:...); empty takes the attested image of the commit
+        type: string
+        required: false
   workflow_call:
     inputs:
       environment:
@@ -22,10 +29,14 @@ on:
       image_tag:
         type: string
         required: true
+      image_digest:
+        type: string
+        required: false
 
 permissions:
   contents: read
   packages: read
+  attestations: read # the provenance CI attested, for a digest not passed in
 
 concurrency:
   group: deploy-${{ inputs.environment }}
@@ -41,6 +52,7 @@ jobs:
     env:
       TARGET_ENV: ${{ inputs.environment }}
       IMAGE_TAG: ${{ inputs.image_tag }}
+      IMAGE_DIGEST: ${{ inputs.image_digest }}
       APP_URL: ${{ inputs.environment == 'prod' && vars.PROD_URL || vars.DEV_URL }}
     steps:
       - name: Validate inputs
@@ -48,6 +60,35 @@ jobs:
           [[ "$TARGET_ENV" =~ ^(dev|prod)$ ]] || { echo "::error::Unknown environment $TARGET_ENV"; exit 1; }
           [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::image_tag must be a full commit SHA"; exit 1; }
           [[ -n "$APP_URL" ]] || { echo "::error::Repository variable DEV_URL/PROD_URL is not set"; exit 1; }
+          [[ -z "$IMAGE_DIGEST" || "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::image_digest must look like sha256:<64 hex>"; exit 1; }
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: The digest of the image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          digest=$IMAGE_DIGEST
+          if [[ -z "$digest" ]]; then
+            digest=$(docker buildx imagetools inspect "$image:$IMAGE_TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image $image:$IMAGE_TAG"; exit 1; }
+          fi
+          # CI built these bytes from this commit on main: a tag can be moved, and a digest given
+          # by hand could be any image. Only a pull request's preview on dev is not attested.
+          if [[ "$TARGET_ENV" == prod || "$EVENT" != pull_request ]]; then
+            gh attestation verify "oci://$image@$digest" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+              --source-digest "$IMAGE_TAG" --source-ref refs/heads/main
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Configure SSH
         env:
@@ -63,11 +104,12 @@ jobs:
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           # The deploy key is pinned to a forced command on the server (deploy/ssh-gate.sh):
-          # it can only run "deploy <env> <sha>". The registry token goes over stdin.
+          # it can only run "deploy <env> <sha> <digest>". The registry token goes over stdin.
           printf '%s\n' "$GHCR_TOKEN" | ssh -i ~/.ssh/deploy_key -o BatchMode=yes \
-            "deploy@${DEPLOY_HOST}" "deploy ${TARGET_ENV} ${IMAGE_TAG}"
+            "deploy@${DEPLOY_HOST}" "deploy ${TARGET_ENV} ${IMAGE_TAG} ${DIGEST}"
 
       - name: Smoke test through the public URL
         run: |

@@ -43,13 +43,13 @@ jobs:
           [[ -n "$FRONTEND_REPOSITORY" ]] || { echo "::error::Set the repository variable FRONTEND_REPOSITORY (owner/name)."; exit 1; }
           [[ "$HAS_TOKEN" == "true" ]] || { echo "::error::Set the secret FRONTEND_SYNC_TOKEN."; exit 1; }
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           path: platform
           token: ${{ secrets.FRONTEND_SYNC_TOKEN }}
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ vars.FRONTEND_REPOSITORY }}
           ref: ${{ inputs.ref || 'main' }}

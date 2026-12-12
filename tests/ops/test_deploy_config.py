@@ -25,6 +25,7 @@ SHA_PROD = "c" * 40
 SHA_OLD = "d" * 40
 SHA_OLDER = "e" * 40
 IMAGE = "ghcr.io/example/aap"
+DIGEST = "sha256:" + "9" * 64  # the image every test release was placed with
 # The secrets an environment's .env must hold (epic E17 H7), test-only values.
 SECRETS_ENV = (
     "POSTGRES_PASSWORD=pg-secret\nJWT_SECRET_KEY=jwt-secret\nAUTH_HASH_SECRET=hash-secret\n"
@@ -224,6 +225,8 @@ def host(tmp_path: Path) -> dict:
         'if [[ "$1 $2" == "image ls" && "$*" == *"{{.Tag}}"* ]]; then\n'
         f"  printf '%s\\n' {' '.join(repr(t) for t in tags.split())}\n"
         "fi\n"
+        'if [[ "$1" == ps ]]; then [[ -z "${FAIL_PS:-}" ]] || exit 1;'
+        ' printf "%s\\n" "${PS_CONFIG_FILES:-}"; exit 0; fi\n'
         'if [[ "$1 $2" == "network inspect" ]]; then\n'
         f'  line=$(grep -m1 "^$3\\( \\|$\\)" {networks}) || exit 1\n'
         '  [[ "$*" == *--format* ]] && echo "${line#* }"\n'
@@ -240,6 +243,7 @@ def host(tmp_path: Path) -> dict:
         "fi\n"
         'if [[ "$1" == compose && "$*" == *" run "* ]]; then exit "${RUN_EXIT:-0}"; fi\n'
         'if [[ "$1" == compose && "$*" == *" up "* ]]; then\n'
+        f'  echo "runs $IMAGE_REF" >> {calls}\n'
         f'  echo "settings $INSTANCE_ID $DEMO_MODE_ENABLED $SEED_DEMO_DATA $FILES_IN_DEMO'
         f' $ENABLED_PLUGINS" >> {calls}\n'
         f'  [[ "$*" != *--remove-orphans* ]]'
@@ -280,9 +284,12 @@ def test_cleanup_keeps_current_and_previous_releases_of_every_environment(host: 
     assert not any("prune" in line for line in host["calls"].read_text().splitlines())
 
 
-def _cleanup(host: dict) -> subprocess.CompletedProcess:
+def _cleanup(host: dict, **env: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", str(DEPLOY / "cleanup.sh")], env=host["env"], capture_output=True, text=True
+        ["bash", str(DEPLOY / "cleanup.sh")],
+        env={**host["env"], **env},
+        capture_output=True,
+        text=True,
     )
 
 
@@ -321,6 +328,110 @@ def test_cleanup_removes_nothing_without_a_current_release(host: dict) -> None:
     assert result.returncode == 0
     assert _removed_images(host) == set()
     assert len([p for p in host["releases"].iterdir() if p.is_dir()]) == 5
+
+
+@pytest.mark.parametrize("state", ["", "\n", "aaaa\n", "a" * 39 + "\n"])
+def test_cleanup_removes_nothing_while_the_current_release_of_an_environment_is_unknown(
+    host: dict, state: str
+) -> None:
+    """Review D8: a state file emptied by a full disk would make prod's release look unneeded."""
+    (host["root"] / "prod" / "current_sha").write_text(state)
+
+    result = _cleanup(host)
+
+    assert result.returncode == 0
+    assert "cannot be read; nothing removed" in result.stdout
+    assert _removed_images(host) == set()
+    assert len([p for p in host["releases"].iterdir() if p.is_dir()]) == 5
+
+
+def test_cleanup_keeps_the_releases_of_an_environment_the_settings_leave_out(host: dict) -> None:
+    """Review N2: a wrong ENVIRONMENTS never hides prod's releases."""
+    conf = Path(host["env"]["AAP_CONF"])
+    conf.write_text(conf.read_text() + "ENVIRONMENTS=dev\n")
+
+    assert _cleanup(host).returncode == 0
+    assert SHA_PROD not in _removed_images(host)
+    assert (host["releases"] / SHA_PROD).is_dir()
+
+
+@pytest.mark.parametrize("broken", ["current_sha missing after a deploy", "previous_sha garbage"])
+def test_cleanup_removes_nothing_while_any_state_is_broken(host: dict, broken: str) -> None:
+    """Review N3."""
+    prod = host["root"] / "prod"
+    if broken.startswith("current_sha"):
+        (prod / "history").write_text(f"2026-12-01T10:00:00Z {SHA_PROD}\n")
+        (prod / "current_sha").unlink()
+    else:
+        (prod / "previous_sha").write_text("garbage\n")
+
+    result = _cleanup(host)
+
+    assert "nothing removed" in result.stdout
+    assert _removed_images(host) == set()
+
+
+def test_cleanup_keeps_the_release_a_container_runs_from(host: dict) -> None:
+    """Review N4: a deploy that could not write its state still runs; its release stays."""
+    config = f"{host['releases']}/{SHA_OLD}/deploy/docker-compose.deploy.yml"
+
+    assert _cleanup(host, PS_CONFIG_FILES=config).returncode == 0
+    assert SHA_OLD not in _removed_images(host)
+    assert (host["releases"] / SHA_OLD).is_dir()
+
+
+def test_cleanup_keeps_a_release_just_moved_aside(host: dict) -> None:
+    """Review N5: a rename keeps the old mtime; the sweep goes by ctime."""
+    aside = host["releases"] / f".replaced.{SHA_DEV}.4242"
+    aside.mkdir()
+    os.utime(aside, (time.time() - 5 * 3600, time.time() - 5 * 3600))
+
+    assert _cleanup(host).returncode == 0
+    assert aside.is_dir()
+
+
+def test_cleanup_removes_nothing_while_docker_cannot_say_which_releases_run(host: dict) -> None:
+    """Review R1: an outside answer that fails never makes a release unneeded."""
+    assert _cleanup(host, FAIL_PS="1").returncode == 0
+    assert _removed_images(host) == set()
+    assert len([p for p in host["releases"].iterdir() if p.is_dir()]) == 5
+
+
+def test_cleanup_puts_back_a_release_left_only_aside(host: dict) -> None:
+    """Review R3: a gate stopped between its renames, long ago; the release is prod's current."""
+    aside = host["releases"] / f".replaced.{SHA_PROD}.4242"
+    (host["releases"] / SHA_PROD).rename(aside)
+    os.utime(aside, (time.time() - 5 * 3600, time.time() - 5 * 3600))
+
+    assert _cleanup(host).returncode == 0
+    assert (host["releases"] / SHA_PROD).is_dir()
+    assert not aside.exists()
+
+
+def test_a_deploy_whose_state_cannot_be_written_fails_loudly_and_cleans_nothing(
+    host: dict,
+) -> None:
+    """Review N4: the release runs; the clean-up must not act on a stale state."""
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+    (host["root"] / "dev" / "current_sha.new").mkdir()  # a write there fails
+
+    result = _deploy(host, "f" * 40)
+
+    assert result.returncode == 1
+    assert "RUNS, but" in result.stdout
+    assert _removed_images(host) == set()
+
+
+def test_cleanup_never_follows_a_link_under_releases(host: dict, tmp_path: Path) -> None:
+    """Review D6: rm of "<link>/" would empty the target, here the data of an environment."""
+    target = tmp_path / "precious"
+    target.mkdir()
+    (target / "data").write_text("keep\n")
+    (host["releases"] / ("9" * 40)).symlink_to(target)
+
+    assert _cleanup(host).returncode == 0
+    assert (target / "data").read_text() == "keep\n"
+    assert (host["releases"] / ("9" * 40)).is_symlink()
 
 
 def _disk_check(host: dict, used_bytes: int, free_pct: int) -> subprocess.CompletedProcess:
@@ -367,9 +478,15 @@ def test_disk_check_warns_in_the_journal_and_fails(
     assert expected in logged
 
 
-def _deploy(host: dict, sha: str, **env: str) -> subprocess.CompletedProcess:
+def _deploy(
+    host: dict, sha: str, env_name: str = "dev", digest: str | None = DIGEST, **env: str
+) -> subprocess.CompletedProcess:
+    """deploy.sh of this checkout; the release of `sha` was placed with its image `digest`."""
+    if digest is not None:
+        (host["releases"] / sha).mkdir(parents=True, exist_ok=True)
+        (host["releases"] / sha / "IMAGE_DIGEST").write_text(f"{digest}\n")
     return subprocess.run(
-        ["bash", str(DEPLOY / "deploy.sh"), "dev", sha],
+        ["bash", str(DEPLOY / "deploy.sh"), env_name, sha],
         env={**host["env"], **env},
         capture_output=True,
         text=True,
@@ -395,12 +512,7 @@ def test_a_healthy_deploy_records_the_release_and_then_cleans_up(host: dict) -> 
 def test_a_deploy_starts_the_environment_with_its_settings(host: dict, env_name: str) -> None:
     (host["root"] / env_name / ".env").write_text(SECRETS_ENV)
 
-    result = subprocess.run(
-        ["bash", str(DEPLOY / "deploy.sh"), env_name, "f" * 40],
-        env=host["env"],
-        capture_output=True,
-        text=True,
-    )
+    result = _deploy(host, "f" * 40, env_name)
 
     assert result.returncode == 0, result.stdout + result.stderr
     settings = _settings(env_name)
@@ -417,13 +529,60 @@ def test_a_deploy_starts_the_environment_with_its_settings(host: dict, env_name:
     assert f"settings {expected}" in host["calls"].read_text().splitlines()
 
 
-def test_a_deploy_without_settings_for_its_environment_starts_nothing(host: dict) -> None:
-    result = subprocess.run(
-        ["bash", str(DEPLOY / "deploy.sh"), "staging", "f" * 40],
-        env=host["env"],
-        capture_output=True,
-        text=True,
+def test_a_deploy_runs_the_image_by_its_digest_and_records_it(host: dict) -> None:
+    """docs/CONTRACT.md section 1: never by its tag, which can be moved."""
+    new_sha = "f" * 40
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+
+    result = _deploy(host, new_sha)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = host["calls"].read_text().splitlines()
+    assert {line for line in calls if line.startswith("runs ")} == {f"runs {IMAGE}@{DIGEST}"}
+    # Known by its commit too, for cleanup.sh and the backups.
+    assert f"tag {IMAGE}@{DIGEST} {IMAGE}:{new_sha}" in calls
+    assert not any(f"pull --quiet {IMAGE}:" in line for line in calls)
+    history = (host["root"] / "dev" / "history").read_text().split()
+    assert history[1:] == [new_sha, DIGEST]
+
+
+@pytest.mark.parametrize("digest", [None, "", "latest", "sha256:" + "9" * 63, "sha256:" + "G" * 64])
+def test_a_release_without_a_valid_image_digest_starts_nothing(
+    host: dict, digest: str | None
+) -> None:
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+
+    result = _deploy(host, "f" * 40, digest=digest)
+
+    assert result.returncode == 1
+    assert "no image digest" in result.stdout
+    assert not host["calls"].exists()
+    assert (host["root"] / "dev" / "current_sha").read_text().strip() == SHA_DEV
+
+
+def test_a_failed_deploy_rolls_back_to_the_image_the_environment_ran(host: dict) -> None:
+    """Review F5: IMAGE_DIGEST of a release is the newest deploy of the commit anywhere; the
+    rollback runs what this environment ran, from its history."""
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+    ran = "sha256:" + "7" * 64
+    (host["root"] / "dev" / "history").write_text(
+        f"2026-12-01T10:00:00Z {SHA_DEV} sha256:{'6' * 64}\n2026-12-02T10:00:00Z {SHA_DEV} {ran}\n"
     )
+    previous = host["releases"] / SHA_DEV
+    (previous / "IMAGE_DIGEST").write_text("sha256:" + "5" * 64 + "\n")  # a later deploy elsewhere
+    rollbacks = host["root"] / "rollbacks"
+    (previous / "deploy" / "deploy.sh").write_text(
+        f'echo "$1 $2 $3 $AAP_IMAGE_DIGEST" >> {rollbacks}\n'
+    )
+
+    result = _deploy(host, "f" * 40, FAIL_UP="1")
+
+    assert result.returncode == 1
+    assert rollbacks.read_text().split() == ["dev", SHA_DEV, "--no-rollback", ran]
+
+
+def test_a_deploy_without_settings_for_its_environment_starts_nothing(host: dict) -> None:
+    result = _deploy(host, "f" * 40, "staging")
 
     assert result.returncode == 2
     assert "no settings for staging" in result.stdout
@@ -950,3 +1109,10 @@ def test_the_load_test_target_writes_the_same_secrets() -> None:
     target = (DEPLOY.parent / "tests" / "load" / "target.sh").read_text()
     listed = re.search(r"for name in ([A-Z0-9_ \\\n]+); do", target).group(1)
     assert set(listed.replace("\\", " ").split()) == SECRET_NAMES
+
+
+def test_the_base_images_of_the_backend_image_are_pinned_by_digest() -> None:
+    """A tag can be moved to another image (audit M-8)."""
+    dockerfile = (DEPLOY.parent / "Dockerfile").read_text()
+    bases = re.findall(r"^FROM\s+(\S+)", dockerfile, re.M)
+    assert bases and all(re.search(r"@sha256:[0-9a-f]{64}$", base) for base in bases), bases

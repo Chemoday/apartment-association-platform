@@ -54,7 +54,7 @@ Server layout (`/opt/aap`):
 | `aap.conf`, `bin/ssh-gate`, `bin/aap-disk-check`, `edge/`, `host-history` | root | Installed by `bootstrap.sh`; the CI key cannot change them. `host-history` lists every run of `bootstrap.sh` |
 | `dev/`, `prod/` | deploy | `.env` (secrets, mode 600), `current_sha`, `previous_sha`, `history` |
 | `dev/files/`, `prod/files/` | uid 1000 (the backend) | Uploaded files (epic E11), mode 700. On a host whose first account got uid 1000 (often `deploy` itself) that account owns them too; `/opt/aap/<env>` is 750 and `deploy` is in the `docker` group anyway |
-| `releases/<sha>/deploy/` | deploy | The `deploy/` directory of the current and the previous release of each environment; older ones are removed by `deploy/cleanup.sh` |
+| `releases/<sha>/` | deploy | The release of the current and the previous commit of each environment; older ones are removed by `deploy/cleanup.sh`. `deploy/`: the scripts it runs with; `DEPLOY_FROM`: the commit they come from (the commit itself, or the newest commit of `main` for a pull request's head); `IMAGE_DIGEST`: the digest of its newest deploy |
 
 Outside `/opt/aap`: the systemd units `aap-disk-check.service` and `.timer` in
 `/etc/systemd/system`, and only when the host file asks for them, a swap file and
@@ -75,7 +75,7 @@ tag vX.Y.Z   ──► Release: checks ──► image :<sha> also tagged :vX.Y.
   client: its first stage builds `frontend/` with bun (an empty `frontend/` gives an API-only
   image).
 - **Pull request preview.** A same-repository pull request with the label `deploy-dev` is deployed
-  to dev after CI, on every push to it. The Frontend sync pull request carries the label, so each
+  to dev after CI, on every push to it: its image, with the deploy scripts of `main` (below). The Frontend sync pull request carries the label, so each
   frontend version shows up on dev before the merge (docs/FRONTEND_GIT_WORKFLOW.md). Dev shows
   whatever was deployed last; the next merge to `main` replaces a preview. Do not preview a pull
   request that changes database migrations.
@@ -88,12 +88,32 @@ tag vX.Y.Z   ──► Release: checks ──► image :<sha> also tagged :vX.Y.
   and rollbacks: *Actions → Deploy → Run workflow*, pick `prod`, paste the full commit SHA.
   The `production` environment only accepts runs from `main`.
 - The job connects as `deploy@164.68.121.228`. That key is pinned to a forced command
-  (`deploy/ssh-gate.sh`), so all it can run is `deploy <dev|prod> <sha>` or `status`. It cannot get
-  a shell or set up port forwarding.
+  (`deploy/ssh-gate.sh`), so all it can run is `deploy <dev|prod> <sha> <image digest>` or
+  `status`. It cannot get a shell or set up port forwarding.
+- **The image runs by its digest.** CI passes the digest it built; a manual run without one
+  (`image_digest` left empty) takes the digest of the commit's image. Every deploy except the
+  preview of a pull request requires CI's provenance attestation of that digest, made on `main`
+  for that commit (`gh attestation verify ... --source-digest <sha> --source-ref
+  refs/heads/main`), so neither a moved tag nor a digest typed by hand brings another image. The
+  gate writes the digest into `/opt/aap/releases/<sha>/IMAGE_DIGEST`, and `deploy.sh` runs
+  `ghcr.io/<repo>@<digest>` and records it in the environment's `history` (`<time> <sha>
+  <digest>`). An automatic rollback and the backups run the digest the environment's own history
+  names for the commit.
 - The gate accepts a commit for **dev** when it is on `main` or is the head of an open same-repo
-  pull request. It accepts a commit for **prod** only when it is on `main` *and* is listed in dev's
-  history. It then downloads `deploy/` of that exact commit and runs its `deploy.sh`, so the config
-  and the image always come from the same SHA.
+  pull request. It accepts a commit for **prod** only when it is on `main`, is listed in dev's
+  history, and has the digest dev ran (prod runs the very bytes dev ran; a history line from
+  before the digest was recorded promotes without that comparison).
+- **What runs on the host always comes from `main`.** A commit of `main` runs with its own
+  `deploy/` (downloaded once into `releases/<sha>/`); the head of a pull request brings only its
+  image and runs with `deploy/` of the newest commit of `main`, downloaded again for each deploy.
+  `releases/<sha>/DEPLOY_FROM` names the commit whose `deploy/` is there, and a directory without
+  it is downloaded again. So a change of `deploy/` (the compose file, `deploy.sh`, the settings of
+  an environment) is never tried by a preview: it runs on dev after the merge. A re-run of a CI
+  run from before this rule sends `deploy <env> <sha>` without the digest and is refused; a new
+  push to the pull request runs the workflow of its merge with `main` and sends it.
+- **One key for both environments.** The CI key and the host user `deploy` serve dev and prod
+  alike. A separate key and host user for prod, held only by the `production` environment, would
+  separate them further (an open decision of the owner).
 - The short-lived `GITHUB_TOKEN` used to pull the image goes over stdin into a throwaway Docker
   config and is never written to the server.
 
@@ -201,7 +221,7 @@ Several instances and unrelated services share the host, so nothing may grow wit
 | HTTPS only | `install/Caddyfile` (an association's own VPS only: the project's edge serves HTTPS on 8443, where HSTS would send browsers to 443) | `Strict-Transport-Security: max-age=31536000` (one year, no subdomains); the backend adds `X-Frame-Options: SAMEORIGIN`, `Content-Security-Policy: frame-ancestors 'self'` and `X-Content-Type-Options: nosniff` (docs/ARCHITECTURE.md 4.8) |
 | Client address | `entrypoint.sh`, `deploy/docker-compose.deploy.yml` | uvicorn trusts `X-Forwarded-For` only from `FORWARDED_ALLOW_IPS` (default `127.0.0.1`); the deployed compose sets `*` because the backend's edge network holds only the edge proxy and that one backend (topology above) |
 | Container rights | both compose files | the backend drops every capability; the backend, the database and the edge proxy set `no-new-privileges`; the edge proxy keeps only `NET_BIND_SERVICE` (to bind ports 80 and 443) |
-| Third-party images | `deploy/docker-compose.deploy.yml` (`postgres`), `deploy/edge/docker-compose.yml` (`caddy`) | pinned by digest; `bootstrap.sh` and `install.sh` read the Caddy image from the edge compose file. To move a pin: `docker buildx imagetools inspect postgres:16-alpine` (or `caddy:<version>-alpine`), put the new `sha256:` after the tag, and deploy to dev first: a new database image restarts the database of every environment once |
+| Third-party images | `deploy/docker-compose.deploy.yml` (`postgres`), `deploy/edge/docker-compose.yml` (`caddy`), the `Dockerfile` (`python`, `oven/bun`), and every action of `.github/workflows/` (by commit SHA, the tag in a comment; `git ls-remote --tags https://github.com/<owner>/<action> <tag>` gives it, `<tag>^{}` for an annotated tag) | pinned by digest; `bootstrap.sh` and `install.sh` read the Caddy image from the edge compose file. To move a pin: `docker buildx imagetools inspect postgres:16-alpine` (or `caddy:<version>-alpine`), put the new `sha256:` after the tag, and deploy to dev first: a new database image restarts the database of every environment once |
 | Backend | `deploy/docker-compose.deploy.yml` | 512 MB of memory, 2 CPUs, 200 processes; read-only root filesystem with a 64 MB `/tmp` |
 | Database | `deploy/docker-compose.deploy.yml` | 384 MB of memory, 200 processes; `max_wal_size=256MB`, `temp_file_limit=512MB` |
 | Edge proxy | `deploy/edge/docker-compose.yml` | 256 MB of memory, 200 processes |
@@ -244,13 +264,29 @@ Several instances and unrelated services share the host, so nothing may grow wit
   uvicorn and database limits above included; the edge limits (`site.caddy`, its body limits and
   timeouts), the disk check and the host-wide settings arrive with `bootstrap.sh` on the project's
   host, and with `install.sh` / `update.sh` of a release on an association's own VPS.
-- A deploy holds a shared lock on `/opt/aap/releases/.deploy.lock` while it pulls and starts its
-  image; the clean-up runs only when it gets the exclusive lock at once. It also keeps every
-  release whose directory changed in the last two hours (`ssh-gate.sh` downloads or touches it
-  before the deploy starts), so neither the image nor the directory of a deploy of the other
-  environment, or of a rollback to an old release, is removed while it runs.
+- **A live release is never removed.** `deploy/releases.sh` holds the one rule every script that
+  removes release directories or images follows (`cleanup.sh`, `bootstrap.sh`): the current and
+  the previous release of each environment, every release whose directory changed in the last
+  two hours (`ssh-gate.sh` places or touches it before the deploy starts), and the release a
+  container of the host was started from, are live. The environments are those `ENVIRONMENTS`
+  names and every other directory of `/opt/aap` that holds deploy state, so a wrong list hides
+  none. The rule is asked right before each removal, never once ahead; when the state of an
+  environment cannot be read (an empty or broken `current_sha` or `previous_sha`, or a history
+  without a `current_sha`), nothing is removed at all; links under `releases/` are never
+  followed. `deploy.sh` replaces the state files by renaming, and
+  `ssh-gate.sh` and `install.sh` replace a release directory by moving the old one aside first.
+  `tests/ops/test_deletions.py` lists every deletion of the host scripts with the reason it is
+  safe; a new one fails the tests until it is reviewed.
+- A deploy, and `ssh-gate.sh` while it places a release, hold a shared lock on
+  `/opt/aap/releases/.deploy.lock`; the clean-up runs only when it gets the exclusive lock at
+  once, and `bootstrap.sh` waits for it before it changes a release.
 - Images of an earlier repository name are removed only when the host file lists them in
-  `REMOVE_IMAGES_OF` (a rollback to a commit before the rename needs them).
+  `REMOVE_IMAGES_OF` (a rollback to a commit before the rename needs them): plain names only (no
+  pattern, tag or digest, which `docker image ls` would widen), never the host's own image, and
+  each listed tag is checked again.
+- A rollback to a release placed before task 011 (2026-12) runs that release's own `deploy.sh`
+  and `cleanup.sh`, which follow the older rules (the image by its tag, the live set computed
+  once); such releases age out with the next two deploys of each environment.
 - Where a disk warning goes beyond the journal is open (B-11). Check it with
   `systemctl --failed` or `journalctl -t aap-disk-check`.
 
@@ -401,7 +437,7 @@ aap-backup@<env>.timer aap-backup-verify@<env>.timer`).
 | `inspect [--from <env>] [<run>]` | reads, changes nothing: one JSON line `{"schema": "backup-inspect/1", "run", "migrations_head", "country"}` of the run that `restore` would take; the migration from the dump (`pg_restore` of the release's database image, `null` without one), the country from its `settings.env` (`null` without). Needs no running environment: `install.sh --restore` asks it before it installs anything | 0, 2 usage, 5, 6 |
 | `export --to <dir> --password-file <file> [--json] [<run>]` | a clean copy of one run for its owner, when an association leaves a hosting (task 016 of the operator): a **new** restic repository in `<dir>` (must not exist or be empty) with a new password written to `<file>` (created with mode 600, refused if it exists; never printed), holding the database, the files and a config of only the three secrets above plus the plain setting `COUNTRY`. Its snapshots carry the host name `aap-site`, so `install.sh --restore` reads them without `--from`. It only reads this environment's repository (the host's storage key is enough) and needs neither the stack nor the database. Checks the free space first (the database and twice the files, which pass through a temporary folder next to `<dir>`). With `--json` one line `{"schema": "backup-export/1", "run", "repository", "snapshots": {"db", "files", "config"}, "sizes": {"db_bytes", "files_bytes", "total_bytes"}, "carried": {"env": [names], "settings": [names]}, "migrations_head"}`, the logs on standard error. A failure removes what it made | 0, 1 failed, 2 usage, 5, 6, 7 `<dir>` or `<file>` exists, 8 not enough free space |
 | `status` | as JSON: the number of runs, the newest complete one, and the last 30 complete runs marked as safety runs or not | 0, 5 when the repository cannot be read |
-| `prune` | first forgets the runs that never completed and are older than a day, then `restic forget --prune` by the retention below, grouped by host and paths (each kind keeps its own history of whole runs) | 0 done, 1 failed, 5 the repository cannot be read |
+| `prune` | forgets the runs that never completed and are older than a day, and the complete runs the retention below keeps no longer, then `restic prune`. The retention is reckoned by whole runs, at the time of the run's tag (UTC): the three snapshots of a run are kept or forgotten together, even when they were written on both sides of midnight | 0 done, 1 failed, 5 the repository cannot be read |
 
 Each step logs one line to the journal (tag `aap-backup`): the step and the run, never data.
 Every tool container is bounded (1 CPU, 1 GB of memory, 200 processes), and one run at a time
@@ -415,7 +451,7 @@ server), `restic` from `restic/restic` pinned by digest in the script.
 little and catches a broken backup within a day). A run that hangs is stopped after 6 hours
 (verify: 3).
 
-**Kept and pruned:** every snapshot of 7 days, then 4 weekly and 12 monthly (B-3). The host never
+**Kept and pruned:** every run of the 7 days before the newest one, then the newest run of each of the last 4 weeks and 12 months that have one (B-3). The host never
 prunes on its own: `prune` belongs on the trusted machine that holds a key able to delete (B-3,
 owner decision of 2026-11-20). Until that machine exists, the operator runs `aap-backup <env>
 prune` on the host with such a key in `backup.env` for that one run. A late prune only costs
@@ -457,7 +493,9 @@ password; the association runs `install.sh --restore` on its own server with a f
   migrations already ran in the step before, so its start is short. One that is not ready by then
   is next checked 2 minutes later, past the 180 s, so the wait ends and the deploy rolls back.
 - **Manual.** Run *Deploy* with an older SHA. The SHAs that ran are listed on the repository's
-  *Deployments* page, or with `ssh deploy@164.68.121.228 status`.
+  *Deployments* page, or with `ssh deploy@164.68.121.228 status`. The run takes the image CI
+  attested for that commit of `main`; a pull request's head is not attested, so it is deployed
+  only by its pull request's CI (push to it again).
 - **Schema.** Migrations must stay backward compatible (expand/contract): they now run while the
   previous release still serves. At startup, `python -m src.core.startup migrate` upgrades the
   database (a no-op when the deploy's migration step ran it). When the database is already *newer* than
@@ -543,6 +581,19 @@ bash host/check.sh --host hosts/vps1.env
 compose file changed, the edge container is recreated: dev and prod are unreachable for a few
 seconds. Then add a line to `deploy/HOST_CHANGELOG.md`.
 
+**A change of the SSH gate's command** (task 011, 2026-12: `deploy <env> <sha> <digest>` instead
+of `deploy <env> <sha>`) reaches the host only with `bootstrap.sh`, and the old gate refuses the
+new command (and the new gate the old one). The order: merge the pull request; its CD deploy to
+dev fails at the old gate; run `bootstrap.sh` with the merge commit as above; re-run the failed
+Deploy job; add the line to `deploy/HOST_CHANGELOG.md`. Of the live releases placed before (no
+`DEPLOY_FROM`), `bootstrap.sh` marks a commit of `main` and gives any other one the `deploy/` of
+its own commit of `main`, so a branch's own scripts never run again. It removes no release,
+whatever GitHub answers. It first needs readable deploy state, `--source-sha`, GitHub to place
+both that commit and prod's current one on `main` (a wrong `REPO` names another repository, a
+wrong `--source-sha` another commit), and a plain answer for every live release; it waits for
+the deploy lock and checks each release again right before it changes it; otherwise it stops
+before changing anything. Releases no environment needs are left to the clean-up.
+
 ### A new VPS from scratch
 
 1. A VPS with Ubuntu 24.04 (systemd, `flock` from util-linux), Docker with the Compose plugin,
@@ -617,8 +668,9 @@ migrations and `Z` for fixes only.
   is followed by a new patch version. A release that failed before it was published (for example,
   the image never appeared) is retried by re-running the workflow; a draft left by a failed upload
   is deleted by that re-run (the tag stays) and published again.
-- **Images:** the version tags stay in the registry for good; `deploy/cleanup.sh` needs no change,
-  because installations pull the image by its commit tag (below).
+- **Images:** the version tags stay in the registry for good. Installations pull the image by its
+  digest and tag it with its commit on the server (below), so `deploy/cleanup.sh` finds it by the
+  commit as on the project's VPS.
 - The project's own dev and prod keep deploying commits (sections above).
 
 ### What gets downloaded
@@ -626,17 +678,27 @@ migrations and `Z` for fixes only.
   `https://github.com/<repo>/releases/latest/download/install.sh`, installs the version baked into
   it; `--version vX.Y.Z` picks another one. A copy of `install/install.sh` from the repository has
   no baked version and installs the latest release (`api.github.com/repos/<repo>/releases/latest`).
-  The installer downloads `releases/download/<version>/aap-release.tar.gz` (at most 200 MB),
-  unpacks it with root's own owners and modes (never the archive's), keeps only the top-level
-  `deploy/`, `install/` and `VERSION`, checks that `VERSION` is a plain file naming the version
-  asked for and a full commit (otherwise it refuses with one line),
-  and puts the release in `/opt/aap/releases/<commit>/`. The image is pulled by its commit tag,
-  `ghcr.io/<repo>:<commit>`, which is the same image as `:<version>`.
+  The installer downloads `SHA256SUMS`, `release.json` and `aap-release.tar.gz` (each at most
+  200 MB) of `releases/download/<version>/`, and before it unpacks anything checks that both files
+  are listed in `SHA256SUMS` with their hashes (a file the list leaves out is refused too). It
+  unpacks the archive with root's own owners and modes (never the archive's), keeps only the
+  top-level `deploy/`, `install/` and `VERSION`, checks that `VERSION` is a plain file naming the
+  version asked for and a full commit, and that `release.json` names the same version and commit
+  and an image digest (otherwise it refuses with one line). The release goes to
+  `/opt/aap/releases/<commit>/` with its `release.json` and the digest in `IMAGE_DIGEST`. The image
+  is pulled and run by that digest, `ghcr.io/<repo>@sha256:...`, never by a tag, which could be
+  moved (docs/CONTRACT.md section 1); it is also tagged `:<commit>` on the server, so the clean-up
+  and the backups know it by its commit. A release placed before the digest was kept is downloaded
+  again on the next run. The signature is not checked by the installer (cosign would be one more
+  tool on a fresh server); an administrator who wants to checks it with the `cosign verify`
+  command of docs/CONTRACT.md section 1 and the digest in `release.json`.
 - **A commit of `main`, for trying a change before it is released** (the test VPS): `--ref <full
   sha>` downloads that commit's source archive from `codeload.github.com`, of which only `deploy/`
   and `install/` are kept, and its image `ghcr.io/<repo>:<sha>` (public, built by CI for every
   commit of `main`). Such a release has no `VERSION` file: the installer calls it
-  `commit <first 12 characters>`.
+  `commit <first 12 characters>`. It has no `release.json` either, so the digest of its first pull
+  is kept in `IMAGE_DIGEST` and used from then on: a later move of the tag changes nothing on the
+  server. This is the one path that trusts a tag once; it is for testing only.
 - Config and image always come from the same commit, as on the project's VPS. The deploy state
   (`current_sha`, `previous_sha`, `history`, `releases/<sha>/`) stays keyed by the commit, so
   `deploy.sh`, its rollback and the clean-up work unchanged; the version of the running release is
@@ -689,8 +751,9 @@ migrations and `Z` for fixes only.
   that file exists, otherwise from the release's `environments/<env>.env` (dev and prod). The deploy
   compose file passes `ENVIRONMENT` (default: the environment's name), `PUBLIC_BASE_URL`, the
   `SMTP_*` settings and `NOTIFICATIONS_HASH_SECRET` on, all empty unless set.
-- **`deploy/cleanup.sh`** keeps the releases of the environments in `ENVIRONMENTS` of `aap.conf`
-  (default `dev prod`).
+- **`deploy/cleanup.sh`** keeps every live release by the rule of `deploy/releases.sh` (section
+  "Server layout"): the environments of `ENVIRONMENTS` in `aap.conf` and any other that holds
+  deploy state.
 - **The edge proxy:** the edge rules of one site (upload limits, the reverse proxy) are
   `deploy/edge/site.caddy`, imported inside each site block by `deploy/edge/Caddyfile` and by
   `install/Caddyfile` with the backend's alias as argument (docs/CONTRACT.md section 1, "The edge

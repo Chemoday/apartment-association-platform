@@ -1,13 +1,15 @@
 # --- Client (frontend/, synced from the frontend repository; docs/FRONTEND_GIT_WORKFLOW.md) ---
 # Without an app in frontend/ the stage yields an empty dist and the backend stays API only.
-FROM oven/bun:1.4.2-slim AS frontend
+# Base images pinned by digest (the tag can be moved); to move a pin, see docs/DEPLOYMENT.md,
+# "Resource limits", third-party images.
+FROM oven/bun:1.4.2-slim@sha256:cb3bbbb08e13a4a2ff400f24c7a2a1d5efa83f6ef8544d52d95a519631e2fc61 AS frontend
 WORKDIR /frontend
 COPY frontend/ ./
 RUN if [ -f package.json ]; then bun install --frozen-lockfile && bun run build; \
     else mkdir -p dist; fi
 
 # --- Backend ---
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

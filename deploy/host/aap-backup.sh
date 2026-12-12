@@ -97,11 +97,24 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# The last digest of a commit in a history ("<time> <sha> <digest>"); the same program in
+# deploy.sh, ssh-gate.sh and aap-backup.sh (tests/ops/test_ssh_gate.py checks it).
+LAST_DIGEST_AWK='$2 == sha && $3 ~ /^sha256:[0-9a-f]+$/ && length($3) == 71 {d = $3} END {if (d) print d}'
+
 # The release that runs now (or AAP_BACKUP_RELEASE): its image and its database image. A read-only
 # command does without one, and without the environment's .env.
 SHA=${AAP_BACKUP_RELEASE:-$(cat "$ENV_DIR/current_sha" 2> /dev/null || true)}
 RELEASE_DIR="$AAP_ROOT/releases/$SHA/deploy"
-APP_IMAGE="$IMAGE:$SHA"
+# By the digest this environment ran (its history), else that of the release; a release from
+# before digests were kept has only its commit tag.
+APP_DIGEST=$(awk -v sha="$SHA" "$LAST_DIGEST_AWK" \
+    "$ENV_DIR/history" 2> /dev/null || true)
+[[ -n "$APP_DIGEST" ]] || APP_DIGEST=$(head -n 1 "$AAP_ROOT/releases/$SHA/IMAGE_DIGEST" 2> /dev/null || true)
+if [[ "$APP_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    APP_IMAGE="$IMAGE@$APP_DIGEST"
+else
+    APP_IMAGE="$IMAGE:$SHA"
+fi
 DB_IMAGE=""
 if [[ -n "$SHA" && -f "$RELEASE_DIR/docker-compose.deploy.yml" ]]; then
     DB_IMAGE=$(sed -n 's/^ *image: *\(postgres:.*\)$/\1/p' "$RELEASE_DIR/docker-compose.deploy.yml")
@@ -112,6 +125,10 @@ if [[ "$READ_ONLY" != true ]]; then
     [[ -f "$ENV_DIR/.env" ]] || fail "$ENV_DIR/.env is missing"
     [[ -n "$DB_IMAGE" ]] || fail "no database image in $RELEASE_DIR/docker-compose.deploy.yml"
     PGPASSWORD=$(sed -n 's/^POSTGRES_PASSWORD=//p' "$ENV_DIR/.env" | tail -n 1)
+    # As deploy.sh reads it: a value in single or double quotes is taken without them.
+    if [[ ${#PGPASSWORD} -ge 2 && ( "$PGPASSWORD" == \'*\' || "$PGPASSWORD" == \"*\" ) ]]; then
+        PGPASSWORD=${PGPASSWORD:1:-1}
+    fi
     export PGPASSWORD  # passed by name (docker run -e PGPASSWORD), never on a command line
 fi
 
@@ -413,11 +430,14 @@ do_restore() {
         sed -i "s/^INSTANCE_ID=.*/INSTANCE_ID=$instance_id/" "$ENV_DIR/settings.env"
     fi
     log "starting the release $SHA"
+    local digest=""  # the image the environment ran, as for a rollback
+    [[ "$APP_IMAGE" == *@* ]] && digest=${APP_IMAGE#*@}
     if id deploy > /dev/null 2>&1; then
-        runuser -u deploy -- bash "$RELEASE_DIR/deploy.sh" "$ENV_NAME" "$SHA" --no-rollback \
+        runuser -u deploy -- env AAP_IMAGE_DIGEST="$digest" \
+            bash "$RELEASE_DIR/deploy.sh" "$ENV_NAME" "$SHA" --no-rollback \
             || fail "the restored installation did not start"
     else
-        bash "$RELEASE_DIR/deploy.sh" "$ENV_NAME" "$SHA" --no-rollback \
+        AAP_IMAGE_DIGEST=$digest bash "$RELEASE_DIR/deploy.sh" "$ENV_NAME" "$SHA" --no-rollback \
             || fail "the restored installation did not start"
     fi
     log "done"
@@ -657,29 +677,48 @@ print(json.dumps({"schema": "backup-status/2", "runs": len(runs),
 ' <<< "$SNAPSHOTS_JSON"
 }
 
+# The retention of B-3, by whole runs (the time of a run is that of its tag, in UTC): every run
+# within 7 days of the newest complete one, and the newest run of each of the last 4 weeks and of
+# the last 12 months that have one. restic's own --keep-* would judge db, files and config each on
+# its own, and the three snapshots of a run taken across midnight would fall into two weeks.
+RETENTION_PY='
+from datetime import datetime, timedelta, timezone
+def started(run):
+    return datetime.strptime(run, "run-%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+now = datetime.now(timezone.utc)
+keep = set()
+if complete:
+    newest = started(complete[-1])
+    keep = {run for run in complete if started(run) >= newest - timedelta(days=7)}
+    weeks, months = {}, {}
+    for run in reversed(complete):
+        week, month = started(run).isocalendar()[:2], (started(run).year, started(run).month)
+        if week not in weeks and len(weeks) < 4:
+            weeks[week] = run
+        if month not in months and len(months) < 12:
+            months[month] = run
+    keep |= set(weeks.values()) | set(months.values())
+for run, entry in runs.items():
+    # A run that never completed is forgotten once it is older than a day (a run still going is
+    # younger); a complete one once the retention keeps it no longer.
+    if run in complete and run not in keep:
+        print(*entry["all"])
+    elif run not in complete and started(run) < now - timedelta(days=1):
+        print(*entry["all"])
+'
+
 do_prune() {
     lock_host
-    # First the runs that never completed and are older than a day (a run still going is
-    # younger), so that the retention below keeps whole runs.
     load_snapshots
-    local stale
-    stale=$(python3 -c "$RUNS_PY"'
-from datetime import datetime, timedelta, timezone
-limit = datetime.now(timezone.utc) - timedelta(days=1)
-for run, entry in runs.items():
-    started = datetime.strptime(run, "run-%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-    if len(entry["ids"]) < 3 and started < limit:
-        print(*entry["all"])
-' <<< "$SNAPSHOTS_JSON") || fail "the runs could not be read"
-    if [[ -n "$stale" ]]; then
-        log "forgetting incomplete runs"
+    local forget
+    forget=$(python3 -c "$RUNS_PY$RETENTION_PY" <<< "$SNAPSHOTS_JSON") || fail "the runs could not be read"
+    if [[ -n "$forget" ]]; then
+        log "forgetting the runs the retention of B-3 keeps no longer, and incomplete ones"
         # shellcheck disable=SC2086 # snapshot ids, one word each
-        restic forget $stale > /dev/null || fail "the incomplete runs could not be forgotten"
+        restic forget $forget > /dev/null || fail "the runs could not be forgotten"
     fi
-    log "forgetting by the retention of B-3 and pruning (needs a key that may delete)"
-    # Grouped by host and paths: each kind (db, files, config) keeps its own history.
-    restic forget --host "$PROJECT" --group-by host,paths --keep-within 7d --keep-weekly 4 \
-        --keep-monthly 12 --prune
+    log "pruning (needs a key that may delete)"
+    restic prune
 }
 
 case $COMMAND in

@@ -38,6 +38,9 @@ SNAPSHOTS = [
 
 STUB = r"""
 echo "$*" >> "$CALLS"
+if [[ -n "${PGPASSWORD_SEEN:-}" && " $* " == *" pg_dump "* ]]; then
+  printf '%s\n' "$PGPASSWORD" > "$PGPASSWORD_SEEN"
+fi
 mount_of() {  # the host side of "-v <host>:<path>" for the container path in $WANT
     local previous="" argument
     for argument in "$@"; do
@@ -101,7 +104,10 @@ def host(tmp_path: Path) -> dict:
         (DEPLOY / "docker-compose.deploy.yml").read_text()
     )
     deploys = tmp_path / "deploys"
-    (release / "deploy.sh").write_text(f'echo "$*" >> {deploys}\n')
+    (release / "deploy.sh").write_text(
+        f'echo "$* digest=${{AAP_IMAGE_DIGEST:-}} as=$(cat {tmp_path}/as 2> /dev/null)"'
+        f" >> {deploys}\n"
+    )
     conf = tmp_path / "aap.conf"
     conf.write_text(f"AAP_ROOT={root}\nIMAGE={IMAGE}\n")
     snapshots = tmp_path / "snapshots.json"
@@ -254,7 +260,7 @@ def test_a_restore_takes_the_newest_complete_run_and_merges_what_it_brings(host:
     assert f"INSTANCE_ID={OLD_ID}" in settings  # from the restored files marker
     assert "PUBLIC_IP=203.0.113.9" in settings  # this server's address stays
     assert not list(host["env_dir"].glob(".restore.*"))  # the scratch with secrets is gone
-    assert host["deploys"].read_text().split() == ["dev", SHA, "--no-rollback"]
+    assert host["deploys"].read_text().split() == ["dev", SHA, "--no-rollback", "digest=", "as="]
 
 
 def test_a_fresh_installation_without_accounts_is_an_empty_target(host: dict) -> None:
@@ -315,15 +321,127 @@ def test_status_counts_complete_runs(host: dict) -> None:
     }
 
 
-def test_prune_forgets_old_incomplete_runs_first_then_keeps_by_retention(host: dict) -> None:
+def _forgotten(host: dict) -> set[str]:
+    return {
+        snapshot
+        for call in _calls(host)
+        if " forget " in f" {call} "
+        for snapshot in call.split(" forget ", 1)[1].split()
+    }
+
+
+@pytest.mark.parametrize("written", ["pg pass", "'pg pass'", '"pg pass"'])
+def test_the_database_password_is_read_as_deploy_sh_reads_it(
+    host: dict, tmp_path: Path, written: str
+) -> None:
+    """Audit M-6: a quoted value in .env is the same password for the deploy and the backups."""
+    (host["env_dir"] / ".env").write_text(f"POSTGRES_PASSWORD={written}\nJWT_SECRET_KEY=new\n")
+    seen = tmp_path / "pgpassword.seen"
+
+    result = _run(host, "backup", PGPASSWORD_SEEN=str(seen))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert seen.read_text() == "pg pass\n"
+
+
+def test_the_backup_runs_the_release_image_by_the_digest_the_environment_ran(host: dict) -> None:
+    """Review F6: never the commit tag, which a missing local image would pull from the registry;
+    the environment's own history before IMAGE_DIGEST, the newest deploy of the commit anywhere."""
+    digest = "sha256:" + "7" * 64
+    (host["env_dir"] / "history").write_text(f"2026-12-01T10:00:00Z {SHA} {digest}\n")
+    (host["env_dir"].parent / "releases" / SHA / "IMAGE_DIGEST").write_text("sha256:" + "5" * 64)
+
+    result = _run(host, "backup")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    dump_options = next(c for c in _calls(host) if "src.app.backup dump-options" in c)
+    assert f"@{digest} -m src.app.backup dump-options" in dump_options
+
+
+@pytest.mark.parametrize("deploy_user", [False, True])
+def test_a_restore_starts_the_image_the_environment_ran(
+    host: dict, tmp_path: Path, deploy_user: bool
+) -> None:
+    """The restore's deploy gets the same digest as its backup tools (review R3)."""
+    digest = "sha256:" + "7" * 64
+    (host["env_dir"] / "history").write_text(f"2026-12-01T10:00:00Z {SHA} {digest}\n")
+    if deploy_user:
+        bin_dir = Path(host["env"]["PATH"].split(":", 1)[0])
+        _stub(bin_dir, "id", "exit 0\n")
+        # runuser -u deploy -- <command>: runs it, and says as whom.
+        _stub(bin_dir, "runuser", f'echo "$2" > {tmp_path}/as; shift 3; exec "$@"\n')
+
+    result = _run(host, "restore")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    who = "as=deploy" if deploy_user else "as="
+    assert host["deploys"].read_text().split() == [
+        "dev",
+        SHA,
+        "--no-rollback",
+        f"digest={digest}",
+        who,
+    ]
+
+
+def test_prune_forgets_old_incomplete_runs_then_prunes(host: dict) -> None:
     result = _run(host, "prune")
 
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(host)
-    stale = next(i for i, c in enumerate(calls) if c.endswith("forget d0 f0"))
-    retention = next(i for i, c in enumerate(calls) if "--keep-monthly 12 --prune" in c)
-    assert stale < retention
-    assert not any("forget" in c and " d2" in c for c in calls)  # a young run may still finish
+    forget = next(i for i, c in enumerate(calls) if " forget " in f" {c} ")
+    prune = next(i for i, c in enumerate(calls) if c.endswith(" prune"))
+    assert forget < prune
+    assert _forgotten(host) == {"d0", "f0"}  # the young cut-off run d2 may still finish
+
+
+def _runs(*names: str) -> list[dict]:
+    return [
+        {"short_id": f"{kind[0]}-{name}", "tags": [kind, name]}
+        for name in names
+        for kind in ("db", "files", "config")
+    ]
+
+
+def test_prune_keeps_whole_runs_across_a_week_and_a_month_edge(host: dict) -> None:
+    """Audit M-6: a run's three snapshots are kept or forgotten together, by the run's time."""
+    # A run taken at the very end of Sunday 2026-11-29 (UTC): its files and config snapshots are
+    # written after midnight, in the next week, which restic's own --keep-weekly would count apart.
+    edge = "run-20261129T235958Z"
+    snapshots = _runs(
+        "run-20261123T001700Z",  # week 48, older than the edge run
+        edge,  # the newest run of week 48
+        "run-20261130T001700Z",  # week 49; the newest run of November
+        "run-20261201T001700Z",  # week 49, neither the newest of its week nor of its month
+        "run-20261205T001700Z",  # the newest of week 49
+        "run-20261208T061700Z",  # the newest run (week 50), and of December
+    )
+    Path(host["env"]["SNAPSHOT_FILE"]).write_text(json.dumps(snapshots))
+
+    result = _run(host, "prune")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _forgotten(host) == {
+        f"{kind}-{run}"
+        for kind in "dfc"
+        for run in ("run-20261123T001700Z", "run-20261201T001700Z")
+    }
+
+
+def test_prune_keeps_four_weeks_and_twelve_months(host: dict) -> None:
+    weekly = [f"run-2026{month:02d}{day:02d}T001700Z" for month in range(1, 13) for day in (1, 15)]
+    Path(host["env"]["SNAPSHOT_FILE"]).write_text(json.dumps(_runs(*weekly)))
+
+    assert _run(host, "prune").returncode == 0
+    forgotten = {name.split("-", 1)[1] for name in _forgotten(host)}
+    kept = set(weekly) - forgotten
+    # The newest of each month (the 15th), and of the last 4 weeks that have a run, which here
+    # are the 15th and the 1st of December and November's 15th and 1st.
+    assert kept == {f"run-2026{m:02d}15T001700Z" for m in range(1, 13)} | {
+        "run-20261201T001700Z",
+        "run-20261101T001700Z",
+    }
+    assert all(len([n for n in _forgotten(host) if n.endswith(run)]) in (0, 3) for run in weekly)
 
 
 def test_a_run_that_fails_before_it_starts_still_pings_the_failure(host: dict) -> None:
