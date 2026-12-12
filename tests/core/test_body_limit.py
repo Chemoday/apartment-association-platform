@@ -19,6 +19,7 @@ from src.core.body_limit import (
     needs_sign_in,
 )
 from src.core.config import Settings, get_settings
+from src.core.headers import APP_CSP, DOCS_CSP
 from src.core.security import create_access_token
 from src.main import create_app
 
@@ -205,9 +206,32 @@ async def test_every_answer_forbids_framing_by_other_sites_and_sniffing(
 ) -> None:
     response = await client.get("/health")
     assert response.headers["x-frame-options"] == "SAMEORIGIN"
-    assert response.headers["content-security-policy"] == "frame-ancestors 'self'"
+    assert response.headers["content-security-policy"] == APP_CSP
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
+
+
+async def test_the_client_may_load_only_from_its_own_origin(client: AsyncClient) -> None:
+    """Task 012 (audit H-4): a full policy, not only framing, on every answer (the client page
+    itself: tests/core/test_frontend.py)."""
+    for path in ("/", "/login", "/api/v1/health"):
+        policy = (await client.get(path)).headers["content-security-policy"]
+        directives = dict(part.strip().split(" ", 1) for part in policy.split(";"))
+        assert directives["default-src"] == "'self'"
+        assert directives["script-src"] == "'self'"  # no inline script, no eval, no CDN
+        assert directives["style-src"] == "'self'"
+        assert directives["object-src"] == "'none'"
+        assert directives["base-uri"] == "'self'"
+        assert directives["form-action"] == "'self'"
+        assert directives["frame-ancestors"] == "'self'"
+        assert "unsafe" not in policy and "http" not in policy
+
+
+async def test_the_api_documentation_keeps_only_the_framing_rule(client: AsyncClient) -> None:
+    """Swagger UI and ReDoc load their scripts from a CDN; they exist on local, dev and test."""
+    for path in ("/docs", "/redoc"):
+        assert (await client.get(path)).headers["content-security-policy"] == DOCS_CSP
+    assert (await client.get("/docsx")).headers["content-security-policy"] == APP_CSP
 
 
 async def test_a_route_that_checks_its_own_body_can_still_need_a_sign_in(

@@ -977,3 +977,23 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
   show it quietly or not at all.
 - **Storage:** show a warning only for `level` `HIGH` or `CRITICAL`; `used_percent` alone is not
   the warning (photos may fill their part earlier than the whole).
+
+## 28. The content security policy (backend task 012)
+
+Every answer of the backend, the client's own files included, carries a `Content-Security-Policy`
+(docs/ARCHITECTURE.md 4.8). The built client may load only from its own origin:
+
+| What | Allowed |
+| :--- | :--- |
+| Scripts | files of this origin only: no inline `<script>`, no `eval` or `new Function`, no CDN |
+| Styles | files of this origin only: no `<style>` element added at runtime, no `style="..."` attribute in HTML (also not in `v-html`); styles Vue sets through bindings (`:style`) are fine |
+| Fonts | this origin and `data:` (the small subsets the build embeds) |
+| Images | this origin and `blob:` (photo previews); no `data:` image |
+| Requests (`fetch`) | this origin only |
+| Workers | this origin and `blob:` (the photo compression worker); the service worker `/sw.js` |
+| Plugins, `<base>`, forms | no `<object>` or `<embed>`; `<base>` and form targets this origin only |
+
+A link to another site (the Telegram deep link `https://t.me/...`) is a navigation and is not
+limited. Anything else from outside (a web font or an icon set from a CDN, a map, an analytics
+script, an inline style or script) is blocked by the browser and shows as a CSP error in the
+console: ask the backend for a change of the policy first, as a task in `tasks/backend/`.
