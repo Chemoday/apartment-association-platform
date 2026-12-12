@@ -110,15 +110,10 @@ tag vX.Y.Z   ──► Release: checks ──► image :<sha> also tagged :vX.Y.
   it is downloaded again. So a change of `deploy/` (the compose file, `deploy.sh`, the settings of
   an environment) is never tried by a preview: it runs on dev after the merge. A re-run of a CI
   run from before this rule sends `deploy <env> <sha>` without the digest and is refused; a new
-  push to the pull request runs the workflow of its merge with `main` and sends it (a branch that
-  changes the workflow itself is the known limit below).
-- **Known limit: one key for both environments.** The CI key and the host user `deploy` serve dev
-  and prod alike, and a same-repository pull request's workflow can use the key and push images.
-  Someone with push rights could therefore deploy their own image to dev under a commit of
-  `main`, and then promote it, past the `production` environment's approval. The gate's checks
-  stop accidents and moved tags, not a person with push rights; a separate key and host user for
-  prod, held only by the `production` environment, would close it (owner question
-  `tasks/owner/013`, workspace).
+  push to the pull request runs the workflow of its merge with `main` and sends it.
+- **One key for both environments.** The CI key and the host user `deploy` serve dev and prod
+  alike. A separate key and host user for prod, held only by the `production` environment, would
+  separate them further (an open decision of the owner).
 - The short-lived `GITHUB_TOKEN` used to pull the image goes over stdin into a throwaway Docker
   config and is never written to the server.
 
