@@ -540,11 +540,17 @@ keep_release_parts() {  # <downloaded directory>
         ! -name release.json ! -name IMAGE_DIGEST -exec rm -rf -- {} +
 }
 
+# The old directory is moved aside before the new one takes its place, and removed only then: a
+# run stopped halfway never leaves the release missing.
 place_release() {  # <downloaded directory>
-    local release_dir="$AAP_ROOT/releases/$REF"
-    rm -rf "$release_dir"
-    mv "$1" "$release_dir"
-    chmod 755 "$release_dir"
+    local release_dir="$AAP_ROOT/releases/$REF" aside=""
+    chmod 755 "$1"
+    if [[ -e "$release_dir" ]]; then
+        aside="$AAP_ROOT/releases/.replaced.$REF.$$"
+        mv -T "$release_dir" "$aside"
+    fi
+    mv -T "$1" "$release_dir"
+    [[ -z "$aside" ]] || rm -rf -- "$aside"
 }
 
 # The image runs by digest from here on (IMAGE_PINNED, and deploy.sh reads IMAGE_DIGEST). A

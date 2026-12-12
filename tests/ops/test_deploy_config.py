@@ -325,6 +325,33 @@ def test_cleanup_removes_nothing_without_a_current_release(host: dict) -> None:
     assert len([p for p in host["releases"].iterdir() if p.is_dir()]) == 5
 
 
+@pytest.mark.parametrize("state", ["", "\n", "aaaa\n", "a" * 39 + "\n"])
+def test_cleanup_removes_nothing_while_the_current_release_of_an_environment_is_unknown(
+    host: dict, state: str
+) -> None:
+    """Review D8: a state file emptied by a full disk would make prod's release look unneeded."""
+    (host["root"] / "prod" / "current_sha").write_text(state)
+
+    result = _cleanup(host)
+
+    assert result.returncode == 0
+    assert "cannot be read; nothing removed" in result.stdout
+    assert _removed_images(host) == set()
+    assert len([p for p in host["releases"].iterdir() if p.is_dir()]) == 5
+
+
+def test_cleanup_never_follows_a_link_under_releases(host: dict, tmp_path: Path) -> None:
+    """Review D6: rm of "<link>/" would empty the target, here the data of an environment."""
+    target = tmp_path / "precious"
+    target.mkdir()
+    (target / "data").write_text("keep\n")
+    (host["releases"] / ("9" * 40)).symlink_to(target)
+
+    assert _cleanup(host).returncode == 0
+    assert (target / "data").read_text() == "keep\n"
+    assert (host["releases"] / ("9" * 40)).is_symlink()
+
+
 def _disk_check(host: dict, used_bytes: int, free_pct: int) -> subprocess.CompletedProcess:
     _stub(host["bin"], "du", f'printf "{used_bytes}\\t%s\\n" "${{@: -1}}"\n')
     _stub(

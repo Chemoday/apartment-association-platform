@@ -113,6 +113,8 @@ def test_scripts_a_pull_request_brought_before_this_rule_are_replaced(gate: dict
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == f"deploy.sh of {MAIN} runs dev {PR_HEAD}"
+    # Replaced by renames, the old one moved aside and removed only then (review D9).
+    assert sorted(p.name for p in gate["releases"].iterdir()) == [".deploy.lock", PR_HEAD]
 
 
 def test_a_pull_request_head_gets_the_scripts_of_the_newest_main_each_time(gate: dict) -> None:
@@ -233,91 +235,202 @@ def test_every_deploy_but_a_preview_runs_only_an_image_ci_attested_on_main() -> 
 
 
 # --- The transition on the host (bootstrap.sh) --------------------------------------------------
+#
+# The rule every test here holds (review D1, D2, D12): whatever GitHub answers, every live
+# release (the current or previous of an environment) still exists afterwards, with a deploy/.
+
+PREVIOUS = "e" * 40  # dev's previous release: a pull request's head from before the change
+SOURCE = "f" * 40  # the commit of main bootstrap.sh runs from
+COMPARE = {
+    ON_MAIN: (200, '{"status": "behind"}'),
+    PR_HEAD: (200, '{"status": "diverged"}'),
+    PREVIOUS: (404, '{"message": "Not Found"}'),
+}
 
 
-def _mark_releases(
-    tmp_path: Path, root: Path, answers: dict[str, tuple[int, str]], main: int = 200
-):
-    """mark_releases of bootstrap.sh, run on its own; GitHub answers `answers[sha]`, and `main`
-    for the newest commit of main (whether it knows the repository)."""
-    source = (GATE.parent / "bootstrap.sh").read_text()
-    start = source.index("github_status() {")
-    function = source[start : source.index("\n}\n", source.index("mark_releases() {")) + 3]
+@pytest.fixture
+def old_host(tmp_path: Path) -> Path:
+    """Prod runs ON_MAIN, dev runs PR_HEAD after PREVIOUS: all placed before DEPLOY_FROM, with
+    the branch's own scripts. STRANGER is an old release no environment needs any more."""
+    root = tmp_path / "aap"
+    for env_name, current, previous in (("prod", ON_MAIN, None), ("dev", PR_HEAD, PREVIOUS)):
+        (root / env_name).mkdir(parents=True)
+        (root / env_name / "current_sha").write_text(f"{current}\n")
+        if previous:
+            (root / env_name / "previous_sha").write_text(f"{previous}\n")
+    for sha in (ON_MAIN, PR_HEAD, PREVIOUS, STRANGER):
+        (root / "releases" / sha / "deploy").mkdir(parents=True)
+        (root / "releases" / sha / "deploy" / "deploy.sh").write_text(
+            f"echo own scripts of {sha}\n"
+        )
+    old = 1_000_000_000  # 2001: changed long ago, so only the state files make a release live
+    for sha in (ON_MAIN, PR_HEAD, PREVIOUS, STRANGER):
+        os.utime(root / "releases" / sha, (old, old))
+    (root / "releases" / MAIN).symlink_to(root / "prod")  # a link is never followed
+    (root / "releases" / ".deploy.lock").touch()
+    return root
+
+
+def _mark(
+    tmp_path: Path,
+    root: Path,
+    answers: dict[str, tuple[int, str]],
+    source: str = SOURCE,
+) -> subprocess.CompletedProcess[str]:
+    """mark_releases of bootstrap.sh with its helpers; GitHub answers `answers[sha]`."""
+    bootstrap = (GATE.parent / "bootstrap.sh").read_text()
+    start = bootstrap.index("mark_stop() {")
+    functions = bootstrap[
+        start : bootstrap.index("\n}\n", bootstrap.index("mark_releases() {")) + 3
+    ]
+    here = tmp_path / "main-deploy"
+    here.mkdir(exist_ok=True)
+    (here / "deploy.sh").write_text(f"echo scripts of main {source}\n")
     bin_dir = tmp_path / "bootstrap-bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     cases = "".join(
-        f"  *{sha}) printf '%s' {shlex.quote(body)} > \"$out\"; echo {code} ;;\n"
+        f"  *...{sha}) printf '%s' {shlex.quote(body)} > \"$out\"; echo {code} ;;\n"
         for sha, (code, body) in answers.items()
     )
+    calls = tmp_path / "github.calls"
     (bin_dir / "curl").write_text(
         "#!/bin/sh\nout='' url=''\n"
-        'while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2 ;; -w|-H|--retry) shift 2 ;; '
-        "-*) shift ;; *) url=$1; shift ;; esac; done\n"
-        f'case "$url" in\n  */commits/main) echo "{{}}" > "$out"; echo {main} ;;\n'
-        f"{cases}  *) echo 000; exit 7 ;;\nesac\n"
+        'while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2 ;; '
+        "-w|-H|--retry|--max-time) shift 2 ;; -*) shift ;; *) url=$1; shift ;; esac; done\n"
+        f'echo "$url" >> {calls}\n'
+        f'case "$url" in\n{cases}  *) echo 000; exit 7 ;;\nesac\n'
     )
     (bin_dir / "chown").write_text("#!/bin/sh\nexit 0\n")
     for tool in ("curl", "chown"):
         (bin_dir / tool).chmod(0o755)
+    script = (
+        "set -euo pipefail\n"
+        f"source {shlex.quote(str(GATE.parent / 'releases.sh'))}\n"
+        'log() { echo "$*"; }\n'
+        f"{functions}\nmark_releases\n"
+    )
     return subprocess.run(
-        ["bash", "-c", f'set -euo pipefail\nlog() {{ echo "$*"; }}\n{function}\nmark_releases'],
+        ["bash", "-c", script],
         env={
             **os.environ,
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "AAP_ROOT": str(root),
             "REPO": REPO,
+            "HERE": str(here),
+            "SOURCE_SHA": source,
         },
         capture_output=True,
         text=True,
     )
 
 
-def test_bootstrap_marks_old_releases_of_main_and_removes_those_of_pull_requests(
-    tmp_path: Path,
-) -> None:
-    """Review F4: a rollback or a backup never runs a branch's own deploy/ placed before."""
-    root = tmp_path / "aap"
-    gone = "e" * 40
-    for sha in (ON_MAIN, PR_HEAD, gone, MAIN):
-        (root / "releases" / sha / "deploy").mkdir(parents=True)
-    (root / "releases" / MAIN / "DEPLOY_FROM").write_text(f"{MAIN}\n")  # placed by the new gate
+def _live_releases_intact(root: Path) -> None:
+    for sha in (ON_MAIN, PR_HEAD, PREVIOUS):
+        assert (root / "releases" / sha / "deploy" / "deploy.sh").is_file(), sha
+    assert (root / "prod" / "current_sha").read_text() == f"{ON_MAIN}\n"  # the link's target
 
-    result = _mark_releases(
-        tmp_path,
-        root,
-        {
-            ON_MAIN: (200, '{"status": "behind"}'),
-            PR_HEAD: (200, '{"status": "diverged"}'),
-            gone: (404, '{"message": "Not Found"}'),
-        },
-    )
+
+def test_bootstrap_marks_live_releases_of_main_and_gives_others_the_scripts_of_main(
+    tmp_path: Path, old_host: Path
+) -> None:
+    result = _mark(tmp_path, old_host, COMPARE)
 
     assert result.returncode == 0, result.stderr
-    assert sorted(p.name for p in (root / "releases").iterdir()) == [MAIN, ON_MAIN]
-    assert (root / "releases" / ON_MAIN / "DEPLOY_FROM").read_text() == f"{ON_MAIN}\n"
+    _live_releases_intact(old_host)
+    releases = old_host / "releases"
+    assert (releases / ON_MAIN / "DEPLOY_FROM").read_text() == f"{ON_MAIN}\n"
+    assert "own scripts" in (releases / ON_MAIN / "deploy/deploy.sh").read_text()
+    for sha in (PR_HEAD, PREVIOUS):  # a branch's own scripts never run again
+        assert (releases / sha / "DEPLOY_FROM").read_text() == f"{SOURCE}\n"
+        assert (
+            releases / sha / "deploy/deploy.sh"
+        ).read_text() == f"echo scripts of main {SOURCE}\n"
+        assert sorted(p.name for p in (releases / sha).iterdir()) == ["DEPLOY_FROM", "deploy"]
+    # Nothing is removed: an old release stays for the clean-up, unmarked and never asked about.
+    assert (releases / STRANGER / "deploy/deploy.sh").is_file()
+    assert not (releases / STRANGER / "DEPLOY_FROM").exists()
+    assert STRANGER not in (tmp_path / "github.calls").read_text()
 
 
 @pytest.mark.parametrize(
-    ("main", "answers"),
+    "answers",
     [
-        (200, {PR_HEAD: (200, '{"status": "diverged"}'), ON_MAIN: (502, "")}),
-        (200, {ON_MAIN: (200, '{"status": "behind"}'), PR_HEAD: (502, "")}),
-        # A wrong REPO, or a private repository: every commit would be "not found".
-        (404, {ON_MAIN: (404, ""), PR_HEAD: (404, "")}),
+        pytest.param({}, id="GitHub unreachable"),
+        # A wrong REPO that names another existing repository: every commit is "not found".
+        pytest.param({sha: (404, "{}") for sha in (ON_MAIN, PR_HEAD, PREVIOUS)}, id="wrong repo"),
+        pytest.param({**COMPARE, ON_MAIN: (200, '{"status": "diverged"}')}, id="main rewritten"),
+        pytest.param({**COMPARE, PREVIOUS: (403, "rate limit")}, id="403 halfway"),
+        pytest.param({**COMPARE, PR_HEAD: (429, "")}, id="429"),
+        pytest.param({**COMPARE, PR_HEAD: (502, "")}, id="5xx"),
+        pytest.param({**COMPARE, PR_HEAD: (301, "")}, id="moved"),
+        pytest.param({**COMPARE, PR_HEAD: (200, "<html>")}, id="not JSON"),
+        pytest.param({**COMPARE, PR_HEAD: (200, '{"status": "odd"}')}, id="unknown status"),
+        pytest.param({**COMPARE, PR_HEAD: (200, "[]")}, id="a list"),
     ],
 )
-def test_bootstrap_changes_nothing_unless_github_answers_for_every_release(
-    tmp_path: Path, main: int, answers: dict[str, tuple[int, str]]
+def test_bootstrap_changes_nothing_unless_github_answers_plainly_for_every_live_release(
+    tmp_path: Path, old_host: Path, answers: dict[str, tuple[int, str]]
 ) -> None:
-    """Review R1, R2: a failed answer for any directory, in any order, removes none."""
-    root = tmp_path / "aap"
-    for sha in (ON_MAIN, PR_HEAD):
-        (root / "releases" / sha / "deploy").mkdir(parents=True)
-
-    result = _mark_releases(tmp_path, root, answers, main=main)
+    result = _mark(tmp_path, old_host, answers)
 
     assert result.returncode == 1
     assert "nothing changed, run bootstrap.sh again" in result.stderr
-    for sha in (ON_MAIN, PR_HEAD):
-        assert (root / "releases" / sha / "deploy").is_dir()
-        assert not (root / "releases" / sha / "DEPLOY_FROM").exists()
+    _live_releases_intact(old_host)
+    for sha in (ON_MAIN, PR_HEAD, PREVIOUS, STRANGER):
+        assert not (old_host / "releases" / sha / "DEPLOY_FROM").exists()
+        assert "own scripts" in (old_host / "releases" / sha / "deploy/deploy.sh").read_text()
+
+
+def test_bootstrap_needs_its_commit_to_give_a_release_the_scripts_of_main(
+    tmp_path: Path, old_host: Path
+) -> None:
+    result = _mark(tmp_path, old_host, COMPARE, source="")
+
+    assert result.returncode == 1
+    assert "--source-sha" in result.stderr
+    assert not (old_host / "releases" / ON_MAIN / "DEPLOY_FROM").exists()
+
+
+def test_bootstrap_asks_github_nothing_when_every_live_release_is_marked(
+    tmp_path: Path, old_host: Path
+) -> None:
+    """Review D5: a bootstrap run in an incident does not depend on the GitHub API."""
+    for sha in (ON_MAIN, PR_HEAD, PREVIOUS):
+        (old_host / "releases" / sha / "DEPLOY_FROM").write_text(f"{sha}\n")
+
+    result = _mark(tmp_path, old_host, {})
+
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "github.calls").exists()
+
+
+# --- One rule for every history reader ----------------------------------------------------------
+
+
+def test_the_scripts_that_read_a_history_share_one_program_that_takes_only_digests(
+    tmp_path: Path,
+) -> None:
+    """Review D10: a line half written on a full disk never becomes the digest of a rollback."""
+    scripts = [GATE, GATE.parent / "deploy.sh", GATE.parent / "host" / "aap-backup.sh"]
+    programs = {
+        line
+        for script in scripts
+        for line in script.read_text().splitlines()
+        if line.startswith("LAST_DIGEST_AWK=")
+    }
+    assert len(programs) == 1
+    program = programs.pop().removeprefix("LAST_DIGEST_AWK='").removesuffix("'")
+    history = tmp_path / "history"
+    history.write_text(
+        f"2026-12-01T10:00:00Z {MAIN} {DIGEST}\n"
+        f"2026-12-02T10:00:00Z {MAIN}\n"  # from before the digest was recorded
+        f"2026-12-03T10:00:00Z {MAIN} sha256:{'1' * 20}\n"  # cut off
+        f"2026-12-04T10:00:00Z {ON_MAIN} {OTHER_DIGEST}\n"
+    )
+    for awk in ("mawk", "gawk", "awk"):
+        if not any(Path(d, awk).exists() for d in os.environ["PATH"].split(":")):
+            continue
+        found = subprocess.run(
+            [awk, "-v", f"sha={MAIN}", program, str(history)], capture_output=True, text=True
+        )
+        assert found.stdout == f"{DIGEST}\n", awk

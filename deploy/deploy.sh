@@ -21,6 +21,10 @@ RELEASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # docker compose stats the working directory; never depend on where the caller happened to be.
 cd "$RELEASE_DIR"
 
+# The last digest of a commit in a history ("<time> <sha> <digest>"); the same program in
+# deploy.sh, ssh-gate.sh and aap-backup.sh (tests/ops/test_ssh_gate.py checks it).
+LAST_DIGEST_AWK='$2 == sha && $3 ~ /^sha256:[0-9a-f]+$/ && length($3) == 71 {d = $3} END {if (d) print d}'
+
 log() { echo "[deploy $ENV_NAME $(date -u +%H:%M:%S)] $*"; }
 
 # A rollback passes the digest this environment ran (its history): IMAGE_DIGEST of the release is
@@ -173,11 +177,17 @@ fi
 log "starting $SHA (previous: ${previous:-none})"
 
 # --wait blocks until every service reports healthy; the backend healthcheck hits /health/ready.
+# The state files are replaced whole: written beside, then renamed. A file emptied by a full disk
+# would make the live release unknown to the clean-up (deploy/releases.sh).
+write_state() {  # <file> <commit>
+    printf '%s\n' "$2" > "$1.new" && mv -f "$1.new" "$1"
+}
+
 if compose up -d --remove-orphans --wait --wait-timeout 180; then
     if [[ -n "$previous" && "$previous" != "$SHA" ]]; then
-        echo "$previous" > "$ENV_DIR/previous_sha"
+        write_state "$ENV_DIR/previous_sha" "$previous"
     fi
-    echo "$SHA" > "$ENV_DIR/current_sha"
+    write_state "$ENV_DIR/current_sha" "$SHA"
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $SHA $DIGEST" >> "$ENV_DIR/history"
     log "healthy: $ENV_NAME now runs $SHA"
     flock -u 9
@@ -190,8 +200,7 @@ compose logs --tail 40 backend || true
 
 if [[ "$MODE" != "--no-rollback" && -n "$previous" && "$previous" != "$SHA" ]]; then
     log "rolling back to $previous"
-    # The last digest of a commit in a history: the same awk as in ssh-gate.sh and aap-backup.sh.
-    ran=$(awk -v sha="$previous" '$2 == sha && $3 != "" {digest = $3} END {if (digest) print digest}' \
+    ran=$(awk -v sha="$previous" "$LAST_DIGEST_AWK" \
         "$ENV_DIR/history" 2> /dev/null || true)
     if AAP_IMAGE_DIGEST=$ran bash "$AAP_ROOT/releases/$previous/deploy/deploy.sh" "$ENV_NAME" "$previous" --no-rollback; then
         log "rollback to $previous succeeded"

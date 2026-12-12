@@ -14,6 +14,10 @@ set -euo pipefail
 # shellcheck source=/dev/null
 source "${AAP_CONF:-/opt/aap/aap.conf}"  # AAP_ROOT, REPO, IMAGE
 
+# The last digest of a commit in a history ("<time> <sha> <digest>"); the same program in
+# deploy.sh, ssh-gate.sh and aap-backup.sh (tests/ops/test_ssh_gate.py checks it).
+LAST_DIGEST_AWK='$2 == sha && $3 ~ /^sha256:[0-9a-f]+$/ && length($3) == 71 {d = $3} END {if (d) print d}'
+
 fail() { echo "ssh-gate: $*" >&2; exit 2; }
 
 read -r -a args <<< "${SSH_ORIGINAL_COMMAND:-}"
@@ -68,14 +72,20 @@ place_release() {
     find "$tmp" -mindepth 1 -maxdepth 1 ! -name deploy -exec rm -rf -- {} +
     printf '%s\n' "$scripts_from" > "$tmp/DEPLOY_FROM"
     chmod 755 "$tmp"
-    rm -rf "$release_dir"
+    # Moved aside first and removed only once the new one is in place: a gate stopped halfway
+    # never leaves the release missing (a rollback and the backups need it).
+    local aside=""
+    if [[ -e "$release_dir" ]]; then
+        aside="$AAP_ROOT/releases/.replaced.$sha.$$"
+        mv -T "$release_dir" "$aside"
+    fi
     mv -T "$tmp" "$release_dir"
+    [[ -z "$aside" ]] || rm -rf -- "$aside"
 }
 
-# The image a deploy runs, by digest; prod runs the bytes dev ran. (The last digest of a commit
-# in a history: the same awk as in deploy.sh and aap-backup.sh.)
+# The image a deploy runs, by digest; prod runs the bytes dev ran.
 dev_digest() {  # <sha> -> the digest of its last healthy deploy to dev, if dev recorded one
-    awk -v sha="$1" '$2 == sha && $3 != "" {digest = $3} END {if (digest) print digest}' \
+    awk -v sha="$1" "$LAST_DIGEST_AWK" \
         "$AAP_ROOT/dev/history" 2> /dev/null
 }
 
@@ -108,6 +118,9 @@ case "${args[0]:-}" in
         fi
         export GHCR_TOKEN
         unset AAP_IMAGE_DIGEST  # deploy.sh runs the digest checked here, never one from outside
+        # The clean-up removes nothing while a deploy holds this lock (deploy.sh takes it again).
+        exec 9> "$AAP_ROOT/releases/.deploy.lock"
+        flock -s 9
         place_release "$sha" "$scripts_from"
         printf '%s\n' "$digest" > "$AAP_ROOT/releases/$sha/IMAGE_DIGEST"
         exec bash "$AAP_ROOT/releases/$sha/deploy/deploy.sh" "$env" "$sha"

@@ -97,14 +97,17 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# The last digest of a commit in a history ("<time> <sha> <digest>"); the same program in
+# deploy.sh, ssh-gate.sh and aap-backup.sh (tests/ops/test_ssh_gate.py checks it).
+LAST_DIGEST_AWK='$2 == sha && $3 ~ /^sha256:[0-9a-f]+$/ && length($3) == 71 {d = $3} END {if (d) print d}'
+
 # The release that runs now (or AAP_BACKUP_RELEASE): its image and its database image. A read-only
 # command does without one, and without the environment's .env.
 SHA=${AAP_BACKUP_RELEASE:-$(cat "$ENV_DIR/current_sha" 2> /dev/null || true)}
 RELEASE_DIR="$AAP_ROOT/releases/$SHA/deploy"
-# By the digest this environment ran (its history: the same awk as in deploy.sh and
-# ssh-gate.sh), else that of the release; a release from before digests were kept has only its
-# commit tag.
-APP_DIGEST=$(awk -v sha="$SHA" '$2 == sha && $3 != "" {digest = $3} END {if (digest) print digest}' \
+# By the digest this environment ran (its history), else that of the release; a release from
+# before digests were kept has only its commit tag.
+APP_DIGEST=$(awk -v sha="$SHA" "$LAST_DIGEST_AWK" \
     "$ENV_DIR/history" 2> /dev/null || true)
 [[ -n "$APP_DIGEST" ]] || APP_DIGEST=$(head -n 1 "$AAP_ROOT/releases/$SHA/IMAGE_DIGEST" 2> /dev/null || true)
 if [[ "$APP_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then

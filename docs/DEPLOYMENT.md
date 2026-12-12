@@ -264,11 +264,19 @@ Several instances and unrelated services share the host, so nothing may grow wit
   uvicorn and database limits above included; the edge limits (`site.caddy`, its body limits and
   timeouts), the disk check and the host-wide settings arrive with `bootstrap.sh` on the project's
   host, and with `install.sh` / `update.sh` of a release on an association's own VPS.
-- A deploy holds a shared lock on `/opt/aap/releases/.deploy.lock` while it pulls and starts its
-  image; the clean-up runs only when it gets the exclusive lock at once. It also keeps every
-  release whose directory changed in the last two hours (`ssh-gate.sh` downloads or touches it
-  before the deploy starts), so neither the image nor the directory of a deploy of the other
-  environment, or of a rollback to an old release, is removed while it runs.
+- **A live release is never removed.** `deploy/releases.sh` holds the one rule every script that
+  removes release directories or images follows (`cleanup.sh`, `bootstrap.sh`): the current and
+  the previous release of each environment, and every release whose directory changed in the
+  last two hours (`ssh-gate.sh` places or touches it before the deploy starts), are live. The
+  rule is asked right before each removal, never once ahead; when the current release of an
+  environment cannot be read (an empty `current_sha`), nothing is removed at all; links under
+  `releases/` are never followed. `deploy.sh` replaces the state files by renaming, and
+  `ssh-gate.sh` and `install.sh` replace a release directory by moving the old one aside first.
+  `tests/ops/test_deletions.py` lists every deletion of the host scripts with the reason it is
+  safe; a new one fails the tests until it is reviewed.
+- A deploy, and `ssh-gate.sh` while it places a release, hold a shared lock on
+  `/opt/aap/releases/.deploy.lock`; the clean-up runs only when it gets the exclusive lock at
+  once, and `bootstrap.sh` waits for it before it changes a release.
 - Images of an earlier repository name are removed only when the host file lists them in
   `REMOVE_IMAGES_OF` (a rollback to a commit before the rename needs them).
 - Where a disk warning goes beyond the journal is open (B-11). Check it with
@@ -568,11 +576,13 @@ seconds. Then add a line to `deploy/HOST_CHANGELOG.md`.
 **A change of the SSH gate's command** (task 011, 2026-12: `deploy <env> <sha> <digest>` instead
 of `deploy <env> <sha>`) reaches the host only with `bootstrap.sh`, and the old gate refuses the
 new command (and the new gate the old one). The order: merge the pull request; its CD deploy to
-dev fails at the old gate; run `bootstrap.sh` with the merge commit as above (it also marks the
-release directories of `main` placed before with `DEPLOY_FROM` and removes those of pull
-requests, asking GitHub, and stops without removing anything when GitHub does not answer); re-run
-the failed Deploy job; add the line to `deploy/HOST_CHANGELOG.md`. If dev ran a pull request's
-head, its release directory is removed, so dev's backups fail until that re-run.
+dev fails at the old gate; run `bootstrap.sh` with the merge commit as above; re-run the failed
+Deploy job; add the line to `deploy/HOST_CHANGELOG.md`. Of the live releases placed before (no
+`DEPLOY_FROM`), `bootstrap.sh` marks a commit of `main` and gives any other one the `deploy/` of
+its own commit of `main`, so a branch's own scripts never run again. It removes no release,
+whatever GitHub answers; it first needs GitHub to place prod's current commit on `main` (a wrong
+`REPO` names another repository) and a plain answer for every live release, and otherwise stops
+before changing anything. Releases no environment needs are left to the clean-up.
 
 ### A new VPS from scratch
 

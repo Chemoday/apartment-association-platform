@@ -78,52 +78,95 @@ install -o root -g root -m 755 "$HERE/ssh-gate.sh" "$AAP_ROOT/bin/ssh-gate"
 
 # Release directories placed before task 011 (2026-12) have no DEPLOY_FROM, and one of a pull
 # request may hold the branch's own deploy/, which a rollback or a backup would run (ssh-gate.sh
-# now gives a pull request the scripts of main). A commit of main keeps its own and is marked;
-# any other directory is removed: the next deploy of its commit places it again. GitHub is asked
-# about every directory before anything changes, and first whether it knows the repository at
-# all: a wrong REPO would answer 404 for every commit.
+# now gives a pull request the scripts of main). Only the live releases matter (deploy/releases.sh):
+# any other one never runs again, ssh-gate.sh downloads it again before a deploy and the clean-up
+# removes it. Of a live one, a commit of main keeps its own deploy/ and is marked; any other gets
+# the deploy/ of this bootstrap's commit of main, as ssh-gate.sh does for a pull request.
+#
+# Nothing here removes a release, whatever GitHub answers: a wrong answer can at most give a
+# release newer scripts of main. Before acting, GitHub must place prod's current commit on main
+# (another repository, a wrong REPO, would answer "not found" for every commit), and must answer
+# plainly about every release; otherwise nothing changes.
+# shellcheck source=deploy/releases.sh
+source "$HERE/releases.sh"  # live_release
+mark_stop() { echo "release marks: $*; nothing changed, run bootstrap.sh again" >&2; exit 1; }
 github_status() {  # <api path> <answer file> -> prints the HTTP status, 000 when unreachable
     local code
-    code=$(curl -sS --retry 3 -o "$2" -w '%{http_code}' -H "Accept: application/vnd.github+json" \
+    code=$(curl -sS --retry 3 --max-time 30 -o "$2" -w '%{http_code}' \
+        -H "Accept: application/vnd.github+json" \
         "https://api.github.com/repos/$REPO/$1") || code=000
     printf '%s\n' "$code"
 }
+on_main() {  # <sha> <answer file> -> prints True, False, or the reason it cannot tell
+    local code
+    code=$(github_status "compare/main...$1" "$2")
+    case $code in
+        200) python3 -c '
+import json, sys
+status = json.load(open(sys.argv[1])).get("status")
+print({"identical": "True", "behind": "True", "ahead": "False", "diverged": "False"}.get(
+    status, "an unknown compare status"))' "$2" 2> /dev/null || echo "an answer that is not JSON" ;;
+        404 | 422) echo False ;;  # not a commit of this repository (any more)
+        *) echo "HTTP $code" ;;
+    esac
+}
 mark_releases() {
-    local dir sha code answer
-    local -A on_main=()
+    local dir sha answer anchor verdict lock
+    local -a unmarked=()
+    local -A on=()
+    for dir in "$AAP_ROOT/releases"/*; do
+        sha=${dir##*/}
+        [[ "$sha" =~ ^[0-9a-f]{40}$ && -d "$dir" && ! -L "$dir" && ! -f "$dir/DEPLOY_FROM" ]] \
+            || continue
+        live_release "$sha" && unmarked+=("$sha")
+    done
+    [[ ${#unmarked[@]} -gt 0 ]] || return 0  # GitHub is asked only when there is work
     answer=$(mktemp)
-    code=$(github_status commits/main "$answer")
-    if [[ "$code" != 200 ]]; then
-        rm -f "$answer"
-        echo "cannot find $REPO on GitHub (HTTP $code); nothing changed, run bootstrap.sh again" >&2
-        exit 1
+    anchor=$(head -n 1 "$AAP_ROOT/prod/current_sha" 2> /dev/null || true)
+    if [[ "$anchor" =~ ^[0-9a-f]{40}$ ]]; then
+        verdict=$(on_main "$anchor" "$answer")
+        if [[ "$verdict" != True ]]; then
+            rm -f "$answer"
+            mark_stop "GitHub does not place prod's current commit $anchor on main of $REPO" \
+                "($verdict): a wrong REPO, or a rewritten main"
+        fi
     fi
-    for dir in "$AAP_ROOT/releases"/*/; do
-        sha=$(basename "$dir")
-        [[ "$sha" =~ ^[0-9a-f]{40}$ && ! -f "$dir/DEPLOY_FROM" ]] || continue
-        code=$(github_status "compare/main...$sha" "$answer")
-        case $code in
-            200) on_main[$sha]=$(python3 -c 'import json, sys
-print(json.load(sys.stdin)["status"] in ("identical", "behind"))' < "$answer") ;;
-            404 | 422) on_main[$sha]=False ;;  # a commit GitHub no longer has (a rewritten branch)
-            *)
-                rm -f "$answer"
-                echo "cannot ask GitHub about $sha (HTTP $code); nothing changed, run bootstrap.sh again" >&2
-                exit 1
-                ;;
-        esac
+    for sha in "${unmarked[@]}"; do
+        verdict=$(on_main "$sha" "$answer")
+        [[ "$verdict" == True || "$verdict" == False ]] \
+            || { rm -f "$answer"; mark_stop "GitHub cannot say whether $sha is on main ($verdict)"; }
+        on[$sha]=$verdict
     done
     rm -f "$answer"
-    for sha in "${!on_main[@]}"; do
+    if [[ " ${on[*]} " == *" False "* && ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+        mark_stop "a live release is no commit of main; pass --source-sha <this commit of main>"
+    fi
+    # Under the deploy lock, so no deploy places or starts a release meanwhile; each directory is
+    # checked again right before it changes.
+    lock="$AAP_ROOT/releases/.deploy.lock"
+    [[ -e "$lock" ]] || install -o deploy -g deploy -m 644 /dev/null "$lock"
+    exec 7>> "$lock"
+    flock -x -w 900 7 || mark_stop "a deploy has held the releases for 15 minutes"
+    for sha in "${unmarked[@]}"; do
         dir="$AAP_ROOT/releases/$sha"
-        if [[ "${on_main[$sha]}" == True ]]; then
-            printf '%s\n' "$sha" > "$dir/DEPLOY_FROM"
-            chown deploy:deploy "$dir/DEPLOY_FROM"
-        else
-            log "release $sha is no commit of main: removed (its own deploy/ never runs again)"
-            rm -rf -- "$dir"
-        fi
+        [[ -d "$dir" && ! -L "$dir" && ! -f "$dir/DEPLOY_FROM" ]] || continue
+        case ${on[$sha]} in
+            True) printf '%s\n' "$sha" > "$dir/DEPLOY_FROM" ;;
+            False)
+                log "release $sha is no commit of main: it gets deploy/ of $SOURCE_SHA"
+                rm -rf -- "$dir/.deploy.new" "$dir/.deploy.old"
+                cp -a "$HERE" "$dir/.deploy.new"
+                chown -R deploy:deploy "$dir/.deploy.new"
+                [[ ! -e "$dir/deploy" ]] || mv -T "$dir/deploy" "$dir/.deploy.old"
+                mv -T "$dir/.deploy.new" "$dir/deploy"
+                rm -rf -- "$dir/.deploy.old"  # the branch's own scripts
+                printf '%s\n' "$SOURCE_SHA" > "$dir/DEPLOY_FROM"
+                ;;
+            *) mark_stop "no plain answer for $sha" ;;
+        esac
+        chown deploy:deploy "$dir/DEPLOY_FROM"
     done
+    exec 7>&-
 }
 log "release directories placed before DEPLOY_FROM"
 mark_releases
@@ -272,6 +315,11 @@ fi
 # Opt-in, because a rollback to a commit before the rename needs them; images used by a container
 # are never removed.
 for old_image in $REMOVE_IMAGES_OF; do
+    # Only images of another name: this one's tags are the releases of dev and prod.
+    if [[ "${old_image,,}" == "$IMAGE" || "${old_image,,}" == "$IMAGE:"* ]]; then
+        echo "REMOVE_IMAGES_OF names the image this host deploys ($IMAGE); nothing removed" >&2
+        exit 1
+    fi
     removed=0
     while IFS= read -r ref; do
         docker image rm "$ref" > /dev/null 2>&1 && removed=$((removed + 1))
