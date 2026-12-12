@@ -61,6 +61,7 @@ from src.core.exceptions import DomainError
 from src.core.heartbeat import register_loop
 from src.core.images import EncodedPhoto, reencode_photo
 from src.core.months import UtcMonth
+from src.core.operating import writes_paused
 from src.core.probes import Probe, ProbeFailed
 from src.core.usage import rows_in_month
 from src.modules.files.events import StorageUsageHigh
@@ -1314,7 +1315,7 @@ async def janitor_tick(
     # Outside the lock: temporary files and the weekly comparison only touch what no round
     # writes (files of the upload temp folder, blobs without a row older than a day).
     report.tmp_removed = await asyncio.to_thread(disk.clean_tmp, TMP_MAX_AGE)
-    if await asyncio.to_thread(disk.reconcile_due, RECONCILE_EVERY):
+    if not writes_paused() and await asyncio.to_thread(disk.reconcile_due, RECONCILE_EVERY):
         await _reconcile(session_factory, disk, report)
     if any((report.expired, report.purged, report.orphans_removed, report.missing, report.corrupt)):
         logger.info(
@@ -1348,6 +1349,8 @@ async def _reconcile(
     known = {file_id for file_id, _, _, _ in rows}
     on_disk = await asyncio.to_thread(lambda: dict(disk.blob_ages()))
     for file_id, age in on_disk.items():
+        if writes_paused():  # read-only began during the comparison: no blob goes meanwhile
+            break
         if file_id not in known and age > ORPHAN_MIN_AGE.total_seconds():
             await asyncio.to_thread(disk.remove, file_id)
             report.orphans_removed += 1
@@ -1403,11 +1406,16 @@ async def run_janitor_loop(
     beat = register_loop("files-janitor", JANITOR_INTERVAL)
     while True:
         try:
-            await janitor_tick(
-                session_factory_provider(),
-                disk_provider(),
-                quota_bytes=quota_provider() if quota_provider is not None else None,
-            )
+            # Read-only (docs/CONTRACT.md section 8): removing blobs from the disk while a backup
+            # or a move copies the files would make the copy disagree with its database. A pass
+            # already running finishes its round (at most a few hundred files) and skips the
+            # weekly comparison, which also stops at its next blob.
+            if not writes_paused():
+                await janitor_tick(
+                    session_factory_provider(),
+                    disk_provider(),
+                    quota_bytes=quota_provider() if quota_provider is not None else None,
+                )
             beat()
         except Exception:  # CancelledError is not an Exception, so cancelling still stops it
             logger.exception("files_janitor_failed")

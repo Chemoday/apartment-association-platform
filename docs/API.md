@@ -4139,14 +4139,20 @@ Both survive a restart of the backend; neither survives a restore from a backup.
 - **Refused like every write**, though nobody in the app asked for a change: the one-click
   unsubscribe of section 6 (the person tries again later; no notification e-mail goes out
   meanwhile) and the Telegram webhook (Telegram sends the update again later, for a limited time).
-- **Background work that creates data or sends messages pauses:** the notification dispatcher
-  and scheduler (no e-mail, Telegram or push goes out; sign-in links do, since signing in works),
-  the invitation queue, the maintenance publisher, the reading period opener and the register
-  watch. They catch up when read-only ends. **What continues:** the relay of domain events (its
-  notifications wait for the dispatcher), the health probes, and the clean-ups that only delete
-  what has expired (chat messages after 2 hours, sign-in links and sessions, accounts whose
-  closing was due, unused uploads, the AI and translation caches), so that every promised deletion
-  keeps its time. A paused loop still reports to `/health/detail` (never stale).
+- **Background work that creates data, sends messages or deletes what cannot come back
+  pauses:** the notification dispatcher and scheduler (no e-mail, Telegram or push goes out;
+  sign-in links do, since signing in works), the invitation queue, the maintenance publisher, the
+  reading period opener, the register watch, the hourly auth clean-up (expired sign-in links and
+  sessions, undecided join requests past their 30 days, and the erasure of accounts whose closing
+  was due: an erasure cannot be undone) and the files janitor (deleted files and unused uploads
+  are not removed from the disk while a backup or a move may be copying them). They catch up
+  within an hour after read-only ends: every deletion due meanwhile, personal data included,
+  happens that much later, so read-only is meant to stay short (the length of a backup or a
+  move).
+  **What continues:** the relay of domain events (its notifications wait for the dispatcher), the
+  health probes, the purge of chat messages after 2 hours (that promise keeps its time; the chat
+  is never in a backup) and the clean-ups of the AI and translation caches. A paused loop still
+  reports to `/health/detail` (never stale).
 - **The client** keeps showing what it has, hides or disables the actions that write while
   `read_only` is true, and explains a `503 READ_ONLY` with its notice instead of an error.
 

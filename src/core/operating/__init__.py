@@ -44,11 +44,15 @@ MAINTENANCE_LONGEST = timedelta(days=7)
 MAINTENANCE_FURTHEST_START = timedelta(days=14)
 
 # What each background loop does while read-only (docs/API.md section 18): those that create
-# data or send messages skip their passes; the others only delete what has expired, relay events
-# whose messages wait for the dispatcher, or check health.
+# data, send messages or delete what cannot come back (accounts erased, files removed from the
+# disk while a backup or a move may copy them) skip their passes; the others only delete caches
+# or what has to go on time (chat after two hours), relay events whose messages wait for the
+# dispatcher, or check health.
 PAUSED_IN_READ_ONLY = frozenset(
     {
+        "auth-cleanup",
         "auth-invitation-queue",
+        "files-janitor",
         "maintenance-publisher",
         "meters-period-opener",
         "notifications-dispatcher",
@@ -59,10 +63,8 @@ PAUSED_IN_READ_ONLY = frozenset(
 RUNNING_IN_READ_ONLY = frozenset(
     {
         "ai-janitor",
-        "auth-cleanup",
         "chat-purge",
         "domain-event-relay",
-        "files-janitor",
         "health-probe",
         "operating-mode",
         "translation-janitor",

@@ -22,6 +22,8 @@ from src.core.operating import Maintenance, Mode, ModeCache
 from src.core.operating import __main__ as command
 from src.core.operating.web import ALLOWED_IN_READ_ONLY, refused_in_read_only
 from src.main import create_app
+from src.modules.auth import cleanup
+from src.modules.files import service as files
 from src.modules.notifications import scheduler as scheduler_module
 from src.modules.notifications.scheduler import run_scheduler_loop
 from tests.factories import create_apartment, create_building, create_membership, create_user
@@ -433,3 +435,107 @@ def test_a_backup_never_carries_the_operating_mode() -> None:
     """A restored installation (install.sh --restore, a hosting's export) starts writable; the
     dump options themselves: tests/app/test_backup.py."""
     assert "--exclude-table-data=core_operating_mode" in DUMP_OPTIONS
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+@pytest.mark.parametrize("loop", ["auth-cleanup", "files-janitor"])
+async def test_erasures_and_file_deletions_wait_while_read_only(
+    cache: ModeCache, monkeypatch: pytest.MonkeyPatch, loop: str, read_only: bool
+) -> None:
+    """Task 013 (audit H-6): an erased account or a blob removed from the disk cannot come back,
+    and a backup or a move may be copying them; both loops skip their pass, never their beat."""
+    cache.mode = Mode(read_only=read_only, read_only_since=NOW if read_only else None)
+    done: list[str] = []
+    beats: list[str] = []
+
+    async def record(*args: object, **kwargs: object) -> int:
+        done.append("pass")
+        return 0
+
+    async def stop(seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    module = cleanup if loop == "auth-cleanup" else files
+    monkeypatch.setattr(module, "_sleep", stop)
+    monkeypatch.setattr(module, "register_loop", lambda name, interval: lambda: beats.append(name))
+    if loop == "auth-cleanup":
+        monkeypatch.setattr(cleanup, "cleanup_tick", record)
+        monkeypatch.setattr(cleanup, "erase_due_accounts", record)
+        run = cleanup.run_cleanup_loop(lambda: None, lambda: None, lambda: None)  # type: ignore[arg-type,return-value]
+    else:
+        monkeypatch.setattr(files, "janitor_tick", record)
+        run = files.run_janitor_loop(lambda: None, lambda: None)  # type: ignore[arg-type,return-value]
+
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+    assert done == ([] if read_only else ["pass"] * (2 if loop == "auth-cleanup" else 1))
+    assert beats == [loop]
+    assert (loop in operating.PAUSED_IN_READ_ONLY) and loop not in operating.RUNNING_IN_READ_ONLY
+
+
+class _NoDatabase:
+    """A session factory for code that reaches the database only through patched services."""
+
+    def __call__(self) -> "_NoDatabase":
+        return self
+
+    async def __aenter__(self) -> "_NoDatabase":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def execute(self, *args: object, **kwargs: object) -> "_NoDatabase":
+        return self
+
+    def all(self) -> list:
+        return []
+
+
+async def test_a_pass_running_when_read_only_begins_erases_no_further_account(
+    cache: ModeCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Task 013 review F3: the loop checks the mode per pass; the erasures check it per account."""
+    import uuid
+
+    cache.mode = Mode(read_only=True, read_only_since=NOW)
+    erased: list[uuid.UUID] = []
+
+    class People:
+        def __init__(self, session: object) -> None:
+            pass
+
+        async def accounts_due_for_erasure(self, now: datetime) -> list:
+            return [(uuid.uuid4(), uuid.uuid4()), (uuid.uuid4(), uuid.uuid4())]
+
+    monkeypatch.setattr(cleanup, "PeopleService", People)
+    monkeypatch.setattr(cleanup, "AccountService", lambda *a: erased.append)  # never reached
+
+    count = await cleanup.erase_due_accounts(_NoDatabase(), None, None)  # type: ignore[arg-type]
+
+    assert (count, erased) == (0, [])
+
+
+async def test_a_comparison_running_when_read_only_begins_removes_no_further_blob(
+    cache: ModeCache,
+) -> None:
+    import uuid
+
+    cache.mode = Mode(read_only=True, read_only_since=NOW)
+    removed: list[uuid.UUID] = []
+
+    class Disk:
+        def blob_ages(self):  # type: ignore[no-untyped-def]
+            return iter([(uuid.uuid4(), 10 * 86400.0), (uuid.uuid4(), 10 * 86400.0)])
+
+        def remove(self, file_id: uuid.UUID) -> None:
+            removed.append(file_id)
+
+        def mark_reconciled(self) -> None:
+            pass
+
+    report = files.JanitorReport()
+    await files._reconcile(_NoDatabase(), Disk(), report)  # type: ignore[arg-type]
+
+    assert (removed, report.orphans_removed) == ([], 0)

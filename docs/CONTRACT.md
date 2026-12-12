@@ -267,13 +267,21 @@ applies it when it starts.
 - **Refused write:** `503` with `{"error_code": "READ_ONLY", ...}` (docs/API.md section 0) on
   every request but `GET`, `HEAD` and `OPTIONS`, except signing in and out and the translation of
   what people read (the list: docs/API.md section 18).
-- **Background work** that creates data or sends messages pauses: no e-mail, Telegram or push
-  goes out while read-only, except sign-in links. The deletions of expired data (and of accounts
-  whose closing was due), the event relay and the health probes continue (docs/API.md section 18).
+- **Background work** that creates data, sends messages or deletes what cannot come back pauses:
+  no e-mail, Telegram or push goes out while read-only, except sign-in links; no account is erased
+  and no file is removed from the disk (they wait until read-only ends), so a backup or a move
+  taken meanwhile copies no erasure and no file removal in progress. Every deletion due
+  meanwhile, personal data included, happens within an hour after read-only ends: keep read-only
+  as short as the work it is for. The purge of chat messages after 2 hours, the clean-ups of the
+  AI and translation caches, the event relay (with its purge of published events a year old) and
+  the health probes continue (docs/API.md section 18). Changed in the version after v0.2.1: before
+  it, erasures and file deletions continued in read-only.
 - **A restart** of the backend keeps both: they live in the database, and the backend reads them
   before it serves (it does not start without them). **A restore never carries them** (section 6).
 - **Seen in** `/health/detail` (`operating`, section 3, read on every call) as the running
   backend applies them; the notice goes to the app's users by `GET /api/v1/operating-mode`, the
   text being the app's own.
-- **A write already running** when `read-only-on` returns may still finish within its request;
-  wait a few seconds more before a backup that must hold everything.
+- **A write already running** when `read-only-on` returns may still finish within its request,
+  and a clean-up pass already running finishes its current round (the files janitor removes at
+  most a few hundred files; account erasures and the weekly comparison of the files stop at their
+  next item): wait a minute before a backup that must hold everything.
