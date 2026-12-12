@@ -55,7 +55,7 @@ class Settings(BaseSettings):
 
     # Required: the app refuses to start without it (src/modules/auth/policies.py,
     # validate_auth_settings). Empty here only so that tools importing the settings still work.
-    JWT_SECRET_KEY: str = ""
+    JWT_SECRET_KEY: SecretStr = SecretStr("")
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_TTL_MINUTES: int = Field(default=15, ge=1)
 
@@ -224,8 +224,9 @@ class Settings(BaseSettings):
 
     @field_validator("JWT_SECRET_KEY")
     @classmethod
-    def _jwt_secret_is_strong_enough(cls, value: str) -> str:
-        if value and len(value.encode()) < MIN_JWT_SECRET_BYTES:
+    def _jwt_secret_is_strong_enough(cls, value: SecretStr) -> SecretStr:
+        raw = value.get_secret_value()
+        if raw and len(raw.encode()) < MIN_JWT_SECRET_BYTES:
             raise ValueError(f"JWT_SECRET_KEY must be at least {MIN_JWT_SECRET_BYTES} bytes")
         return value
 

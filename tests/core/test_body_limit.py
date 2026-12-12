@@ -184,7 +184,9 @@ async def test_a_signed_token_lets_the_body_through_to_the_route(scheme: str) ->
 async def test_a_signed_token_that_is_not_an_access_token_is_refused_unread() -> None:
     settings = get_settings()
     claims = {"sub": str(uuid.uuid4()), "exp": 2_000_000_000, "typ": "refresh"}
-    token = jwt.encode(claims, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    token = jwt.encode(
+        claims, settings.JWT_SECRET_KEY.get_secret_value(), algorithm=settings.JWT_ALGORITHM
+    )
 
     status, code, read = await _post_rows({"Authorization": f"Bearer {token}"}, demo=False)
 

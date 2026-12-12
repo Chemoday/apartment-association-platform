@@ -260,7 +260,7 @@ def validate_auth_settings(settings: Settings, plugins: "PluginRegistry | None" 
     Called by create_app, not by a field validator: Settings() is built at import time, and tools
     such as migrations must keep working without a .env.
     """
-    if len(settings.JWT_SECRET_KEY.encode()) < MIN_SECRET_BYTES:
+    if len(settings.JWT_SECRET_KEY.get_secret_value().encode()) < MIN_SECRET_BYTES:
         raise RuntimeError(f"JWT_SECRET_KEY of at least {MIN_SECRET_BYTES} bytes is required")
     if len(settings.AUTH_HASH_SECRET.get_secret_value().encode()) < MIN_SECRET_BYTES:
         raise RuntimeError(f"AUTH_HASH_SECRET of at least {MIN_SECRET_BYTES} bytes is required")
