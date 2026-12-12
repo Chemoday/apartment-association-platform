@@ -876,9 +876,10 @@ process, which the request check and the loops read, never the database.
   translation of what people read). A route that must keep working in read-only joins that list,
   and a test checks that every entry names a route of the app.
 - **Every background loop declares what it does in read-only:** its name is in
-  `PAUSED_IN_READ_ONLY` (it creates data or sends messages: it skips its pass while
-  `writes_paused()`, and still beats) or in `RUNNING_IN_READ_ONLY` (it only deletes what has
-  expired, relays events or checks health). A new loop joins one of them; a test fails for a loop
+  `PAUSED_IN_READ_ONLY` (it creates data, sends messages, or deletes what cannot come back, such
+  as an account or a file on the disk: it skips its pass while `writes_paused()`, and still
+  beats) or in `RUNNING_IN_READ_ONLY` (it deletes only caches, data that is never in a backup
+  (the chat), or published domain events a year old; or it relays events or checks health). A new loop joins one of them; a test fails for a loop
   in neither, and for a paused loop that never asks `writes_paused()`.
 - **Backups never carry it** (`--exclude-table-data`), so a restore starts writable.
 
