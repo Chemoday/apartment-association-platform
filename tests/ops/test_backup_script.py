@@ -104,7 +104,10 @@ def host(tmp_path: Path) -> dict:
         (DEPLOY / "docker-compose.deploy.yml").read_text()
     )
     deploys = tmp_path / "deploys"
-    (release / "deploy.sh").write_text(f'echo "$*" >> {deploys}\n')
+    (release / "deploy.sh").write_text(
+        f'echo "$* digest=${{AAP_IMAGE_DIGEST:-}} as=$(cat {tmp_path}/as 2> /dev/null)"'
+        f" >> {deploys}\n"
+    )
     conf = tmp_path / "aap.conf"
     conf.write_text(f"AAP_ROOT={root}\nIMAGE={IMAGE}\n")
     snapshots = tmp_path / "snapshots.json"
@@ -257,7 +260,7 @@ def test_a_restore_takes_the_newest_complete_run_and_merges_what_it_brings(host:
     assert f"INSTANCE_ID={OLD_ID}" in settings  # from the restored files marker
     assert "PUBLIC_IP=203.0.113.9" in settings  # this server's address stays
     assert not list(host["env_dir"].glob(".restore.*"))  # the scratch with secrets is gone
-    assert host["deploys"].read_text().split() == ["dev", SHA, "--no-rollback"]
+    assert host["deploys"].read_text().split() == ["dev", SHA, "--no-rollback", "digest=", "as="]
 
 
 def test_a_fresh_installation_without_accounts_is_an_empty_target(host: dict) -> None:
@@ -339,6 +342,46 @@ def test_the_database_password_is_read_as_deploy_sh_reads_it(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert seen.read_text() == "pg pass\n"
+
+
+def test_the_backup_runs_the_release_image_by_the_digest_the_environment_ran(host: dict) -> None:
+    """Review F6: never the commit tag, which a missing local image would pull from the registry;
+    the environment's own history before IMAGE_DIGEST, the newest deploy of the commit anywhere."""
+    digest = "sha256:" + "7" * 64
+    (host["env_dir"] / "history").write_text(f"2026-12-01T10:00:00Z {SHA} {digest}\n")
+    (host["env_dir"].parent / "releases" / SHA / "IMAGE_DIGEST").write_text("sha256:" + "5" * 64)
+
+    result = _run(host, "backup")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    dump_options = next(c for c in _calls(host) if "src.app.backup dump-options" in c)
+    assert f"@{digest} -m src.app.backup dump-options" in dump_options
+
+
+@pytest.mark.parametrize("deploy_user", [False, True])
+def test_a_restore_starts_the_image_the_environment_ran(
+    host: dict, tmp_path: Path, deploy_user: bool
+) -> None:
+    """The restore's deploy gets the same digest as its backup tools (review R3)."""
+    digest = "sha256:" + "7" * 64
+    (host["env_dir"] / "history").write_text(f"2026-12-01T10:00:00Z {SHA} {digest}\n")
+    if deploy_user:
+        bin_dir = Path(host["env"]["PATH"].split(":", 1)[0])
+        _stub(bin_dir, "id", "exit 0\n")
+        # runuser -u deploy -- <command>: runs it, and says as whom.
+        _stub(bin_dir, "runuser", f'echo "$2" > {tmp_path}/as; shift 3; exec "$@"\n')
+
+    result = _run(host, "restore")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    who = "as=deploy" if deploy_user else "as="
+    assert host["deploys"].read_text().split() == [
+        "dev",
+        SHA,
+        "--no-rollback",
+        f"digest={digest}",
+        who,
+    ]
 
 
 def test_prune_forgets_old_incomplete_runs_then_prunes(host: dict) -> None:

@@ -121,9 +121,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ steps.check.outputs.image }}
           DIGEST: ${{ steps.digest.outputs.digest }}
+          COMMIT: ${{ steps.check.outputs.commit }}
         run: |
           gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml"
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+            --source-digest "$COMMIT" --source-ref refs/heads/main
 
       # The image of a version is signed (keyless: the identity is this workflow on a version
       # tag); its build provenance was attested by CI (epic E17 H8, docs/CONTRACT.md).

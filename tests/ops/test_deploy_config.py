@@ -25,6 +25,7 @@ SHA_PROD = "c" * 40
 SHA_OLD = "d" * 40
 SHA_OLDER = "e" * 40
 IMAGE = "ghcr.io/example/aap"
+DIGEST = "sha256:" + "9" * 64  # the image every test release was placed with
 # The secrets an environment's .env must hold (epic E17 H7), test-only values.
 SECRETS_ENV = (
     "POSTGRES_PASSWORD=pg-secret\nJWT_SECRET_KEY=jwt-secret\nAUTH_HASH_SECRET=hash-secret\n"
@@ -240,6 +241,7 @@ def host(tmp_path: Path) -> dict:
         "fi\n"
         'if [[ "$1" == compose && "$*" == *" run "* ]]; then exit "${RUN_EXIT:-0}"; fi\n'
         'if [[ "$1" == compose && "$*" == *" up "* ]]; then\n'
+        f'  echo "runs $IMAGE_REF" >> {calls}\n'
         f'  echo "settings $INSTANCE_ID $DEMO_MODE_ENABLED $SEED_DEMO_DATA $FILES_IN_DEMO'
         f' $ENABLED_PLUGINS" >> {calls}\n'
         f'  [[ "$*" != *--remove-orphans* ]]'
@@ -367,9 +369,15 @@ def test_disk_check_warns_in_the_journal_and_fails(
     assert expected in logged
 
 
-def _deploy(host: dict, sha: str, **env: str) -> subprocess.CompletedProcess:
+def _deploy(
+    host: dict, sha: str, env_name: str = "dev", digest: str | None = DIGEST, **env: str
+) -> subprocess.CompletedProcess:
+    """deploy.sh of this checkout; the release of `sha` was placed with its image `digest`."""
+    if digest is not None:
+        (host["releases"] / sha).mkdir(parents=True, exist_ok=True)
+        (host["releases"] / sha / "IMAGE_DIGEST").write_text(f"{digest}\n")
     return subprocess.run(
-        ["bash", str(DEPLOY / "deploy.sh"), "dev", sha],
+        ["bash", str(DEPLOY / "deploy.sh"), env_name, sha],
         env={**host["env"], **env},
         capture_output=True,
         text=True,
@@ -395,12 +403,7 @@ def test_a_healthy_deploy_records_the_release_and_then_cleans_up(host: dict) -> 
 def test_a_deploy_starts_the_environment_with_its_settings(host: dict, env_name: str) -> None:
     (host["root"] / env_name / ".env").write_text(SECRETS_ENV)
 
-    result = subprocess.run(
-        ["bash", str(DEPLOY / "deploy.sh"), env_name, "f" * 40],
-        env=host["env"],
-        capture_output=True,
-        text=True,
-    )
+    result = _deploy(host, "f" * 40, env_name)
 
     assert result.returncode == 0, result.stdout + result.stderr
     settings = _settings(env_name)
@@ -417,13 +420,60 @@ def test_a_deploy_starts_the_environment_with_its_settings(host: dict, env_name:
     assert f"settings {expected}" in host["calls"].read_text().splitlines()
 
 
-def test_a_deploy_without_settings_for_its_environment_starts_nothing(host: dict) -> None:
-    result = subprocess.run(
-        ["bash", str(DEPLOY / "deploy.sh"), "staging", "f" * 40],
-        env=host["env"],
-        capture_output=True,
-        text=True,
+def test_a_deploy_runs_the_image_by_its_digest_and_records_it(host: dict) -> None:
+    """docs/CONTRACT.md section 1: never by its tag, which can be moved."""
+    new_sha = "f" * 40
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+
+    result = _deploy(host, new_sha)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = host["calls"].read_text().splitlines()
+    assert {line for line in calls if line.startswith("runs ")} == {f"runs {IMAGE}@{DIGEST}"}
+    # Known by its commit too, for cleanup.sh and the backups.
+    assert f"tag {IMAGE}@{DIGEST} {IMAGE}:{new_sha}" in calls
+    assert not any(f"pull --quiet {IMAGE}:" in line for line in calls)
+    history = (host["root"] / "dev" / "history").read_text().split()
+    assert history[1:] == [new_sha, DIGEST]
+
+
+@pytest.mark.parametrize("digest", [None, "", "latest", "sha256:" + "9" * 63, "sha256:" + "G" * 64])
+def test_a_release_without_a_valid_image_digest_starts_nothing(
+    host: dict, digest: str | None
+) -> None:
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+
+    result = _deploy(host, "f" * 40, digest=digest)
+
+    assert result.returncode == 1
+    assert "no image digest" in result.stdout
+    assert not host["calls"].exists()
+    assert (host["root"] / "dev" / "current_sha").read_text().strip() == SHA_DEV
+
+
+def test_a_failed_deploy_rolls_back_to_the_image_the_environment_ran(host: dict) -> None:
+    """Review F5: IMAGE_DIGEST of a release is the newest deploy of the commit anywhere; the
+    rollback runs what this environment ran, from its history."""
+    (host["root"] / "dev" / ".env").write_text(SECRETS_ENV)
+    ran = "sha256:" + "7" * 64
+    (host["root"] / "dev" / "history").write_text(
+        f"2026-12-01T10:00:00Z {SHA_DEV} sha256:{'6' * 64}\n2026-12-02T10:00:00Z {SHA_DEV} {ran}\n"
     )
+    previous = host["releases"] / SHA_DEV
+    (previous / "IMAGE_DIGEST").write_text("sha256:" + "5" * 64 + "\n")  # a later deploy elsewhere
+    rollbacks = host["root"] / "rollbacks"
+    (previous / "deploy" / "deploy.sh").write_text(
+        f'echo "$1 $2 $3 $AAP_IMAGE_DIGEST" >> {rollbacks}\n'
+    )
+
+    result = _deploy(host, "f" * 40, FAIL_UP="1")
+
+    assert result.returncode == 1
+    assert rollbacks.read_text().split() == ["dev", SHA_DEV, "--no-rollback", ran]
+
+
+def test_a_deploy_without_settings_for_its_environment_starts_nothing(host: dict) -> None:
+    result = _deploy(host, "f" * 40, "staging")
 
     assert result.returncode == 2
     assert "no settings for staging" in result.stdout

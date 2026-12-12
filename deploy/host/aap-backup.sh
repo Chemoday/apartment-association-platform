@@ -101,7 +101,17 @@ trap on_exit EXIT
 # command does without one, and without the environment's .env.
 SHA=${AAP_BACKUP_RELEASE:-$(cat "$ENV_DIR/current_sha" 2> /dev/null || true)}
 RELEASE_DIR="$AAP_ROOT/releases/$SHA/deploy"
-APP_IMAGE="$IMAGE:$SHA"
+# By the digest this environment ran (its history: the same awk as in deploy.sh and
+# ssh-gate.sh), else that of the release; a release from before digests were kept has only its
+# commit tag.
+APP_DIGEST=$(awk -v sha="$SHA" '$2 == sha && $3 != "" {digest = $3} END {if (digest) print digest}' \
+    "$ENV_DIR/history" 2> /dev/null || true)
+[[ -n "$APP_DIGEST" ]] || APP_DIGEST=$(head -n 1 "$AAP_ROOT/releases/$SHA/IMAGE_DIGEST" 2> /dev/null || true)
+if [[ "$APP_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    APP_IMAGE="$IMAGE@$APP_DIGEST"
+else
+    APP_IMAGE="$IMAGE:$SHA"
+fi
 DB_IMAGE=""
 if [[ -n "$SHA" && -f "$RELEASE_DIR/docker-compose.deploy.yml" ]]; then
     DB_IMAGE=$(sed -n 's/^ *image: *\(postgres:.*\)$/\1/p' "$RELEASE_DIR/docker-compose.deploy.yml")
@@ -417,11 +427,14 @@ do_restore() {
         sed -i "s/^INSTANCE_ID=.*/INSTANCE_ID=$instance_id/" "$ENV_DIR/settings.env"
     fi
     log "starting the release $SHA"
+    local digest=""  # the image the environment ran, as for a rollback
+    [[ "$APP_IMAGE" == *@* ]] && digest=${APP_IMAGE#*@}
     if id deploy > /dev/null 2>&1; then
-        runuser -u deploy -- bash "$RELEASE_DIR/deploy.sh" "$ENV_NAME" "$SHA" --no-rollback \
+        runuser -u deploy -- env AAP_IMAGE_DIGEST="$digest" \
+            bash "$RELEASE_DIR/deploy.sh" "$ENV_NAME" "$SHA" --no-rollback \
             || fail "the restored installation did not start"
     else
-        bash "$RELEASE_DIR/deploy.sh" "$ENV_NAME" "$SHA" --no-rollback \
+        AAP_IMAGE_DIGEST=$digest bash "$RELEASE_DIR/deploy.sh" "$ENV_NAME" "$SHA" --no-rollback \
             || fail "the restored installation did not start"
     fi
     log "done"

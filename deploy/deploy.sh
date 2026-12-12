@@ -3,9 +3,11 @@
 #
 #   deploy.sh <dev|prod> <sha> [--no-rollback]
 #
-# Runs as the "deploy" user from /opt/aap/releases/<sha>/deploy/ (fetched by ssh-gate.sh).
-# State per environment lives in /opt/aap/<env>/: .env (secrets), secrets/ (written from .env),
-# current_sha, previous_sha, history.
+# Runs as the "deploy" user from /opt/aap/releases/<sha>/deploy/ (placed by ssh-gate.sh or
+# install.sh). The image runs by its digest, which the one who placed the release wrote into
+# /opt/aap/releases/<sha>/IMAGE_DIGEST, or which a rollback or a restore passes in
+# AAP_IMAGE_DIGEST: never by its tag, which can be moved (docs/CONTRACT.md section 1). State per environment lives in /opt/aap/<env>/: .env (secrets), secrets/ (written
+# from .env), current_sha, previous_sha, history ("<time> <sha> <digest>" per healthy deploy).
 set -euo pipefail
 
 # shellcheck source=/dev/null
@@ -21,7 +23,14 @@ cd "$RELEASE_DIR"
 
 log() { echo "[deploy $ENV_NAME $(date -u +%H:%M:%S)] $*"; }
 
-export IMAGE_REF="$IMAGE:$SHA"
+# A rollback passes the digest this environment ran (its history): IMAGE_DIGEST of the release is
+# that of the newest deploy of the commit to any environment.
+DIGEST=${AAP_IMAGE_DIGEST:-$(head -n 1 "$AAP_ROOT/releases/$SHA/IMAGE_DIGEST" 2> /dev/null || true)}
+if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    log "no image digest for $SHA (${AAP_IMAGE_DIGEST:+AAP_IMAGE_DIGEST, }$AAP_ROOT/releases/$SHA/IMAGE_DIGEST); nothing started"
+    exit 1
+fi
+export IMAGE_REF="$IMAGE@$DIGEST"
 export APP_ENV="$ENV_NAME"
 export AAP_ROOT
 # Settings of the environment (docs/DEPLOYMENT.md "Demo mode and the installation marker"): demo
@@ -41,9 +50,12 @@ COMPOSE=(docker compose -p "aap-$ENV_NAME" -f "$RELEASE_DIR/docker-compose.deplo
     --env-file "$ENV_DIR/.env")
 compose() { "${COMPOSE[@]}" "$@"; }
 
+# The local tag <commit> keeps the image known by its commit: cleanup.sh removes images by it, the
+# backups run it, and an image with no tag at all would be taken by `docker image prune`.
 pull_image() {
     if docker image inspect "$IMAGE_REF" > /dev/null 2>&1; then
         log "image $IMAGE_REF already present"
+        docker tag "$IMAGE_REF" "$IMAGE:$SHA"
         return 0
     fi
     log "pulling $IMAGE_REF"
@@ -57,10 +69,11 @@ pull_image() {
                 DOCKER_CONFIG=$docker_config docker pull --quiet "$IMAGE_REF"
         } || status=$?
         rm -rf "$docker_config"
-        return "$status"
+        [[ $status -eq 0 ]] || return "$status"
     else
         docker pull --quiet "$IMAGE_REF"
     fi
+    docker tag "$IMAGE_REF" "$IMAGE:$SHA"
 }
 
 previous=$(cat "$ENV_DIR/current_sha" 2>/dev/null || true)
@@ -165,7 +178,7 @@ if compose up -d --remove-orphans --wait --wait-timeout 180; then
         echo "$previous" > "$ENV_DIR/previous_sha"
     fi
     echo "$SHA" > "$ENV_DIR/current_sha"
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $SHA" >> "$ENV_DIR/history"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $SHA $DIGEST" >> "$ENV_DIR/history"
     log "healthy: $ENV_NAME now runs $SHA"
     flock -u 9
     bash "$RELEASE_DIR/cleanup.sh" || log "cleanup failed (the deploy itself succeeded)"
@@ -177,7 +190,10 @@ compose logs --tail 40 backend || true
 
 if [[ "$MODE" != "--no-rollback" && -n "$previous" && "$previous" != "$SHA" ]]; then
     log "rolling back to $previous"
-    if bash "$AAP_ROOT/releases/$previous/deploy/deploy.sh" "$ENV_NAME" "$previous" --no-rollback; then
+    # The last digest of a commit in a history: the same awk as in ssh-gate.sh and aap-backup.sh.
+    ran=$(awk -v sha="$previous" '$2 == sha && $3 != "" {digest = $3} END {if (digest) print digest}' \
+        "$ENV_DIR/history" 2> /dev/null || true)
+    if AAP_IMAGE_DIGEST=$ran bash "$AAP_ROOT/releases/$previous/deploy/deploy.sh" "$ENV_NAME" "$previous" --no-rollback; then
         log "rollback to $previous succeeded"
     else
         log "rollback to $previous FAILED as well; manual intervention needed"

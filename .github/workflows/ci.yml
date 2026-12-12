@@ -108,6 +108,7 @@ jobs:
       attestations: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Resolve image name and tag
         id: meta
@@ -156,10 +157,12 @@ jobs:
     permissions:
       contents: read
       packages: read
+      attestations: read
     uses: ./.github/workflows/deploy.yml
     with:
       environment: dev
       image_tag: ${{ needs.image.outputs.tag }}
+      image_digest: ${{ needs.image.outputs.digest }}
     secrets: inherit
 
   # A pull request with the label "deploy-dev" goes to dev before the merge (docs/DEPLOYMENT.md).
@@ -174,8 +177,10 @@ jobs:
     permissions:
       contents: read
       packages: read
+      attestations: read
     uses: ./.github/workflows/deploy.yml
     with:
       environment: dev
       image_tag: ${{ needs.image.outputs.tag }}
+      image_digest: ${{ needs.image.outputs.digest }}
     secrets: inherit

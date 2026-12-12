@@ -54,7 +54,7 @@ Server layout (`/opt/aap`):
 | `aap.conf`, `bin/ssh-gate`, `bin/aap-disk-check`, `edge/`, `host-history` | root | Installed by `bootstrap.sh`; the CI key cannot change them. `host-history` lists every run of `bootstrap.sh` |
 | `dev/`, `prod/` | deploy | `.env` (secrets, mode 600), `current_sha`, `previous_sha`, `history` |
 | `dev/files/`, `prod/files/` | uid 1000 (the backend) | Uploaded files (epic E11), mode 700. On a host whose first account got uid 1000 (often `deploy` itself) that account owns them too; `/opt/aap/<env>` is 750 and `deploy` is in the `docker` group anyway |
-| `releases/<sha>/deploy/` | deploy | The `deploy/` directory of the current and the previous release of each environment; older ones are removed by `deploy/cleanup.sh` |
+| `releases/<sha>/` | deploy | The release of the current and the previous commit of each environment; older ones are removed by `deploy/cleanup.sh`. `deploy/`: the scripts it runs with; `DEPLOY_FROM`: the commit they come from (the commit itself, or the newest commit of `main` for a pull request's head); `IMAGE_DIGEST`: the digest of its newest deploy |
 
 Outside `/opt/aap`: the systemd units `aap-disk-check.service` and `.timer` in
 `/etc/systemd/system`, and only when the host file asks for them, a swap file and
@@ -75,7 +75,7 @@ tag vX.Y.Z   ──► Release: checks ──► image :<sha> also tagged :vX.Y.
   client: its first stage builds `frontend/` with bun (an empty `frontend/` gives an API-only
   image).
 - **Pull request preview.** A same-repository pull request with the label `deploy-dev` is deployed
-  to dev after CI, on every push to it. The Frontend sync pull request carries the label, so each
+  to dev after CI, on every push to it: its image, with the deploy scripts of `main` (below). The Frontend sync pull request carries the label, so each
   frontend version shows up on dev before the merge (docs/FRONTEND_GIT_WORKFLOW.md). Dev shows
   whatever was deployed last; the next merge to `main` replaces a preview. Do not preview a pull
   request that changes database migrations.
@@ -88,12 +88,37 @@ tag vX.Y.Z   ──► Release: checks ──► image :<sha> also tagged :vX.Y.
   and rollbacks: *Actions → Deploy → Run workflow*, pick `prod`, paste the full commit SHA.
   The `production` environment only accepts runs from `main`.
 - The job connects as `deploy@164.68.121.228`. That key is pinned to a forced command
-  (`deploy/ssh-gate.sh`), so all it can run is `deploy <dev|prod> <sha>` or `status`. It cannot get
-  a shell or set up port forwarding.
+  (`deploy/ssh-gate.sh`), so all it can run is `deploy <dev|prod> <sha> <image digest>` or
+  `status`. It cannot get a shell or set up port forwarding.
+- **The image runs by its digest.** CI passes the digest it built; a manual run without one
+  (`image_digest` left empty) takes the digest of the commit's image. Every deploy except the
+  preview of a pull request requires CI's provenance attestation of that digest, made on `main`
+  for that commit (`gh attestation verify ... --source-digest <sha> --source-ref
+  refs/heads/main`), so neither a moved tag nor a digest typed by hand brings another image. The
+  gate writes the digest into `/opt/aap/releases/<sha>/IMAGE_DIGEST`, and `deploy.sh` runs
+  `ghcr.io/<repo>@<digest>` and records it in the environment's `history` (`<time> <sha>
+  <digest>`). An automatic rollback and the backups run the digest the environment's own history
+  names for the commit.
 - The gate accepts a commit for **dev** when it is on `main` or is the head of an open same-repo
-  pull request. It accepts a commit for **prod** only when it is on `main` *and* is listed in dev's
-  history. It then downloads `deploy/` of that exact commit and runs its `deploy.sh`, so the config
-  and the image always come from the same SHA.
+  pull request. It accepts a commit for **prod** only when it is on `main`, is listed in dev's
+  history, and has the digest dev ran (prod runs the very bytes dev ran; a history line from
+  before the digest was recorded promotes without that comparison).
+- **What runs on the host always comes from `main`.** A commit of `main` runs with its own
+  `deploy/` (downloaded once into `releases/<sha>/`); the head of a pull request brings only its
+  image and runs with `deploy/` of the newest commit of `main`, downloaded again for each deploy.
+  `releases/<sha>/DEPLOY_FROM` names the commit whose `deploy/` is there, and a directory without
+  it is downloaded again. So a change of `deploy/` (the compose file, `deploy.sh`, the settings of
+  an environment) is never tried by a preview: it runs on dev after the merge. A re-run of a CI
+  run from before this rule sends `deploy <env> <sha>` without the digest and is refused; a new
+  push to the pull request runs the workflow of its merge with `main` and sends it (a branch that
+  changes the workflow itself is the known limit below).
+- **Known limit: one key for both environments.** The CI key and the host user `deploy` serve dev
+  and prod alike, and a same-repository pull request's workflow can use the key and push images.
+  Someone with push rights could therefore deploy their own image to dev under a commit of
+  `main`, and then promote it, past the `production` environment's approval. The gate's checks
+  stop accidents and moved tags, not a person with push rights; a separate key and host user for
+  prod, held only by the `production` environment, would close it (owner question
+  `tasks/owner/013`, workspace).
 - The short-lived `GITHUB_TOKEN` used to pull the image goes over stdin into a throwaway Docker
   config and is never written to the server.
 
@@ -457,7 +482,9 @@ password; the association runs `install.sh --restore` on its own server with a f
   migrations already ran in the step before, so its start is short. One that is not ready by then
   is next checked 2 minutes later, past the 180 s, so the wait ends and the deploy rolls back.
 - **Manual.** Run *Deploy* with an older SHA. The SHAs that ran are listed on the repository's
-  *Deployments* page, or with `ssh deploy@164.68.121.228 status`.
+  *Deployments* page, or with `ssh deploy@164.68.121.228 status`. The run takes the image CI
+  attested for that commit of `main`; a pull request's head is not attested, so it is deployed
+  only by its pull request's CI (push to it again).
 - **Schema.** Migrations must stay backward compatible (expand/contract): they now run while the
   previous release still serves. At startup, `python -m src.core.startup migrate` upgrades the
   database (a no-op when the deploy's migration step ran it). When the database is already *newer* than
@@ -543,6 +570,15 @@ bash host/check.sh --host hosts/vps1.env
 compose file changed, the edge container is recreated: dev and prod are unreachable for a few
 seconds. Then add a line to `deploy/HOST_CHANGELOG.md`.
 
+**A change of the SSH gate's command** (task 011, 2026-12: `deploy <env> <sha> <digest>` instead
+of `deploy <env> <sha>`) reaches the host only with `bootstrap.sh`, and the old gate refuses the
+new command (and the new gate the old one). The order: merge the pull request; its CD deploy to
+dev fails at the old gate; run `bootstrap.sh` with the merge commit as above (it also marks the
+release directories of `main` placed before with `DEPLOY_FROM` and removes those of pull
+requests, asking GitHub, and stops without removing anything when GitHub does not answer); re-run
+the failed Deploy job; add the line to `deploy/HOST_CHANGELOG.md`. If dev ran a pull request's
+head, its release directory is removed, so dev's backups fail until that re-run.
+
 ### A new VPS from scratch
 
 1. A VPS with Ubuntu 24.04 (systemd, `flock` from util-linux), Docker with the Compose plugin,
@@ -617,8 +653,9 @@ migrations and `Z` for fixes only.
   is followed by a new patch version. A release that failed before it was published (for example,
   the image never appeared) is retried by re-running the workflow; a draft left by a failed upload
   is deleted by that re-run (the tag stays) and published again.
-- **Images:** the version tags stay in the registry for good; `deploy/cleanup.sh` needs no change,
-  because installations pull the image by its commit tag (below).
+- **Images:** the version tags stay in the registry for good. Installations pull the image by its
+  digest and tag it with its commit on the server (below), so `deploy/cleanup.sh` finds it by the
+  commit as on the project's VPS.
 - The project's own dev and prod keep deploying commits (sections above).
 
 ### What gets downloaded
@@ -626,17 +663,27 @@ migrations and `Z` for fixes only.
   `https://github.com/<repo>/releases/latest/download/install.sh`, installs the version baked into
   it; `--version vX.Y.Z` picks another one. A copy of `install/install.sh` from the repository has
   no baked version and installs the latest release (`api.github.com/repos/<repo>/releases/latest`).
-  The installer downloads `releases/download/<version>/aap-release.tar.gz` (at most 200 MB),
-  unpacks it with root's own owners and modes (never the archive's), keeps only the top-level
-  `deploy/`, `install/` and `VERSION`, checks that `VERSION` is a plain file naming the version
-  asked for and a full commit (otherwise it refuses with one line),
-  and puts the release in `/opt/aap/releases/<commit>/`. The image is pulled by its commit tag,
-  `ghcr.io/<repo>:<commit>`, which is the same image as `:<version>`.
+  The installer downloads `SHA256SUMS`, `release.json` and `aap-release.tar.gz` (each at most
+  200 MB) of `releases/download/<version>/`, and before it unpacks anything checks that both files
+  are listed in `SHA256SUMS` with their hashes (a file the list leaves out is refused too). It
+  unpacks the archive with root's own owners and modes (never the archive's), keeps only the
+  top-level `deploy/`, `install/` and `VERSION`, checks that `VERSION` is a plain file naming the
+  version asked for and a full commit, and that `release.json` names the same version and commit
+  and an image digest (otherwise it refuses with one line). The release goes to
+  `/opt/aap/releases/<commit>/` with its `release.json` and the digest in `IMAGE_DIGEST`. The image
+  is pulled and run by that digest, `ghcr.io/<repo>@sha256:...`, never by a tag, which could be
+  moved (docs/CONTRACT.md section 1); it is also tagged `:<commit>` on the server, so the clean-up
+  and the backups know it by its commit. A release placed before the digest was kept is downloaded
+  again on the next run. The signature is not checked by the installer (cosign would be one more
+  tool on a fresh server); an administrator who wants to checks it with the `cosign verify`
+  command of docs/CONTRACT.md section 1 and the digest in `release.json`.
 - **A commit of `main`, for trying a change before it is released** (the test VPS): `--ref <full
   sha>` downloads that commit's source archive from `codeload.github.com`, of which only `deploy/`
   and `install/` are kept, and its image `ghcr.io/<repo>:<sha>` (public, built by CI for every
   commit of `main`). Such a release has no `VERSION` file: the installer calls it
-  `commit <first 12 characters>`.
+  `commit <first 12 characters>`. It has no `release.json` either, so the digest of its first pull
+  is kept in `IMAGE_DIGEST` and used from then on: a later move of the tag changes nothing on the
+  server. This is the one path that trusts a tag once; it is for testing only.
 - Config and image always come from the same commit, as on the project's VPS. The deploy state
   (`current_sha`, `previous_sha`, `history`, `releases/<sha>/`) stays keyed by the commit, so
   `deploy.sh`, its rollback and the clean-up work unchanged; the version of the running release is

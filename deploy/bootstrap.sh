@@ -76,6 +76,58 @@ chmod 644 "$AAP_ROOT/aap.conf"
 
 install -o root -g root -m 755 "$HERE/ssh-gate.sh" "$AAP_ROOT/bin/ssh-gate"
 
+# Release directories placed before task 011 (2026-12) have no DEPLOY_FROM, and one of a pull
+# request may hold the branch's own deploy/, which a rollback or a backup would run (ssh-gate.sh
+# now gives a pull request the scripts of main). A commit of main keeps its own and is marked;
+# any other directory is removed: the next deploy of its commit places it again. GitHub is asked
+# about every directory before anything changes, and first whether it knows the repository at
+# all: a wrong REPO would answer 404 for every commit.
+github_status() {  # <api path> <answer file> -> prints the HTTP status, 000 when unreachable
+    local code
+    code=$(curl -sS --retry 3 -o "$2" -w '%{http_code}' -H "Accept: application/vnd.github+json" \
+        "https://api.github.com/repos/$REPO/$1") || code=000
+    printf '%s\n' "$code"
+}
+mark_releases() {
+    local dir sha code answer
+    local -A on_main=()
+    answer=$(mktemp)
+    code=$(github_status commits/main "$answer")
+    if [[ "$code" != 200 ]]; then
+        rm -f "$answer"
+        echo "cannot find $REPO on GitHub (HTTP $code); nothing changed, run bootstrap.sh again" >&2
+        exit 1
+    fi
+    for dir in "$AAP_ROOT/releases"/*/; do
+        sha=$(basename "$dir")
+        [[ "$sha" =~ ^[0-9a-f]{40}$ && ! -f "$dir/DEPLOY_FROM" ]] || continue
+        code=$(github_status "compare/main...$sha" "$answer")
+        case $code in
+            200) on_main[$sha]=$(python3 -c 'import json, sys
+print(json.load(sys.stdin)["status"] in ("identical", "behind"))' < "$answer") ;;
+            404 | 422) on_main[$sha]=False ;;  # a commit GitHub no longer has (a rewritten branch)
+            *)
+                rm -f "$answer"
+                echo "cannot ask GitHub about $sha (HTTP $code); nothing changed, run bootstrap.sh again" >&2
+                exit 1
+                ;;
+        esac
+    done
+    rm -f "$answer"
+    for sha in "${!on_main[@]}"; do
+        dir="$AAP_ROOT/releases/$sha"
+        if [[ "${on_main[$sha]}" == True ]]; then
+            printf '%s\n' "$sha" > "$dir/DEPLOY_FROM"
+            chown deploy:deploy "$dir/DEPLOY_FROM"
+        else
+            log "release $sha is no commit of main: removed (its own deploy/ never runs again)"
+            rm -rf -- "$dir"
+        fi
+    done
+}
+log "release directories placed before DEPLOY_FROM"
+mark_releases
+
 install -d -o root -g root -m 755 /home/deploy/.ssh
 if [[ -n "${DEPLOY_PUBKEY_FILE:-}" ]]; then
     log "CI deploy key (forced command, no shell, no forwarding)"

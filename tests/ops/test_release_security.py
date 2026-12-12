@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.ops.release_files import curl_cases
 from tests.ops.test_install import EMAIL, INSTALL, PASSWORD, SAFE_ENV, answers, bash
 from tests.ops.test_release import BUILD, OLD, WORKFLOW, _build, _git, _installed
 
@@ -83,6 +84,7 @@ def _server(tmp_path: Path, archive: Path | None = None, latest: str | None = No
         'case "$url" in\n'
         f'  */releases/latest) cat {shlex.quote(str(body))} ;;\n'
         f'  */releases/download/*/aap-release.tar.gz) cat {served} > "$out" || exit 22 ;;\n'
+        f"{curl_cases(served, NEW)}"
         f'  https://codeload.github.com/*/tar.gz/*) cat {served} > "$out" || exit 22 ;;\n'
         "  *) exit 22 ;;\n"
         "esac\n"
@@ -440,7 +442,9 @@ def test_a_valid_archive_is_kept_as_its_release(tmp_path: Path) -> None:
     assert f"REF={NEW}" in result.stdout
     assert _tree(root / "releases") == {
         NEW,
+        f"{NEW}/IMAGE_DIGEST",
         f"{NEW}/VERSION",
+        f"{NEW}/release.json",
         f"{NEW}/deploy",
         f"{NEW}/deploy/deploy.sh",
         f"{NEW}/install",
@@ -563,7 +567,7 @@ def test_only_deploy_install_and_version_of_a_version_archive_are_kept(
 
     assert result.returncode == 0, result.stderr
     kept = {p.name for p in (root / "releases" / NEW).iterdir()}
-    assert kept == {"VERSION", "deploy", "install"}
+    assert kept == {"IMAGE_DIGEST", "VERSION", "deploy", "install", "release.json"}
 
 
 def test_only_deploy_and_install_of_a_commit_archive_are_kept_at_any_depth(tmp_path: Path) -> None:
@@ -608,7 +612,7 @@ def test_an_empty_or_broken_archive_is_refused_and_leaves_nothing(
     root, result = _fetch(tmp_path, path)
 
     _assert_refused_cleanly(root, result)
-    assert "cannot download version v0.3.0" in result.stderr
+    assert "cannot unpack version v0.3.0" in result.stderr
 
 
 def test_an_archive_without_the_installer_or_deploy_script_is_refused(tmp_path: Path) -> None:

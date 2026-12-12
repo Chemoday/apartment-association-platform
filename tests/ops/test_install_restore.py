@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.ops.release_files import DIGEST
 from tests.ops.test_install import SAFE_ENV, SCRIPT, bash
 
 REF = "d" * 40
@@ -157,7 +158,8 @@ def test_the_backup_is_inspected_before_anything_is_installed(
 ) -> None:
     result = _restore_bash(
         server,
-        'IMAGE=ghcr.io/example/aap; A_BACKUP_FROM=t0001; stage_backup_env; inspect_backup; '
+        f'IMAGE=ghcr.io/example/aap; IMAGE_PINNED=ghcr.io/example/aap@{DIGEST}; '
+        'A_BACKUP_FROM=t0001; stage_backup_env; inspect_backup; '
         'echo "$BACKUP_RUN $BACKUP_HEAD $BACKUP_COUNTRY"',
         INSPECT_EXIT=inspect_exit, KNOWS_EXIT=knows_exit,
     )  # fmt: skip
@@ -170,7 +172,8 @@ def test_the_backup_is_inspected_before_anything_is_installed(
     assert PASSWORD not in "\n".join(calls)  # the settings go by file, never as an argument
     if expected == 0:
         assert result.stdout.split()[-3:] == [RUN, "044", "LV"]
-        assert f"ghcr.io/example/aap:{REF} -m src.app.backup knows-revision 044" in calls[1]
+        # The release's image by its digest, never by a tag.
+        assert f"ghcr.io/example/aap@{DIGEST} -m src.app.backup knows-revision 044" in calls[1]
     if expected == 5:
         assert "older than the backup" in result.stderr
 

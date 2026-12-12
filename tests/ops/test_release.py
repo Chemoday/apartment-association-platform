@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.ops.release_files import DIGEST, write_release_files
 from tests.ops.test_install import INSTALL, SAFE_ENV, answers, bash
 
 REPO_ROOT = INSTALL.parent
@@ -45,10 +46,13 @@ def source(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
     return repo, _git(repo, "rev-parse", "HEAD")
 
 
-def _build(repo: Path, out: Path, version: str, commit: str) -> subprocess.CompletedProcess[str]:
+def _build(
+    repo: Path, out: Path, version: str, commit: str, **env: str
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(BUILD), version, commit, str(out)],
         cwd=repo,
+        env={**os.environ, **env},
         capture_output=True,
         text=True,
     )
@@ -58,7 +62,7 @@ def _build(repo: Path, out: Path, version: str, commit: str) -> subprocess.Compl
 def release(source: tuple[Path, str], tmp_path_factory: pytest.TempPathFactory) -> Path:
     repo, commit = source
     out = tmp_path_factory.mktemp("dist")
-    result = _build(repo, out, "v0.3.0", commit)
+    result = _build(repo, out, "v0.3.0", commit, IMAGE_DIGEST=DIGEST)
     assert result.returncode == 0, result.stderr
     return out
 
@@ -104,7 +108,7 @@ def test_the_same_commit_builds_the_same_archive(
     release: Path, source: tuple[Path, str], tmp_path: Path
 ) -> None:
     repo, commit = source
-    assert _build(repo, tmp_path, "v0.3.0", commit).returncode == 0
+    assert _build(repo, tmp_path, "v0.3.0", commit, IMAGE_DIGEST=DIGEST).returncode == 0
 
     assert (tmp_path / "aap-release.tar.gz").read_bytes() == (
         release / "aap-release.tar.gz"
@@ -192,7 +196,7 @@ def _curl(tmp_path: Path, release: Path, latest: str = "v0.3.0") -> dict[str, st
     bin_dir = tmp_path / "curl-bin"
     bin_dir.mkdir(exist_ok=True)
     curl = bin_dir / "curl"
-    archive = shlex.quote(str(release / "aap-release.tar.gz"))
+    files = shlex.quote(str(release))
     curl.write_text(
         "#!/bin/sh\nout='' url=''\n"
         'while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2 ;; -H) shift 2 ;; -*) shift ;; '
@@ -200,7 +204,7 @@ def _curl(tmp_path: Path, release: Path, latest: str = "v0.3.0") -> dict[str, st
         f'echo "$url" >> {shlex.quote(str(tmp_path / "curl.calls"))}\n'
         'case "$url" in\n'
         f'  */releases/latest) printf \'{{"url": "x", "tag_name": "%s"}}\\n\' {latest} ;;\n'
-        f'  */releases/download/*/aap-release.tar.gz) cat {archive} > "$out" ;;\n'
+        f'  */releases/download/*/*) cat {files}/"${{url##*/}}" > "$out" || exit 22 ;;\n'
         "  *) exit 22 ;;\n"
         "esac\n"
     )  # fmt: skip
@@ -368,7 +372,8 @@ def test_a_version_is_downloaded_into_the_release_of_its_commit(
     assert result.returncode == 0, result.stderr
     assert result.stdout.split()[-2:] == [commit, "v0.3.0"]
     kept = sorted(p.name for p in (root / "releases" / commit).iterdir())
-    assert kept == ["VERSION", "deploy", "install"]
+    assert kept == ["IMAGE_DIGEST", "VERSION", "deploy", "install", "release.json"]
+    assert (root / "releases" / commit / "IMAGE_DIGEST").read_text() == f"{DIGEST}\n"
     assert [p.name for p in (root / "releases").iterdir()] == [commit]  # no .incoming left
 
 
@@ -392,12 +397,166 @@ def test_an_archive_without_its_version_file_is_refused(tmp_path: Path) -> None:
             info = tarfile.TarInfo(name)
             info.size = 2
             archive.addfile(info, io.BytesIO(b"#\n"))
+    write_release_files(dist, "v0.3.0", "c" * 40)
     root = tmp_path / "aap"
 
     result = bash(root, "A_VERSION=v0.3.0; fetch_release", **_curl(tmp_path, dist))
 
     assert result.returncode == 1
     assert list((root / "releases").iterdir()) == []
+
+
+# --- The installer: checked files and the image by digest (audit H-1) ---------------------------
+
+
+def _dist(release: Path, tmp_path: Path) -> Path:
+    """A copy of the release files, to change one of them."""
+    return Path(shutil.copytree(release, tmp_path / "dist"))
+
+
+@pytest.mark.parametrize("change", ["archive", "release.json", "archive unlisted", "no SHA256SUMS"])
+def test_a_version_whose_files_fail_its_checksums_is_refused_before_unpacking(
+    tmp_path: Path, release: Path, change: str
+) -> None:
+    dist = _dist(release, tmp_path)
+    if change == "archive":
+        with (dist / "aap-release.tar.gz").open("ab") as archive:
+            archive.write(b"\0")
+    elif change == "release.json":
+        (dist / "release.json").write_text(
+            (dist / "release.json").read_text().replace(DIGEST[7:], "e" * 64)
+        )
+    elif change == "archive unlisted":
+        sums = (dist / "SHA256SUMS").read_text().splitlines()
+        (dist / "SHA256SUMS").write_text(
+            "".join(f"{line}\n" for line in sums if "aap-release" not in line)
+        )
+    else:
+        (dist / "SHA256SUMS").unlink()
+    root = tmp_path / "aap"
+
+    result = bash(root, "A_VERSION=v0.3.0; fetch_release", **_curl(tmp_path, dist))
+
+    assert result.returncode == 1
+    expected = "cannot download" if change == "no SHA256SUMS" else "do not match its SHA256SUMS"
+    assert expected in result.stderr
+    assert list((root / "releases").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("version", "commit", "digest"),
+    [
+        ("v0.3.1", None, DIGEST),
+        ("v0.3.0", "f" * 40, DIGEST),
+        ("v0.3.0", None, None),  # a release.json without the image's digest
+        ("v0.3.0", None, "sha256:" + "D" * 64),
+        ("v0.3.0", None, "latest"),
+    ],
+)
+def test_a_version_whose_release_json_does_not_describe_it_is_refused(
+    tmp_path: Path,
+    release: Path,
+    source: tuple[Path, str],
+    version: str,
+    commit: str | None,
+    digest: str | None,
+) -> None:
+    dist = _dist(release, tmp_path)
+    write_release_files(dist, version, commit or source[1], digest)
+    root = tmp_path / "aap"
+
+    result = bash(root, "A_VERSION=v0.3.0; fetch_release", **_curl(tmp_path, dist))
+
+    assert result.returncode == 1
+    expected = "does not describe that version" if digest == DIGEST else "names no image digest"
+    assert f"release.json of v0.3.0 {expected}" in result.stderr
+    assert list((root / "releases").iterdir()) == []
+
+
+def test_a_placed_version_without_its_digest_is_downloaded_again(
+    tmp_path: Path, release: Path, source: tuple[Path, str]
+) -> None:
+    _, commit = source
+    root = tmp_path / "aap"
+    _installed(root, commit, "v0.3.0")  # placed before the digest was kept
+
+    result = bash(root, f"REF={commit}; fetch_release", **_curl(tmp_path, release))
+
+    assert result.returncode == 0, result.stderr
+    assert (root / "releases" / commit / "IMAGE_DIGEST").read_text() == f"{DIGEST}\n"
+
+
+STUB_DOCKER = """#!/bin/sh
+printf '%s\\n' "$*" >> "$DOCKER_CALLS"
+case "$1 $2 $3" in
+    "image inspect --format") printf '%s\\n' "$REPO_DIGESTS" ;;
+    "image inspect "*) [ -n "${HAVE_IMAGE:-}" ] && [ "$3" = "$HAVE_IMAGE" ] || exit 1 ;;
+esac
+exit 0
+"""
+
+
+def _pull(tmp_path: Path, root: Path, body: str, **env: str) -> subprocess.CompletedProcess:
+    bin_dir = tmp_path / "docker-bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "docker").write_text(STUB_DOCKER)
+    (bin_dir / "docker").chmod(0o755)
+    return bash(
+        root,
+        f'{body}; pull_image; echo "pinned=$IMAGE_PINNED"',
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        DOCKER_CALLS=str(tmp_path / "docker.calls"),
+        **env,
+    )
+
+
+IMAGE = "ghcr.io/chemoday/apartment-association-platform"
+
+
+def test_a_version_runs_its_image_by_the_digest_of_its_release(tmp_path: Path) -> None:
+    root = tmp_path / "aap"
+    _installed(root, OLD, "v0.2.0")
+    (root / "releases" / OLD / "IMAGE_DIGEST").write_text(f"{DIGEST}\n")
+
+    result = _pull(tmp_path, root, f"REF={OLD}; VERSION=v0.2.0")
+
+    assert result.returncode == 0, result.stderr
+    assert f"pinned={IMAGE}@{DIGEST}" in result.stdout
+    calls = (tmp_path / "docker.calls").read_text().splitlines()
+    assert f"pull --quiet {IMAGE}@{DIGEST}" in calls
+    assert f"tag {IMAGE}@{DIGEST} {IMAGE}:{OLD}" in calls  # for cleanup.sh and the backups
+    assert not any(line.startswith("pull") and f"{IMAGE}:" in line for line in calls)
+
+
+def test_a_version_without_its_digest_never_falls_back_to_the_tag(tmp_path: Path) -> None:
+    root = tmp_path / "aap"
+    _installed(root, OLD, "v0.2.0")
+
+    result = _pull(tmp_path, root, f"REF={OLD}; VERSION=v0.2.0")
+
+    assert result.returncode == 1
+    assert "has no image digest" in result.stderr
+    assert not (tmp_path / "docker.calls").exists()
+
+
+def test_a_commit_keeps_the_digest_of_its_first_pull(tmp_path: Path) -> None:
+    """A commit (for testing) has no release.json: later runs use what the first one pulled."""
+    root = tmp_path / "aap"
+    _installed(root, OLD, None)
+
+    first = _pull(
+        tmp_path,
+        root,
+        f"REF={OLD}",
+        REPO_DIGESTS=f"ghcr.io/other/image@sha256:{'0' * 64}\n{IMAGE}@{DIGEST}",
+    )
+    again = _pull(tmp_path, root, f"REF={OLD}", HAVE_IMAGE=f"{IMAGE}@{DIGEST}")
+
+    assert first.returncode == 0, first.stderr
+    assert (root / "releases" / OLD / "IMAGE_DIGEST").read_text() == f"{DIGEST}\n"
+    assert f"pinned={IMAGE}@{DIGEST}" in again.stdout
+    calls = (tmp_path / "docker.calls").read_text().splitlines()
+    assert [line for line in calls if line.startswith("pull")] == [f"pull --quiet {IMAGE}:{OLD}"]
 
 
 @pytest.mark.parametrize(
@@ -458,6 +617,7 @@ def test_update_runs_the_installer_of_the_new_release(
             info = tarfile.TarInfo(name)
             info.size = len(text.encode())
             archive.addfile(info, io.BytesIO(text.encode()))
+    write_release_files(dist, "v0.3.0", commit)
     root = tmp_path / "aap"
     _installed(root, OLD, "v0.2.0")
 
@@ -520,7 +680,7 @@ def test_a_release_describes_itself_and_lists_its_checksums(
         "schema": 1,
         "version": "v0.3.0",
         "commit": commit,
-        "image": {"ref": None, "digest": None},  # given by the workflow
+        "image": {"ref": None, "digest": DIGEST},  # given by the workflow
         "requires": {"docker_engine": "25", "compose": "2.20.2", "arch": ["amd64"]},
         "migrations": {"head": None},  # the test repository has no migrations
     }
@@ -538,9 +698,6 @@ def test_a_release_describes_itself_and_lists_its_checksums(
         "install.sh",
         "release.json",
     ]
-
-
-DIGEST = "sha256:" + "a" * 64
 
 
 def test_the_migration_head_and_the_image_come_into_release_json(tmp_path: Path) -> None:
@@ -588,6 +745,10 @@ def test_the_release_checks_the_ci_attestation_signs_and_actions_are_pinned() ->
     runs = "\n".join(step.get("run", "") for step in steps)
     assert 'cosign sign --yes "$IMAGE@$DIGEST"' in runs
     assert runs.index("gh attestation verify") < runs.index("cosign sign")
+    # Made by CI on main for this very commit: not by a branch that changed ci.yml.
+    assert '--source-digest "$COMMIT" --source-ref refs/heads/main' in runs
+    verify = next(step for step in steps if "gh attestation verify" in step.get("run", ""))
+    assert verify["env"]["COMMIT"] == "${{ steps.check.outputs.commit }}"
     assert '"$IMAGE:$COMMIT"' in runs and "is not the image of" in runs
     assert "dist/release.json dist/SHA256SUMS" in runs
     build = next(step for step in steps if step.get("name") == "Build the release files")

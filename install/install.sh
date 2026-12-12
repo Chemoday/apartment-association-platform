@@ -116,6 +116,7 @@ RUN_KIND=install
 REF=""
 A_VERSION="" ALLOW_DOWNGRADE=false
 VERSION=""  # the version of the release being installed; empty for a commit
+IMAGE_PINNED=""  # $IMAGE@<digest> of that release, set by pull_image
 A_HOST="" A_NO_DOMAIN=false A_PUBLIC_IP=""
 A_MODE=""
 A_ADDRESS="" A_BUILDING_CODE="" A_NAME="" A_REGISTRY_CODE="" A_COUNTRY=""
@@ -418,6 +419,12 @@ fetch_release() {
     fi
     local release_dir="$AAP_ROOT/releases/$REF"
     if [[ -f "$release_dir/deploy/deploy.sh" && -f "$release_dir/install/install.sh" ]]; then
+        # A version placed before its digest was kept is downloaded again, with its checks.
+        if [[ -n "$(release_version "$REF")" && -z "$(release_digest)" ]]; then
+            A_VERSION=$(release_version "$REF") REF=""
+            fetch_version
+            return 0
+        fi
         touch "$release_dir"  # keeps it from the clean-up while this run starts
         return 0
     fi
@@ -441,18 +448,31 @@ fetch_release() {
     place_release "$tmp"
 }
 
+# A version's files are checked against its SHA256SUMS before anything is unpacked, and its image
+# is run by the digest of its release.json (docs/CONTRACT.md section 1), never by a tag.
 fetch_version() {
-    local tmp version commit
+    local tmp version commit digest name
     tmp=$(mktemp -d "$AAP_ROOT/releases/.incoming.XXXXXX")
     say "downloading version $A_VERSION"
-    if ! curl -fsSL --retry 3 --max-filesize "$MAX_DOWNLOAD_BYTES" -o "$tmp/.archive.tar.gz" \
-            "https://github.com/$REPO/releases/download/$A_VERSION/$RELEASE_ARCHIVE" \
-        || ! "${UNTAR[@]}" -xzf "$tmp/.archive.tar.gz" -C "$tmp" --strip-components=1 --wildcards \
-            '*/deploy/*' '*/install/*' '*/VERSION'; then
+    mkdir "$tmp/.download"
+    for name in SHA256SUMS release.json "$RELEASE_ARCHIVE"; do
+        if ! curl -fsSL --retry 3 --max-filesize "$MAX_DOWNLOAD_BYTES" -o "$tmp/.download/$name" \
+                "https://github.com/$REPO/releases/download/$A_VERSION/$name"; then
+            rm -rf "$tmp"
+            die "release: cannot download version $A_VERSION (is it on the Releases page of $REPO?)"
+        fi
+    done
+    if ! matches_sums "$tmp/.download" release.json "$RELEASE_ARCHIVE"; then
         rm -rf "$tmp"
-        die "release: cannot download version $A_VERSION (is it on the Releases page of $REPO?)"
+        die "release: the files of $A_VERSION do not match its SHA256SUMS; nothing was installed"
     fi
-    rm -f "$tmp/.archive.tar.gz"
+    if ! "${UNTAR[@]}" -xzf "$tmp/.download/$RELEASE_ARCHIVE" -C "$tmp" --strip-components=1 \
+            --wildcards '*/deploy/*' '*/install/*' '*/VERSION'; then
+        rm -rf "$tmp"
+        die "release: cannot unpack version $A_VERSION"
+    fi
+    mv "$tmp/.download/release.json" "$tmp/release.json"
+    rm -rf "$tmp/.download"
     keep_release_parts "$tmp"
     version="" commit=""
     if [[ -f "$tmp/VERSION" && ! -L "$tmp/VERSION" ]]; then
@@ -464,10 +484,22 @@ fetch_version() {
         rm -rf "$tmp"
         die "release: the archive of $A_VERSION is not a release of that version"
     fi
+    digest=$(json_string "$tmp/release.json" digest)
+    if [[ "$(json_string "$tmp/release.json" version)" != "$A_VERSION" \
+        || "$(json_string "$tmp/release.json" commit)" != "$commit" ]]; then
+        rm -rf "$tmp"
+        die "release: release.json of $A_VERSION does not describe that version"
+    fi
+    if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        rm -rf "$tmp"
+        die "release: release.json of $A_VERSION names no image digest (a version that old cannot be installed by this installer; pick a newer one)"
+    fi
+    printf '%s\n' "$digest" > "$tmp/IMAGE_DIGEST"
     REF=$commit
     # A release of the same commit installed with --ref has no VERSION file: it is replaced by the
     # same files with VERSION, so the version shows from now on.
-    if [[ "$(release_version "$REF")" == "$A_VERSION" && -f "$AAP_ROOT/releases/$REF/install/install.sh" ]]; then
+    if [[ "$(release_version "$REF")" == "$A_VERSION" && "$(release_digest)" == "$digest" \
+        && -f "$AAP_ROOT/releases/$REF/install/install.sh" ]]; then
         rm -rf "$tmp"
         touch "$AAP_ROOT/releases/$REF"  # keeps it from the clean-up while this run starts
         return 0
@@ -475,11 +507,37 @@ fetch_version() {
     place_release "$tmp"
 }
 
+# Each named file is listed in <dir>/SHA256SUMS and has that hash: a file the list leaves out
+# fails too (sha256sum -c alone would skip it).
+matches_sums() {  # <dir> <file>...
+    local dir=$1 name expected
+    shift
+    [[ -f "$dir/SHA256SUMS" ]] || return 1
+    for name in "$@"; do
+        expected=$(awk -v name="$name" '$2 == name || $2 == "*" name {print $1; exit}' "$dir/SHA256SUMS")
+        [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
+        [[ "$(sha256sum "$dir/$name" | cut -d ' ' -f 1)" == "$expected" ]] || return 1
+    done
+}
+
+# One string value of the flat release.json (build-release.sh writes each key once, the digest
+# being the only "digest"); no JSON tool is needed on a fresh server.
+json_string() {  # <file> <key>
+    sed -n "s/^ *\"$2\": *\"\([^\"]*\)\",\{0,1\}\$/\1/p" "$1" | head -n 1
+}
+
+# The image digest of the release in use, from its IMAGE_DIGEST; empty when unknown.
+release_digest() {
+    local digest
+    digest=$(head -n 1 "$AAP_ROOT/releases/$REF/IMAGE_DIGEST" 2> /dev/null) || return 0
+    if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then printf '%s\n' "$digest"; fi
+}
+
 # The patterns of tar match at any depth (src/deploy/x, notes/VERSION): only the top-level
 # deploy/, install/ and VERSION are a release.
 keep_release_parts() {  # <downloaded directory>
     find "$1" -mindepth 1 -maxdepth 1 ! -name deploy ! -name install ! -name VERSION \
-        -exec rm -rf -- {} +
+        ! -name release.json ! -name IMAGE_DIGEST -exec rm -rf -- {} +
 }
 
 place_release() {  # <downloaded directory>
@@ -489,12 +547,31 @@ place_release() {  # <downloaded directory>
     chmod 755 "$release_dir"
 }
 
+# The image runs by digest from here on (IMAGE_PINNED, and deploy.sh reads IMAGE_DIGEST). A
+# version's digest comes from its checked release.json; a commit, which is installed only for
+# testing, has none: its first pull is kept by digest, so a moved tag never changes it afterwards.
+# The local tag <commit> keeps the image known by its commit (deploy/cleanup.sh, the backups).
 pull_image() {
-    docker image inspect "$IMAGE:$REF" > /dev/null 2>&1 && return 0
-    say "downloading the platform ($(describe_release "$REF" "$VERSION"))"
-    local hint="no image for commit $REF yet (CI builds it a few minutes after the merge)"
+    local digest hint
+    hint="no image for commit $REF yet (CI builds it a few minutes after the merge)"
     [[ -n "$VERSION" ]] && hint="cannot download the image of $VERSION ($IMAGE:$REF); check the server's connection to ghcr.io"
-    docker pull --quiet "$IMAGE:$REF" > /dev/null || die "image: $hint"
+    digest=$(release_digest)
+    if [[ -z "$digest" ]]; then
+        [[ -z "$VERSION" ]] || die "release: $VERSION has no image digest; download it again"
+        if ! docker image inspect "$IMAGE:$REF" > /dev/null 2>&1; then
+            say "downloading the platform ($(describe_release "$REF" "$VERSION"))"
+            docker pull --quiet "$IMAGE:$REF" > /dev/null || die "image: $hint"
+        fi
+        digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE:$REF" \
+            | sed -n "s|^$IMAGE@||p" | head -n 1)
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "image: $IMAGE:$REF has no digest from ghcr.io"
+        printf '%s\n' "$digest" > "$AAP_ROOT/releases/$REF/IMAGE_DIGEST"
+    elif ! docker image inspect "$IMAGE@$digest" > /dev/null 2>&1; then
+        say "downloading the platform ($(describe_release "$REF" "$VERSION"))"
+        docker pull --quiet "$IMAGE@$digest" > /dev/null || die "image: $hint"
+    fi
+    IMAGE_PINNED="$IMAGE@$digest"
+    docker tag "$IMAGE_PINNED" "$IMAGE:$REF"
 }
 
 detect_public_ip() {
@@ -572,14 +649,14 @@ ask_mode() {
 # The register lookup runs in the downloaded image, with the platform's own provider.
 find_building() {  # <address> -> prints the command's JSON line; returns its exit code
     docker run --rm --entrypoint python -e ENABLED_PLUGINS=countries.ee.building_registry \
-        -e LOG_LEVEL=WARNING "$IMAGE:$REF" -m src.modules.property find-building \
+        -e LOG_LEVEL=WARNING "$IMAGE_PINNED" -m src.modules.property find-building \
         --address "$1" --country "$COUNTRY" 2> /dev/null | tail -n 1
     return "${PIPESTATUS[0]}"
 }
 
 # Prints "code<TAB>address" per candidate of the command's JSON (no python3 needed on the host).
 candidates_of() {  # <json>
-    docker run --rm -i --entrypoint python "$IMAGE:$REF" -c '
+    docker run --rm -i --entrypoint python "$IMAGE_PINNED" -c '
 import json, sys
 for c in json.loads(sys.stdin.read()).get("candidates", []):
     print(c["code"] + "\t" + c["address"])' <<< "$1" | tr -d '\000-\010\013-\037\177'
@@ -1134,7 +1211,7 @@ print(report["run"], report.get("migrations_head") or "-", report.get("country")
     [[ "$BACKUP_HEAD" != - ]] || die "restore: the migration head of $BACKUP_RUN cannot be read"
     [[ "$BACKUP_COUNTRY" != - ]] || BACKUP_COUNTRY=""
     status=0
-    docker run --rm --entrypoint python "$IMAGE:$REF" -m src.app.backup knows-revision "$BACKUP_HEAD" \
+    docker run --rm --entrypoint python "$IMAGE_PINNED" -m src.app.backup knows-revision "$BACKUP_HEAD" \
         > /dev/null 2>&1 || status=$?
     case $status in
         0) ;;
