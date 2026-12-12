@@ -793,6 +793,10 @@ async def test_the_url_setting_through_the_settings_api(
         headers=chairman,
     )
     assert mixed.status_code == 422
+    broken = await client.put(
+        SETTINGS, json={"values": {NOTICE_KEY: "https://[x"}}, headers=chairman
+    )
+    assert (broken.status_code, broken.json()["error_code"]) == (422, "VALIDATION_ERROR")
     after = (await client.get(SETTINGS, headers=chairman)).json()["settings"]
     assert all(s["is_default"] for s in after)  # all or nothing
 
