@@ -8,6 +8,7 @@ import pytest
 from src.core.config import Settings
 from src.plugins.common.telegram import TelegramChannel, bot_api_result
 from src.plugins.registry import DeliveryResult, InboundLink, OutgoingMessage, PluginRegistry
+from tests.plugins.streams import streamed
 
 SECRET = "s3cr3t-webhook-value-0123456789abcdef"
 TOKEN = "123456789:AAFakeTokenForTestsOnly_0123456789abc"
@@ -67,7 +68,7 @@ async def test_a_message_goes_to_the_bot_api_as_plain_text(
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(200, json={"ok": True, "result": {}})
+        return streamed(200, json_body={"ok": True, "result": {}})
 
     monkeypatch.setattr(TelegramChannel, "http_transport", httpx.MockTransport(handler))
     message = OutgoingMessage(
@@ -166,7 +167,7 @@ async def test_set_webhook_registers_the_secret_and_message_updates_only(
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(200, json={"ok": True, "result": True})
+        return streamed(200, json_body={"ok": True, "result": True})
 
     monkeypatch.setattr(TelegramChannel, "http_transport", httpx.MockTransport(handler))
     settings = Settings(
@@ -190,8 +191,8 @@ async def test_set_webhook_registers_the_secret_and_message_updates_only(
 def test_a_non_object_error_body_is_a_plain_bad_request() -> None:
     from src.plugins.common.telegram import _description
 
-    assert _description(httpx.Response(400, json=["x"])) == ""
-    assert _description(httpx.Response(400, text="oops")) == ""
+    assert _description(["x"]) == ""
+    assert _description(None) == ""
 
 
 def test_the_admin_command_prints_only_telegrams_answer(
@@ -200,7 +201,7 @@ def test_the_admin_command_prints_only_telegrams_answer(
     from src.plugins.common import telegram
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True, "result": {"url": "https://x", "pending": 0}})
+        return streamed(200, json_body={"ok": True, "result": {"url": "https://x", "pending": 0}})
 
     monkeypatch.setattr(TelegramChannel, "http_transport", httpx.MockTransport(handler))
     settings = Settings(
@@ -215,3 +216,38 @@ def test_the_admin_command_prints_only_telegrams_answer(
     output = capsys.readouterr().out
     assert '"ok": true' in output
     assert TOKEN not in output and SECRET not in output
+
+
+async def test_an_oversized_bot_api_answer_is_not_read_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 012 (audit H-3): the answer is a capped stream, like every outside call."""
+    huge = b'{"ok": true, "pad": "' + b"x" * 6_000_000 + b'"}'
+    monkeypatch.setattr(
+        TelegramChannel,
+        "http_transport",
+        httpx.MockTransport(lambda request: streamed(200, content=huge)),
+    )
+
+    result = await channel().reply(4242, "hello")
+
+    # Telegram took it (200); only the answer is too large to read: never sent again.
+    assert result == DeliveryResult(ok=True)
+
+
+async def test_the_admin_command_never_shows_the_token_when_telegram_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 012 (audit M-3): the HTTP client's error text holds the URL, and so the token."""
+    from src.plugins.common.telegram import webhook_info
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
+
+    monkeypatch.setattr(TelegramChannel, "http_transport", httpx.MockTransport(unreachable))
+
+    result = await webhook_info(Settings(TELEGRAM_BOT_TOKEN=TOKEN))
+
+    assert result["ok"] is False
+    assert TOKEN not in json.dumps(result)
+    assert TOKEN.split(":")[1] not in json.dumps(result)

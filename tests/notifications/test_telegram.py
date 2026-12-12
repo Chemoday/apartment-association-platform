@@ -27,6 +27,7 @@ from src.modules.property.models import User
 from src.modules.property.schemas import Locale
 from src.plugins.common.telegram import TelegramChannel
 from tests.notifications.conftest import NotifWorld
+from tests.plugins.streams import streamed
 
 JWT_SECRET = "telegram-tests-secret-at-least-32-bytes"
 WEBHOOK_SECRET = "webhook-secret-for-tests-0123456789abcdef"
@@ -51,9 +52,9 @@ class FakeBotApi:
         code = self.status.get(payload["chat_id"], 200)
         if code != 200:
             text = self.description.get(payload["chat_id"], "Forbidden: bot was blocked")
-            return httpx.Response(code, json={"ok": False, "description": text})
+            return streamed(code, json_body={"ok": False, "description": text})
         self.sent.append(payload)
-        return httpx.Response(200, json={"ok": True, "result": {"message_id": len(self.sent)}})
+        return streamed(200, json_body={"ok": True, "result": {"message_id": len(self.sent)}})
 
     def texts_to(self, chat_id: int) -> list[str]:
         return [m["text"] for m in self.sent if m["chat_id"] == chat_id]

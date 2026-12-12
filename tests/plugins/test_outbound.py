@@ -149,3 +149,47 @@ async def test_post_only_to_allowed_hosts_and_with_its_own_deadline() -> None:
     with pytest.raises(OutboundError) as caught:
         await post_json(URL, HOSTS, json_body={}, deadline_seconds=0.1, transport=transport(slow))
     assert caught.value.reason == "UNREACHABLE"
+
+
+# --- post_status (a push service: only the status counts) ---------------------------------------
+
+
+def _push_host(host: str) -> bool:
+    return host == "register.example"
+
+
+async def test_post_status_returns_any_status_and_sends_the_bytes() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return streamed(307, headers={"location": "https://169.254.169.254/"})
+
+    status = await outbound.post_status(
+        URL, _push_host, content=b"\x01\x02", headers={"TTL": "60"}, transport=transport(handler)
+    )
+
+    assert status == 307  # a redirect is the caller's to judge, never followed
+    (request,) = seen
+    assert request.content == b"\x01\x02" and request.headers["ttl"] == "60"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://elsewhere.example/x", "http://register.example/x", "https://[::1/x"]
+)
+async def test_post_status_only_to_allowed_hosts_over_https(url: str) -> None:
+    with pytest.raises(OutboundError) as caught:
+        await outbound.post_status(
+            url, _push_host, content=b"", transport=transport(lambda r: streamed(201))
+        )
+    assert caught.value.reason == "HOST_NOT_ALLOWED"
+
+
+async def test_post_status_hides_a_network_error_behind_a_reason() -> None:
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"no route to {request.url}", request=request)
+
+    with pytest.raises(OutboundError) as caught:
+        await outbound.post_status(URL, _push_host, content=b"", transport=transport(broken))
+    assert caught.value.reason == "UNREACHABLE"
+    assert "register.example" not in str(caught.value)

@@ -672,7 +672,9 @@ Design: docs/epics/E12_EXTERNAL_BUILDING_DATA.md. Table: docs/SCHEMA.md section 
   response cap of 5 MB counted on the raw stream, a generic User-Agent
   (`apartment-association-platform`) without data of the association or the user, and no
   query strings in logs (httpx request logs are silenced in `src/core/telemetry.py`). Tests swap in
-  an `httpx.MockTransport`; no test reaches the network.
+  an `httpx.MockTransport`; no test reaches the network. The notification channels use it too:
+  Telegram through `post_json`, WebPush through `post_status`, which reads only the status of the
+  push service's answer, never its body.
 - **Never personal data:** the country block has no field for a person; the provider drops such
   fields of the register while mapping (Estonia: docs/external_providers/ee/building_facts.md).
 - **The chairman decides:** a lookup is always started by the chairman, never by a timer (X5 adds

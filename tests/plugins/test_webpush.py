@@ -373,3 +373,45 @@ def test_generated_keys_are_a_matching_pair(capsys: pytest.CaptureFixture[str]) 
 
     private = load_private_key(b64url_decode(lines["VAPID_PRIVATE_KEY"]))
     assert b64url_encode(public_key_bytes(private.public_key())) == lines["VAPID_PUBLIC_KEY"]
+
+
+class _UnreadBody(httpx.AsyncByteStream):
+    """A push service's answer whose body must never be read (task 012, audit H-3)."""
+
+    async def __aiter__(self):  # type: ignore[override]
+        raise AssertionError("the body of a push service's answer was read")
+        yield b""  # pragma: no cover
+
+
+async def test_only_the_status_of_a_push_service_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, p256dh, auth = browser_keys()
+    address = {"endpoint": ENDPOINT, "p256dh": p256dh, "auth": b64url_encode(auth)}
+    monkeypatch.setattr(
+        WebPushChannel,
+        "http_transport",
+        httpx.MockTransport(lambda request: httpx.Response(201, stream=_UnreadBody())),
+    )
+
+    assert await channel().send(message(address=address)) == DeliveryResult(ok=True)
+
+
+async def test_one_deadline_covers_the_whole_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A push service that keeps the request open is given up after the deadline."""
+    import asyncio
+
+    from src.plugins.common import webpush
+
+    _, p256dh, auth = browser_keys()
+    address = {"endpoint": ENDPOINT, "p256dh": p256dh, "auth": b64url_encode(auth)}
+
+    async def stalls(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(201)
+
+    monkeypatch.setattr(webpush, "SEND_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(WebPushChannel, "http_transport", httpx.MockTransport(stalls))
+
+    async with asyncio.timeout(2):
+        result = await channel().send(message(address=address))
+
+    assert result == DeliveryResult(ok=False, retryable=True, error_code="WEBPUSH_UNAVAILABLE")
