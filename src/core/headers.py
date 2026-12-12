@@ -12,8 +12,31 @@ _HEADERS = (
     # (clickjacking); the app may still frame its own pages and documents. Both headers: the
     # older one for older browsers.
     (b"x-frame-options", b"SAMEORIGIN"),
-    (b"content-security-policy", b"frame-ancestors 'self'"),
 )
+
+# What the served client may load (task 012, audit H-4): only this origin. Photos are previewed
+# and compressed in the browser through blob: URLs and a blob: worker; the build embeds small font
+# subsets as data:. No plugins, no <base>, forms only to this origin, framing only by the app
+# itself. Checked against the built client: no inline script, no inline style attribute, no eval,
+# no outside host, no data: image (Vue sets styles through the CSSOM, which style-src does not
+# limit). What it means for the client: docs/FRONTEND_GUIDE.md section 28. A file answer brings
+# its own, stricter policy (sandbox), which this one never replaces.
+APP_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
+    "font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; "
+    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+)
+# The API's documentation pages (docs_url and redoc_url of src/main.py: ENVIRONMENT local, dev
+# and test only) load their scripts from a CDN and inline: they keep only the rule against framing.
+DOCS_CSP = "frame-ancestors 'self'"
+_DOCS_PATHS = ("/docs", "/redoc")
+_APP_CSP_BYTES = APP_CSP.encode()
+_DOCS_CSP_BYTES = DOCS_CSP.encode()
+
+
+def _csp(path: str) -> bytes:
+    docs = any(path == prefix or path.startswith(prefix + "/") for prefix in _DOCS_PATHS)
+    return _DOCS_CSP_BYTES if docs else _APP_CSP_BYTES
 
 
 class SecurityHeadersMiddleware:
@@ -28,7 +51,8 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 names = {name.lower() for name, _ in message.get("headers", [])}
-                extra = [(name, value) for name, value in _HEADERS if name not in names]
+                headers = (*_HEADERS, (b"content-security-policy", _csp(scope.get("path", ""))))
+                extra = [(name, value) for name, value in headers if name not in names]
                 message["headers"] = [*message.get("headers", []), *extra]
             await send(message)
 

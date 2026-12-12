@@ -577,6 +577,9 @@ async def test_a_phone_needs_digits_and_a_name_one_line(
         "https://example.org:99999/privacy",
         "https://example.org/\u202eyvacirp",
         "https://exam\u00adple.org/privacy",
+        "https://[x",  # urlsplit itself refuses it: a 422, not a 500 (task 012, audit M-1)
+        "https://[::1/privacy",
+        "https://x]/privacy",
     ],
 )
 def test_the_url_setting_refuses_userinfo_bad_ports_and_format_characters(value: str) -> None:

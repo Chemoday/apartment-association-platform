@@ -117,8 +117,12 @@ class UrlSetting:
             return f"must be at most {URL_MAX_LENGTH} characters"
         if any(c.isspace() or unicodedata.category(c) in {"Cc", "Cf"} for c in value):
             return "must not contain spaces, control or format characters"
-        parsed = urlsplit(value)
-        if parsed.scheme != "https" or not parsed.hostname:
+        try:  # urlsplit refuses some addresses itself ("https://[x"): a 422, never a 500
+            parsed = urlsplit(value)
+            hostname = parsed.hostname
+        except ValueError:
+            return "must be an https:// address"
+        if parsed.scheme != "https" or not hostname:
             return "must be an https:// address"
         if parsed.username is not None or parsed.password is not None:
             return "must not contain a user name or password"

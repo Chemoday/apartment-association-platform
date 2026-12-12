@@ -6,7 +6,9 @@ verifies the webhook secret, parses "/start <code>" and talks to the Bot API. Me
 text (no parse mode), so nothing people wrote can be read as markup.
 
 The bot token is part of every Bot API URL: it is never logged (httpx request logs are silenced
-and the PII scrubber masks token patterns), and errors keep no provider text.
+and the PII scrubber masks token patterns), and errors keep no provider text and no URL. Every
+call goes through src/plugins/outbound.py: one deadline for the whole exchange, no redirects, and
+an answer read as a capped stream.
 """
 
 import hmac
@@ -18,10 +20,12 @@ from typing import Any, ClassVar
 import httpx
 
 from src.core.config import Settings
+from src.plugins.outbound import OutboundError, post_json
 from src.plugins.registry import DeliveryResult, InboundLink, OutgoingMessage, PluginRegistry
 
 CHANNEL_NAME = "telegram"
 API_BASE_URL = "https://api.telegram.org"
+API_HOSTS = frozenset({"api.telegram.org"})
 SECRET_HEADER = "x-telegram-bot-api-secret-token"
 SEND_TIMEOUT_SECONDS = 10.0
 MAX_MESSAGE_LENGTH = 4096  # Bot API limit for one text message
@@ -89,23 +93,28 @@ class TelegramChannel:
             "link_preview_options": {"is_disabled": True},
         }
         try:
-            async with httpx.AsyncClient(
-                base_url=API_BASE_URL,
-                timeout=SEND_TIMEOUT_SECONDS,
-                follow_redirects=False,
-                transport=self.http_transport,
-            ) as client:
-                response = await client.post(f"/bot{self._token}/sendMessage", json=payload)
-        except httpx.HTTPError:  # timeouts and connection errors; the text may hold the URL
+            status, data = await _call(self._token, "sendMessage", payload)
+        except OutboundError as error:  # no text, no URL
+            if error.status is not None and 200 <= error.status < 300:
+                # Telegram took the message, its answer just could not be read: never sent twice.
+                return DeliveryResult(ok=True)
+            if error.status is not None:  # 3xx, 5xx: classified by the status, as before
+                return bot_api_result(error.status)
             return DeliveryResult(ok=False, retryable=True, error_code="TELEGRAM_UNAVAILABLE")
-        return bot_api_result(response.status_code, _description(response))
+        return bot_api_result(status, _description(data))
 
 
-def _description(response: httpx.Response) -> str:
-    try:
-        data = response.json()
-    except ValueError:
-        return ""
+async def _call(token: str, method: str, payload: dict[str, Any]) -> tuple[int, Any]:
+    return await post_json(
+        f"{API_BASE_URL}/bot{token}/{method}",
+        API_HOSTS,
+        json_body=payload,
+        deadline_seconds=SEND_TIMEOUT_SECONDS,
+        transport=TelegramChannel.http_transport,
+    )
+
+
+def _description(data: Any) -> str:
     return str(data.get("description", "")).lower() if isinstance(data, dict) else ""
 
 
@@ -148,17 +157,16 @@ WEBHOOK_PATH = "/api/v1/notifications/telegram/webhook"
 
 
 async def _bot_api(token: str, method: str, payload: dict[str, Any]) -> dict[str, Any]:
-    async with httpx.AsyncClient(
-        base_url=API_BASE_URL,
-        timeout=SEND_TIMEOUT_SECONDS,
-        follow_redirects=False,
-        transport=TelegramChannel.http_transport,
-    ) as client:
-        response = await client.post(f"/bot{token}/{method}", json=payload)
+    """Telegram's answer; when there is none usable, a description of our own. Never an error of
+    the HTTP client, whose text holds the URL and so the token."""
     try:
-        data = response.json()
-    except ValueError:
-        data = {}
+        _, data = await _call(token, method, payload)
+    except OutboundError as error:
+        status = f" {error.status}" if error.status is not None else ""
+        return {
+            "ok": False,
+            "description": f"Telegram did not answer usably ({error.reason}{status})",
+        }
     return data if isinstance(data, dict) else {}
 
 

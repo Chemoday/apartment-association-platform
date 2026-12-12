@@ -6,8 +6,9 @@ owns the subscriptions (bindings); this plugin checks endpoints, encrypts and se
 - Encryption: RFC 8291 (`aes128gcm`, RFC 8188), one record; the push service never sees the text.
 - Authentication: VAPID (RFC 8292), an ES256 JWT for the push service's origin.
 - Server-side request forgery guard: an endpoint is accepted, and later called, only when it is
-  https on the default port with no user info and its host is a known push service. No redirects
-  are followed and every send has a 10 s timeout.
+  https on the default port with no user info and its host is a known push service. Sends go
+  through src/plugins/outbound.py: no redirects followed, one 10 s deadline for the whole
+  exchange, and the answer's body is never read (only its status counts).
 
 Endpoints are capability URLs (whoever knows one can push to that device): they are never logged,
 and errors keep no provider text.
@@ -32,6 +33,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from src.plugins.outbound import OutboundError, post_status
 from src.plugins.registry import DeliveryResult, OutgoingMessage, PluginRegistry
 
 CHANNEL_NAME = "webpush"
@@ -313,19 +315,21 @@ class WebPushChannel:
         if message.collapse_key:
             headers["Topic"] = topic(message.collapse_key)
         try:
-            async with httpx.AsyncClient(
-                timeout=SEND_TIMEOUT_SECONDS,
-                follow_redirects=False,
+            status = await post_status(
+                endpoint,
+                _host_allowed,
+                content=body,
+                headers=headers,
+                deadline_seconds=SEND_TIMEOUT_SECONDS,
                 transport=self.http_transport,
-            ) as client:
-                response = await client.post(endpoint, content=body, headers=headers)
-        except httpx.HTTPError:  # timeouts and connection errors; the text may hold the endpoint
-            return DeliveryResult(ok=False, retryable=True, error_code="WEBPUSH_UNAVAILABLE")
-        except (httpx.InvalidURL, ValueError):  # a host httpx cannot use (the check should stop it)
-            return DeliveryResult(
-                ok=False, error_code="WEBPUSH_ENDPOINT_REJECTED", revoke_binding=True
             )
-        return push_service_result(response.status_code)
+        except OutboundError as error:
+            if error.reason == "HOST_NOT_ALLOWED":  # the endpoint check should stop it first
+                return DeliveryResult(
+                    ok=False, error_code="WEBPUSH_ENDPOINT_REJECTED", revoke_binding=True
+                )
+            return DeliveryResult(ok=False, retryable=True, error_code="WEBPUSH_UNAVAILABLE")
+        return push_service_result(status)
 
 
 def _ttl_seconds(expires_at: datetime | None) -> int:

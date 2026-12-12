@@ -51,6 +51,17 @@ async def test_hashed_assets_are_cached_for_a_year_and_root_files_are_served(dis
     assert head.status_code == 200
 
 
+async def test_the_client_page_and_its_files_carry_the_full_security_policy(dist: Path) -> None:
+    """Task 012 (audit H-4): the policy that matters is the one on index.html."""
+    from src.core.headers import APP_CSP
+
+    async with await client_for(dist) as client:
+        for path in ("/", "/documents", "/assets/index-Bex2cwN4.js", "/favicon.svg"):
+            response = await client.get(path)
+            assert response.status_code == 200, path
+            assert response.headers["content-security-policy"] == APP_CSP, path
+
+
 @pytest.mark.parametrize(
     "path",
     [

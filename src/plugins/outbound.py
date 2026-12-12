@@ -8,7 +8,7 @@ user. Errors carry no provider text and no URL (a URL can hold a query), and nev
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import httpx
@@ -69,6 +69,54 @@ async def post_json(
     )
 
 
+async def post_status(
+    url: str,
+    host_allowed: Callable[[str], bool],
+    *,
+    content: bytes,
+    headers: Mapping[str, str] | None = None,
+    deadline_seconds: float = TIMEOUT_SECONDS,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> int:
+    """POST raw bytes to `url` and return only the status, of any value (a redirect is not
+    followed): the body of the answer is never read. For a service that answers with its status
+    alone (a push service); raise OutboundError when the host is not allowed or it does not answer.
+
+    It checks only https and `host_allowed`: the caller validates the whole address first (port,
+    user info, IP literals; WebPush: is_allowed_endpoint).
+    """
+    try:
+        parsed = httpx.URL(url)
+    except (httpx.InvalidURL, ValueError):
+        raise OutboundError("HOST_NOT_ALLOWED") from None
+    if parsed.scheme != "https" or not host_allowed(parsed.host):
+        raise OutboundError("HOST_NOT_ALLOWED")
+    try:
+        async with asyncio.timeout(deadline_seconds):
+            async with (
+                _client(transport, deadline_seconds) as client,
+                client.stream("POST", url, content=content, headers=dict(headers or {})) as answer,
+            ):
+                return answer.status_code
+    except TimeoutError:
+        raise OutboundError("UNREACHABLE") from None
+    except (httpx.HTTPError, httpx.InvalidURL):  # the text may hold the URL
+        raise OutboundError("UNREACHABLE") from None
+
+
+def _client(
+    transport: httpx.AsyncBaseTransport | None, deadline_seconds: float, accept: str = "*/*"
+) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=deadline_seconds,
+        follow_redirects=False,
+        transport=transport,
+        # identity: a size cap counts what arrives (get_json, post_json), no compressed bomb is
+        # inflated
+        headers={"User-Agent": USER_AGENT, "Accept": accept, "Accept-Encoding": "identity"},
+    )
+
+
 async def _json_exchange(
     method: str,
     url: str,
@@ -77,7 +125,10 @@ async def _json_exchange(
     deadline_seconds: float,
     **request: Any,
 ) -> tuple[int, Any]:
-    host = httpx.URL(url).host
+    try:
+        host = httpx.URL(url).host
+    except (httpx.InvalidURL, ValueError):  # e.g. a credential in the path that is no URL text
+        raise OutboundError("HOST_NOT_ALLOWED") from None
     if host not in allowed_hosts or not url.startswith("https://"):
         raise OutboundError("HOST_NOT_ALLOWED")
     try:
@@ -109,17 +160,7 @@ async def _exchange(
     headers: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes]:
     try:
-        async with httpx.AsyncClient(
-            timeout=deadline_seconds,
-            follow_redirects=False,
-            transport=transport,
-            # identity: the size cap then counts what arrives, no compressed bomb is inflated
-            headers={
-                "User-Agent": USER_AGENT,
-                "Accept": "application/json",
-                "Accept-Encoding": "identity",
-            },
-        ) as client:
+        async with _client(transport, deadline_seconds, "application/json") as client:
             async with client.stream(
                 method,
                 url,
@@ -138,5 +179,5 @@ async def _exchange(
                 if response.headers.get("content-encoding", "identity") not in ("identity", ""):
                     raise OutboundError("ENCODED", response.status_code)
                 return response.status_code, b"".join(chunks)
-    except httpx.HTTPError:  # timeouts, connection errors; the text may hold the URL
-        raise OutboundError("UNREACHABLE") from None
+    except (httpx.HTTPError, httpx.InvalidURL):  # timeouts, connection errors; the text may hold
+        raise OutboundError("UNREACHABLE") from None  # the URL

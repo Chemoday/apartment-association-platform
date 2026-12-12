@@ -41,7 +41,6 @@ from tests.auth.test_bulk_invitations import (  # noqa: F401 (fixtures used by n
 )
 from tests.auth.test_invitation_races import (  # noqa: F401 (fixtures used by name)
     caller,
-    engine,
     outcome,
     unit,
 )

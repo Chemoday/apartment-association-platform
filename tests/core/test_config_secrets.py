@@ -27,7 +27,9 @@ def _settings(secrets_dir: Path | None, **values: str) -> Settings:
 def test_a_secret_is_read_from_its_file(secrets_dir: Path) -> None:
     settings = _settings(secrets_dir)
 
-    assert settings.JWT_SECRET_KEY == "jwt-from-a-file-at-least-32-bytes-long"  # no line break
+    assert (
+        settings.JWT_SECRET_KEY.get_secret_value() == "jwt-from-a-file-at-least-32-bytes-long"
+    )  # no line break
     assert settings.SMTP_PASSWORD.get_secret_value() == ""
 
 
@@ -36,7 +38,7 @@ def test_an_environment_variable_still_wins(
 ) -> None:
     monkeypatch.setenv("JWT_SECRET_KEY", "jwt-from-the-environment-at-least-32-b")
 
-    assert _settings(secrets_dir).JWT_SECRET_KEY.startswith("jwt-from-the-env")
+    assert _settings(secrets_dir).JWT_SECRET_KEY.get_secret_value().startswith("jwt-from-the-env")
 
 
 def test_the_database_password_goes_into_the_url(secrets_dir: Path) -> None:
