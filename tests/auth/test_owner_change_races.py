@@ -21,7 +21,7 @@ from src.modules.auth.schemas import AccessMailKind, AccessMailOutcome
 from src.modules.property.models import ApartmentMembership, User
 from src.modules.property.schemas import BuildingRole, EndReason
 from src.modules.property.service import MembershipService
-from tests.auth.test_invitation_races import accounts, caller, engine, outcome, unit  # noqa: F401
+from tests.auth.test_invitation_races import accounts, caller, outcome, unit  # noqa: F401
 from tests.auth.test_invitations import (  # noqa: F401
     API,
     app,

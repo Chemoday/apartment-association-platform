@@ -39,7 +39,6 @@ from src.modules.property.schemas import BuildingRole, RelationType
 from tests.auth.test_bulk_invitations import preview, subject, subjects_to
 from tests.auth.test_invitation_races import (  # noqa: F401 (fixtures used by name)
     caller,
-    engine,
     outcome,
     unit,
 )

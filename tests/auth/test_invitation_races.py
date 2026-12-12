@@ -14,7 +14,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.core.config import get_settings
-from src.core.database import build_engine, session_outbox
+from src.core.database import session_outbox
 from src.core.event_bus import InMemoryEventBus
 from src.core.exceptions import DomainError
 from src.modules.auth.accounts import AccountService
@@ -37,16 +37,7 @@ from src.modules.auth.schemas import (
 from src.modules.property.models import MembershipLogEntry, User
 from src.modules.property.schemas import BuildingRole, Locale, MembershipAction, RelationType
 from src.modules.property.service import MembershipService, ProfileService
-from tests.db_utils import MigratedDatabase
 from tests.factories import create_apartment, create_building, create_membership, create_user
-
-
-@pytest.fixture
-async def engine(migrated_database: MigratedDatabase) -> AsyncIterator[AsyncEngine]:
-    async with migrated_database() as url:
-        engine = build_engine(url)
-        yield engine
-        await engine.dispose()
 
 
 @asynccontextmanager

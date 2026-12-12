@@ -3,31 +3,19 @@ connection per request, so commits are real and other connections see them."""
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
 
-import pytest
 from argon2 import PasswordHasher
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.core.config import get_settings
-from src.core.database import build_engine
 from src.core.exceptions import DomainError
 from src.modules.auth.models import AuthAttempt
 from src.modules.auth.passwords import PasswordHashing, PasswordService
-from tests.db_utils import MigratedDatabase
 from tests.factories import create_building, create_user
 
 PARALLEL = 10
 CHEAP = {"time_cost": 1, "memory_cost": 8, "parallelism": 1}
-
-
-@pytest.fixture
-async def engine(migrated_database: MigratedDatabase) -> AsyncIterator[AsyncEngine]:
-    async with migrated_database() as url:
-        engine = build_engine(url)
-        yield engine
-        await engine.dispose()
 
 
 class GatedHashing(PasswordHashing):

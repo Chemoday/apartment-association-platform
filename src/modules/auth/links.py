@@ -148,6 +148,15 @@ class LinkService:
         """A sign-in link signs in; an invitation link answers with a registration form or "sign
         in to accept" (no session). The issued session carries the refresh cookie."""
         now = _now()
+        # One redemption per address at a time, as for issuing links: counting the attempts and
+        # recording this one cannot interleave, so a parallel burst stays within the limit. The
+        # lock ends with the transaction (a failed attempt commits it, a throttled one rolls back).
+        # A burst from one address waits here holding its database connections, as the password
+        # sign-in does: the pool's wait (POOL_TIMEOUT_SECONDS) and the edge bound it.
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"auth:redeem:{self._hash(ip_subject(address))}"},
+        )
         recent = await self._attempts_since(AttemptKind.REDEEM, ip_subject(address), now - HOUR)
         span = trace.get_current_span()
         span.set_attribute("auth.method", AuthMethod.MAGIC_LINK.value)
