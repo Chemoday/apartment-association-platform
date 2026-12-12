@@ -38,6 +38,9 @@ SNAPSHOTS = [
 
 STUB = r"""
 echo "$*" >> "$CALLS"
+if [[ -n "${PGPASSWORD_SEEN:-}" && " $* " == *" pg_dump "* ]]; then
+  printf '%s\n' "$PGPASSWORD" > "$PGPASSWORD_SEEN"
+fi
 mount_of() {  # the host side of "-v <host>:<path>" for the container path in $WANT
     local previous="" argument
     for argument in "$@"; do
@@ -315,15 +318,87 @@ def test_status_counts_complete_runs(host: dict) -> None:
     }
 
 
-def test_prune_forgets_old_incomplete_runs_first_then_keeps_by_retention(host: dict) -> None:
+def _forgotten(host: dict) -> set[str]:
+    return {
+        snapshot
+        for call in _calls(host)
+        if " forget " in f" {call} "
+        for snapshot in call.split(" forget ", 1)[1].split()
+    }
+
+
+@pytest.mark.parametrize("written", ["pg pass", "'pg pass'", '"pg pass"'])
+def test_the_database_password_is_read_as_deploy_sh_reads_it(
+    host: dict, tmp_path: Path, written: str
+) -> None:
+    """Audit M-6: a quoted value in .env is the same password for the deploy and the backups."""
+    (host["env_dir"] / ".env").write_text(f"POSTGRES_PASSWORD={written}\nJWT_SECRET_KEY=new\n")
+    seen = tmp_path / "pgpassword.seen"
+
+    result = _run(host, "backup", PGPASSWORD_SEEN=str(seen))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert seen.read_text() == "pg pass\n"
+
+
+def test_prune_forgets_old_incomplete_runs_then_prunes(host: dict) -> None:
     result = _run(host, "prune")
 
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(host)
-    stale = next(i for i, c in enumerate(calls) if c.endswith("forget d0 f0"))
-    retention = next(i for i, c in enumerate(calls) if "--keep-monthly 12 --prune" in c)
-    assert stale < retention
-    assert not any("forget" in c and " d2" in c for c in calls)  # a young run may still finish
+    forget = next(i for i, c in enumerate(calls) if " forget " in f" {c} ")
+    prune = next(i for i, c in enumerate(calls) if c.endswith(" prune"))
+    assert forget < prune
+    assert _forgotten(host) == {"d0", "f0"}  # the young cut-off run d2 may still finish
+
+
+def _runs(*names: str) -> list[dict]:
+    return [
+        {"short_id": f"{kind[0]}-{name}", "tags": [kind, name]}
+        for name in names
+        for kind in ("db", "files", "config")
+    ]
+
+
+def test_prune_keeps_whole_runs_across_a_week_and_a_month_edge(host: dict) -> None:
+    """Audit M-6: a run's three snapshots are kept or forgotten together, by the run's time."""
+    # A run taken at the very end of Sunday 2026-11-29 (UTC): its files and config snapshots are
+    # written after midnight, in the next week, which restic's own --keep-weekly would count apart.
+    edge = "run-20261129T235958Z"
+    snapshots = _runs(
+        "run-20261123T001700Z",  # week 48, older than the edge run
+        edge,  # the newest run of week 48
+        "run-20261130T001700Z",  # week 49; the newest run of November
+        "run-20261201T001700Z",  # week 49, neither the newest of its week nor of its month
+        "run-20261205T001700Z",  # the newest of week 49
+        "run-20261208T061700Z",  # the newest run (week 50), and of December
+    )
+    Path(host["env"]["SNAPSHOT_FILE"]).write_text(json.dumps(snapshots))
+
+    result = _run(host, "prune")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _forgotten(host) == {
+        f"{kind}-{run}"
+        for kind in "dfc"
+        for run in ("run-20261123T001700Z", "run-20261201T001700Z")
+    }
+
+
+def test_prune_keeps_four_weeks_and_twelve_months(host: dict) -> None:
+    weekly = [f"run-2026{month:02d}{day:02d}T001700Z" for month in range(1, 13) for day in (1, 15)]
+    Path(host["env"]["SNAPSHOT_FILE"]).write_text(json.dumps(_runs(*weekly)))
+
+    assert _run(host, "prune").returncode == 0
+    forgotten = {name.split("-", 1)[1] for name in _forgotten(host)}
+    kept = set(weekly) - forgotten
+    # The newest of each month (the 15th), and of the last 4 weeks that have a run, which here
+    # are the 15th and the 1st of December and November's 15th and 1st.
+    assert kept == {f"run-2026{m:02d}15T001700Z" for m in range(1, 13)} | {
+        "run-20261201T001700Z",
+        "run-20261101T001700Z",
+    }
+    assert all(len([n for n in _forgotten(host) if n.endswith(run)]) in (0, 3) for run in weekly)
 
 
 def test_a_run_that_fails_before_it_starts_still_pings_the_failure(host: dict) -> None:

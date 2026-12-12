@@ -401,7 +401,7 @@ aap-backup@<env>.timer aap-backup-verify@<env>.timer`).
 | `inspect [--from <env>] [<run>]` | reads, changes nothing: one JSON line `{"schema": "backup-inspect/1", "run", "migrations_head", "country"}` of the run that `restore` would take; the migration from the dump (`pg_restore` of the release's database image, `null` without one), the country from its `settings.env` (`null` without). Needs no running environment: `install.sh --restore` asks it before it installs anything | 0, 2 usage, 5, 6 |
 | `export --to <dir> --password-file <file> [--json] [<run>]` | a clean copy of one run for its owner, when an association leaves a hosting (task 016 of the operator): a **new** restic repository in `<dir>` (must not exist or be empty) with a new password written to `<file>` (created with mode 600, refused if it exists; never printed), holding the database, the files and a config of only the three secrets above plus the plain setting `COUNTRY`. Its snapshots carry the host name `aap-site`, so `install.sh --restore` reads them without `--from`. It only reads this environment's repository (the host's storage key is enough) and needs neither the stack nor the database. Checks the free space first (the database and twice the files, which pass through a temporary folder next to `<dir>`). With `--json` one line `{"schema": "backup-export/1", "run", "repository", "snapshots": {"db", "files", "config"}, "sizes": {"db_bytes", "files_bytes", "total_bytes"}, "carried": {"env": [names], "settings": [names]}, "migrations_head"}`, the logs on standard error. A failure removes what it made | 0, 1 failed, 2 usage, 5, 6, 7 `<dir>` or `<file>` exists, 8 not enough free space |
 | `status` | as JSON: the number of runs, the newest complete one, and the last 30 complete runs marked as safety runs or not | 0, 5 when the repository cannot be read |
-| `prune` | first forgets the runs that never completed and are older than a day, then `restic forget --prune` by the retention below, grouped by host and paths (each kind keeps its own history of whole runs) | 0 done, 1 failed, 5 the repository cannot be read |
+| `prune` | forgets the runs that never completed and are older than a day, and the complete runs the retention below keeps no longer, then `restic prune`. The retention is reckoned by whole runs, at the time of the run's tag (UTC): the three snapshots of a run are kept or forgotten together, even when they were written on both sides of midnight | 0 done, 1 failed, 5 the repository cannot be read |
 
 Each step logs one line to the journal (tag `aap-backup`): the step and the run, never data.
 Every tool container is bounded (1 CPU, 1 GB of memory, 200 processes), and one run at a time
@@ -415,7 +415,7 @@ server), `restic` from `restic/restic` pinned by digest in the script.
 little and catches a broken backup within a day). A run that hangs is stopped after 6 hours
 (verify: 3).
 
-**Kept and pruned:** every snapshot of 7 days, then 4 weekly and 12 monthly (B-3). The host never
+**Kept and pruned:** every run of the 7 days before the newest one, then the newest run of each of the last 4 weeks and 12 months that have one (B-3). The host never
 prunes on its own: `prune` belongs on the trusted machine that holds a key able to delete (B-3,
 owner decision of 2026-11-20). Until that machine exists, the operator runs `aap-backup <env>
 prune` on the host with such a key in `backup.env` for that one run. A late prune only costs
