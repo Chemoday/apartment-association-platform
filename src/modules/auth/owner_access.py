@@ -104,6 +104,12 @@ def _refused(rule: ActorRule) -> DomainError:
     return forbidden()
 
 
+def _named(user_id: uuid.UUID | None, as_party: bool, board_ids: set[uuid.UUID]) -> bool:
+    """The one rule of the log and the end requests (LOW 4): a board member who acted as one is
+    named; one who acted as a party, or who has left the board since, shows by role."""
+    return user_id in board_ids and not as_party
+
+
 def _correction_view(correction: CorrectionDTO) -> CorrectionView:
     return CorrectionView(
         correction_id=correction.correction_id,
@@ -485,7 +491,7 @@ class OwnerAccessService:
         board_ids = {m.user_id for m in await self.requests.board_members(caller.building_id)}
 
         def named(entry: LogEntryDTO) -> bool:
-            return entry.actor_user_id in board_ids and not entry.actor_is_party
+            return _named(entry.actor_user_id, entry.actor_is_party, board_ids)
 
         names = await self.badges.get_named_author_badges(
             caller.building_id, {e.actor_user_id for e in entries if named(e)}
@@ -635,13 +641,29 @@ class OwnerAccessService:
     ) -> list[EndRequestView]:
         now = _now()
         mails = await self._mails([r.request_id for r in requests])
+        # The rule of the log (LOW 4): a board member who acted as board member is named; one who
+        # acted as a party, or who left the board since, shows by role.
+        board_ids = {m.user_id for m in board}
+
+        def named(user_id: uuid.UUID, as_party: bool) -> bool:
+            return _named(user_id, as_party, board_ids)
+
         names = await self.badges.get_named_author_badges(
             caller.building_id,
-            {r.proposed_by for r in requests} | {r.decided_by for r in requests if r.decided_by},
+            {r.proposed_by for r in requests if named(r.proposed_by, r.proposed_by_is_party)}
+            | {r.decided_by for r in requests if r.decided_by and named(r.decided_by, False)},
         )
+        actors = [(r.proposed_by, r.apartment_id) for r in requests]
+        actors += [(r.decided_by, r.apartment_id) for r in requests if r.decided_by]
         subjects = await self.badges.get_masked_author_badges(
-            [(r.subject_user_id, r.apartment_id) for r in requests]
+            [(r.subject_user_id, r.apartment_id) for r in requests] + actors
         )
+
+        def actor(user_id: uuid.UUID, apartment_id: uuid.UUID, as_party: bool) -> str:
+            if named(user_id, as_party):
+                return names[user_id].display_label
+            return subjects[(user_id, apartment_id)].role_badge.value.title()
+
         labels = await self._labels(caller.building_id)
         members = await self.requests.members_by_object({r.apartment_id for r in requests})
         views = []
@@ -665,10 +687,12 @@ class OwnerAccessService:
                     ].display_label,
                     reason_code=request.reason_code,
                     status=request.status,
-                    proposed_by=names[request.proposed_by].display_label,
+                    proposed_by=actor(
+                        request.proposed_by, request.apartment_id, request.proposed_by_is_party
+                    ),
                     proposed_by_is_party=request.proposed_by_is_party,
                     proposed_at=request.proposed_at,
-                    decided_by=names[request.decided_by].display_label
+                    decided_by=actor(request.decided_by, request.apartment_id, False)
                     if request.decided_by
                     else None,
                     decided_at=request.decided_at,

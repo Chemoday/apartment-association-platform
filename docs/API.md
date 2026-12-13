@@ -2507,7 +2507,9 @@ and makes e-mail 1 due to the subject.
 }
 ```
 - `subject_label`: the badge rules (masked). `proposed_by`, `decided_by`: the full names of the
-  acting board members, for the board only (AGENTS.md, the board exception of epic E16).
+  acting board members, for the board only (AGENTS.md, the board exception of epic E16), by the
+  rule of the membership log: a board member who acted as a party, or who has left the board
+  since, shows by role (`"Board"`, `"Chairman"`, ...) instead.
 - `self_confirmable_from`: when the proposer may confirm alone if nobody else can; `null` while
   another board member can confirm.
 - `mails`: `NOT_DUE` (not queued yet), `SENDING` (queued, not tried yet, or waiting for a working

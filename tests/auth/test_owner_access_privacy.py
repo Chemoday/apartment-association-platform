@@ -6,6 +6,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.property.schemas import BuildingRole
+from src.modules.property.service import MembershipService
 from tests.auth.test_invitations import (  # noqa: F401
     API,
     app,
@@ -94,3 +95,26 @@ async def test_an_empty_account_sees_only_its_own_profile_until_restored(
     assert restored.status_code == 200, restored.text
     back = await client.get("/api/v1/property/building", headers=empty)
     assert back.status_code == 200, back.text
+
+
+async def test_a_former_board_member_shows_by_role_in_end_requests_as_in_the_log(
+    client: AsyncClient, world, board, db_session: AsyncSession
+) -> None:
+    """LOW 4: one rule for the log and the end requests: only a board member is named."""
+    membership = await owner_membership(db_session, world)
+    request_id = await confirmed_end(client, world, board, membership.id)
+
+    async def decider() -> str:
+        listed = await client.get(f"{API}/end-requests", headers=as_(world, world.chairman))
+        assert listed.status_code == 200, listed.text
+        [request] = [r for r in listed.json()["requests"] if r["request_id"] == request_id]
+        return request["decided_by"]
+
+    assert await decider() == "Liis Juhatus"  # confirmed by a board member, acting as one
+
+    await MembershipService(db_session).set_building_role(
+        board.id, BuildingRole.USER, actor=world.chairman.id
+    )
+    await db_session.commit()
+
+    assert await decider() not in ("", "Liis Juhatus")  # left the board since: by role
