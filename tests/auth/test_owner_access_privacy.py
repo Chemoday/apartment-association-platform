@@ -16,8 +16,8 @@ from tests.auth.test_invitations import (  # noqa: F401
     unique,
     world,
 )
-from tests.auth.test_owner_change_pause import end_row_id
-from tests.auth.test_owner_change_requests import board, propose  # noqa: F401
+from tests.auth.test_owner_change_pause import confirmed_end, end_row_id
+from tests.auth.test_owner_change_requests import board, owner_membership, propose  # noqa: F401
 from tests.factories import create_membership, create_user
 
 
@@ -49,3 +49,48 @@ async def test_the_person_concerned_never_corrects_the_reason_of_their_own_end(
         headers=as_(world, board),
     )
     assert by_another.status_code == 200, by_another.text  # the rest of the board still may
+
+
+# Not listed: /property/contacts, which is public by design (an emergency number for anyone).
+BUILDING_ROUTES = (
+    "/api/v1/property/building",
+    "/api/v1/meters/periods",
+    "/api/v1/meters/my-dashboard",
+    "/api/v1/communication/posts",
+    "/api/v1/communication/emergencies/active",
+    "/api/v1/notifications/feed",
+    "/api/v1/notifications/unread-count",
+    "/api/v1/chat",
+    "/api/v1/governance/polls",
+    "/api/v1/translations",
+)
+
+
+async def test_an_empty_account_sees_only_its_own_profile_until_restored(
+    client: AsyncClient, world, board, db_session: AsyncSession
+) -> None:
+    """RT-10, epic E16 invariant 9: during the 14 days before its erasure, an account whose last
+    membership someone else ended reads its own profile and its account, nothing of the building."""
+    membership = await owner_membership(db_session, world)
+    await confirmed_end(client, world, board, membership.id)
+    empty = as_(world, world.owner_14)
+
+    me = await client.get("/api/v1/property/me", headers=empty)
+    assert me.status_code == 200 and me.json()["account_close_due_at"] is not None
+    locale = await client.patch("/api/v1/property/me/locale", json={"locale": "et"}, headers=empty)
+    assert locale.status_code == 200, locale.text
+    sessions = await client.get(f"{API}/sessions", headers=empty)
+    assert sessions.status_code == 200, sessions.text  # the account endpoints stay open
+    refused = {}
+    for path in BUILDING_ROUTES:
+        response = await client.get(path, headers=empty)
+        if response.status_code != 403:
+            refused[path] = response.status_code
+    assert refused == {}
+
+    restored = await client.post(
+        f"{API}/memberships/{membership.id}/restore", headers=as_(world, world.chairman)
+    )
+    assert restored.status_code == 200, restored.text
+    back = await client.get("/api/v1/property/building", headers=empty)
+    assert back.status_code == 200, back.text

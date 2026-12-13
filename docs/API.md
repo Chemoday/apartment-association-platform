@@ -146,7 +146,7 @@ The payload never contains the raw `full_name`, `email` or `phone`, not even the
 ```
 `since` is when the membership started; reopening an ended membership sets it to that moment. Board threads of the apartment started before it are not visible to the member (section 4).
 
-`"account_close_due_at": "2026-12-18T10:00:00Z" | null` (epic E16): set while the account has no active membership and no staff role because someone else ended its last one; the account is erased at that time unless the board restores the membership (section 7, "Ending owner access"). `null` otherwise. An account in this state sees only its own profile and this endpoint.
+`"account_close_due_at": "2026-12-18T10:00:00Z" | null` (epic E16): set while the account has no active membership and no staff role because someone else ended its last one; the account is erased at that time unless the board restores the membership (section 7, "Ending owner access"). `null` otherwise. An account in this state sees only its own profile: this endpoint and `PATCH /me/locale`. Every other route that needs a sign-in answers `403 FORBIDDEN`, except the account endpoints of section 7 (sessions, sign-out, the data export and deletion); the public ones (the service contacts) stay public. It gets no notices: none is made for it, and an alert it got before is not followed by its "resolved" (task 017).
 
 The payload also has `"locale": "et" | "ru" | "en" | null`: the language of notifications sent outside the app (`null` = the instance default). It is not personal data.
 
