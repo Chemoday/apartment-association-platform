@@ -21,6 +21,7 @@ from tests.auth.test_invitations import (  # noqa: F401
     app,
     as_,
     client,
+    drain,
     mail_settings,
     sign_in,
     unique,
@@ -38,6 +39,7 @@ async def confirmed_end(client: AsyncClient, world, board, membership_id) -> str
     request_id = (await propose(client, as_(world, world.chairman), membership_id)).json()[
         "request_id"
     ]
+    await drain(client)  # the proposal e-mail goes out first (RT-04)
     done = await client.post(f"{API}/end-requests/{request_id}/confirm", headers=as_(world, board))
     assert done.status_code == 200, done.text
     return request_id
@@ -217,6 +219,7 @@ async def test_the_person_concerned_never_restores_their_own_owner_access(
     world.headers[str(second.id)] = await sign_in(db_session, mail_settings, second)
     await db_session.commit()
     request_id = (await propose(client, as_(world, board), flat.id)).json()["request_id"]
+    await drain(client)
     done = await client.post(f"{API}/end-requests/{request_id}/confirm", headers=as_(world, second))
     assert done.status_code == 200, done.text
 

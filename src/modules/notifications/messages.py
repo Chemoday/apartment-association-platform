@@ -196,6 +196,15 @@ def _join_request_submitted(t: _TextContext) -> tuple[str, str]:
     )
 
 
+def _board_role_changed(t: _TextContext) -> tuple[str, str]:
+    # The roles only, never who: the membership log on the site names it for the board.
+    values = {
+        "previous": t.render(f"role.{t.params['previous_role']}"),
+        "role": t.render(f"role.{t.params['building_role']}"),
+    }
+    return t.subject(), t.render("text.BOARD_ROLE_CHANGED", **values)
+
+
 def _notice_published(t: _TextContext) -> tuple[str, str]:
     # Only that there is a notice, never its text.
     return t.subject(), t.render("text.NOTICE_PUBLISHED")
@@ -236,6 +245,12 @@ TEXTS: dict[NotificationEventType, Callable[[_TextContext], tuple[str, str]]] = 
     _E.STORAGE_ALMOST_FULL: _storage_almost_full,
     _E.ENERGY_CERTIFICATE_EXPIRING: _energy_certificate_expiring,
     _E.JOIN_REQUEST_SUBMITTED: _join_request_submitted,
+    _E.BOARD_ROLE_CHANGED: _board_role_changed,
+}
+
+_MANDATORY_LINES = {
+    _E.ISSUE_URGENT: "line.mandatory.ISSUE_URGENT",
+    _E.BOARD_ROLE_CHANGED: "line.mandatory.BOARD_ROLE_CHANGED",
 }
 
 
@@ -277,8 +292,7 @@ def email_text(
     emergency with the note that alerts cannot be switched off."""
     catalog = catalog or default_catalog()
     if unsubscribe_link is None:
-        key = "line.mandatory.ISSUE_URGENT"
-        if event_type != NotificationEventType.ISSUE_URGENT:
-            key = "line.mandatory"
+        # A mandatory event says so in its own words; an emergency is the plain line.
+        key = _MANDATORY_LINES.get(event_type, "line.mandatory")
         return f"{text}\n\n{catalog.render(key, locale)}"
     return f"{text}\n\n{catalog.render('line.unsubscribe', locale, link=unsubscribe_link)}"

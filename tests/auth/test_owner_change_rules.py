@@ -10,6 +10,7 @@ from src.modules.auth.policies import (
     ActorRule,
     confirm_rule,
     is_absent,
+    other_confirmer_exists,
     proposer_rule,
     reject_rule,
 )
@@ -70,7 +71,7 @@ def test_a_confirmer_is_neither_the_proposer_nor_a_party() -> None:
         "proposer": CHAIR,
         "proposer_is_party": False,
         "proposed_at": NOW,
-        "proposal_mail_done": False,
+        "proposal_mail_done": True,
         "board": BOARD_OF_THREE,
         "now": NOW,
     }
@@ -82,6 +83,50 @@ def test_a_confirmer_is_neither_the_proposer_nor_a_party() -> None:
         ActorRule.FORBIDDEN
     )
     assert reject_rule(BOARD, proposer=CHAIR, board=BOARD_OF_THREE, parties=set()) == ActorRule.OK
+
+
+def test_nobody_confirms_before_the_proposal_mail_went_out() -> None:
+    """RT-04: the person hears of it before anyone can end their access, not only a board of one."""
+    rule = confirm_rule(
+        BOARD,
+        proposer=CHAIR,
+        proposer_is_party=False,
+        proposed_at=NOW,
+        proposal_mail_done=False,
+        board=BOARD_OF_THREE,
+        parties=set(),
+        now=NOW,
+    )
+    assert rule == ActorRule.NOT_CONFIRMABLE_YET
+
+
+def test_a_board_member_given_the_role_after_the_proposal_never_confirms_it() -> None:
+    """RT-04: a sole chairman cannot make the second pair of eyes after proposing; a chairman
+    with only such a member still waits like a board of one."""
+    newcomer = BoardMemberDTO(
+        user_id=BOARD,
+        building_role=BuildingRole.BOARD,
+        last_active_at=NOW,
+        board_since=NOW + timedelta(minutes=1),
+    )
+    board = [member(CHAIR, BuildingRole.CHAIRMAN), newcomer]
+    common = {
+        "proposer": CHAIR,
+        "proposer_is_party": False,
+        "proposal_mail_done": True,
+        "board": board,
+        "parties": set(),
+        "now": NOW + timedelta(days=1),
+    }
+
+    assert confirm_rule(BOARD, proposed_at=NOW, **common) == ActorRule.BOARD_ROLE_TOO_RECENT
+    assert not other_confirmer_exists(CHAIR, board, set(), NOW, NOW)
+    assert confirm_rule(CHAIR, proposed_at=NOW, **common) == ActorRule.NOT_CONFIRMABLE_YET
+    earlier = newcomer.model_copy(update={"board_since": NOW - timedelta(days=1)})
+    assert (
+        confirm_rule(BOARD, proposed_at=NOW, **{**common, "board": [board[0], earlier]})
+        == ActorRule.OK
+    )
 
 
 @pytest.mark.parametrize(

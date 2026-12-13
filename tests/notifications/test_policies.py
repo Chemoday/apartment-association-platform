@@ -64,6 +64,7 @@ _DEFAULTS_ON = {
     E.STORAGE_ALMOST_FULL: "IN_APP EMAIL",
     E.ENERGY_CERTIFICATE_EXPIRING: "IN_APP EMAIL",
     E.JOIN_REQUEST_SUBMITTED: "IN_APP EMAIL",
+    E.BOARD_ROLE_CHANGED: "IN_APP EMAIL TELEGRAM WEBPUSH",
 }
 
 
@@ -85,8 +86,13 @@ def test_the_daytime_events_wait_for_the_morning() -> None:
     }
 
 
-def test_only_the_emergency_and_an_urgent_issue_are_mandatory() -> None:
-    assert [e for e in E if is_mandatory(e)] == [E.EMERGENCY_PUBLISHED, E.ISSUE_URGENT]
+def test_only_the_emergency_an_urgent_issue_and_a_board_role_are_mandatory() -> None:
+    # A change of the board is told to the whole board, never switched off (task 017, RT-04).
+    assert [e for e in E if is_mandatory(e)] == [
+        E.EMERGENCY_PUBLISHED,
+        E.ISSUE_URGENT,
+        E.BOARD_ROLE_CHANGED,
+    ]
 
 
 def test_a_stored_preference_overrides_the_default_except_for_mandatory_events() -> None:
@@ -98,7 +104,7 @@ def test_a_stored_preference_overrides_the_default_except_for_mandatory_events()
 
 
 def test_only_the_mandatory_events_jump_the_queue() -> None:
-    first = {E.EMERGENCY_PUBLISHED, E.ISSUE_URGENT}
+    first = {E.EMERGENCY_PUBLISHED, E.ISSUE_URGENT, E.BOARD_ROLE_CHANGED}
     assert {priority_for(e) for e in first} == {0}
     assert {priority_for(e) for e in E if e not in first} == {1}
 

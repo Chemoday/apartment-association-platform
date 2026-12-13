@@ -785,6 +785,9 @@ class BoardMemberDTO(BaseModel):
     user_id: uuid.UUID
     building_role: BuildingRole
     last_active_at: datetime | None
+    # When the board role was last given (the newest ROLE_CHANGED of the log into a board role);
+    # None for a role older than the log (RT-04: a confirmer must predate the proposal).
+    board_since: datetime | None = None
 
 
 class ObjectMemberDTO(BaseModel):

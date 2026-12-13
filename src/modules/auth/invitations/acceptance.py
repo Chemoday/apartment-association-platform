@@ -8,8 +8,10 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import Settings
+from src.core.event_bus import EventOutbox
 from src.modules.auth.access_mails import tell_other_owners
 from src.modules.auth.errors import conflict, invalid_link
+from src.modules.auth.events import tell_board_of_role
 from src.modules.auth.invitations.store import TOKEN_BYTES, InvitationStore
 from src.modules.auth.mail import AuthMail
 from src.modules.auth.models import AuthInvitation, AuthToken
@@ -38,9 +40,12 @@ _RELATION = {InvitationKind.OWNER: RelationType.OWNER, InvitationKind.TENANT: Re
 class InvitationAcceptanceService:
     """The invitee's side: the link, registration and accepting."""
 
-    def __init__(self, session: AsyncSession, settings: Settings) -> None:
+    def __init__(
+        self, session: AsyncSession, settings: Settings, outbox: EventOutbox | None = None
+    ) -> None:
         self.session = session
         self.settings = settings
+        self.outbox = outbox  # BoardRoleChanged of a staff invitation (task 017)
         self.store = InvitationStore(session, settings)
         self.buildings = BuildingService(session)
         self.memberships = MembershipService(session)
@@ -143,6 +148,14 @@ class InvitationAcceptanceService:
             building_role=role,
             actor=invitation.invited_by_user_id,
         )
+        tell_board_of_role(
+            self.outbox,
+            building_id=invitation.building_id,
+            user_id=user_id,
+            previous_role=BuildingRole.USER,
+            building_role=role,
+            changed_by=invitation.invited_by_user_id,
+        )
         membership_id = None
         if invitation.kind in _RELATION:
             assert invitation.apartment_id is not None
@@ -213,10 +226,18 @@ class InvitationAcceptanceService:
             assert invitation.building_role is not None
             applied = staff_invitation_applies(account.building_role, invitation.building_role)
             if applied:
-                await self.memberships.set_building_role(
+                previous = await self.memberships.set_building_role(
                     caller.id,
                     BuildingRole(invitation.building_role),
                     actor=invitation.invited_by_user_id,
+                )
+                tell_board_of_role(
+                    self.outbox,
+                    building_id=caller.building_id,
+                    user_id=caller.id,
+                    previous_role=previous,
+                    building_role=BuildingRole(invitation.building_role),
+                    changed_by=invitation.invited_by_user_id,
                 )
         self._mark_accepted(invitation, caller.id, membership_id, applied=applied, now=now)
         if applied and membership_id is not None and invitation.kind == InvitationKind.OWNER:

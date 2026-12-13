@@ -14,6 +14,7 @@ from src.core.exceptions import DomainError
 from src.modules.auth.access_mails import queue_access_mail, tell_other_owners
 from src.modules.auth.errors import (
     actor_is_party,
+    board_role_too_recent,
     end_request_not_found,
     end_request_pending,
     end_request_stale,
@@ -101,6 +102,8 @@ def _refused(rule: ActorRule) -> DomainError:
         return proposer_not_allowed()
     if rule == ActorRule.NOT_CONFIRMABLE_YET:
         return not_confirmable_yet()
+    if rule == ActorRule.BOARD_ROLE_TOO_RECENT:
+        return board_role_too_recent()
     return forbidden()
 
 
@@ -675,7 +678,9 @@ class OwnerAccessService:
             can_confirm, can_reject = self._actions(
                 caller, request, board, parties, self._done(proposal), now
             )
-            alone = not other_confirmer_exists(request.proposed_by, board, parties, now)
+            alone = not other_confirmer_exists(
+                request.proposed_by, board, parties, now, request.proposed_at
+            )
             views.append(
                 EndRequestView(
                     request_id=request.request_id,

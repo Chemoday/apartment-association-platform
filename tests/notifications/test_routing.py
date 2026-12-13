@@ -2,7 +2,7 @@
 without a route, no notification type without a check (or an explicit reason for none)."""
 
 from src.core.event_bus import InMemoryEventBus
-from src.modules.auth.events import JoinRequestSubmitted, UserAccountClosed
+from src.modules.auth.events import BoardRoleChanged, JoinRequestSubmitted, UserAccountClosed
 from src.modules.communication.events import (
     ApartmentMessagePosted,
     EmergencyAlertPublished,
@@ -31,6 +31,7 @@ ROUTED = {
     StorageUsageHigh,
     EnergyCertificateExpiring,
     JoinRequestSubmitted,
+    BoardRoleChanged,
 }
 # Not a plain fan-out: a share lock and a late-alert rule, a fan-out over sent rows, a deletion.
 BESPOKE = {EmergencyAlertPublished, EmergencyAlertResolved, UserAccountClosed}

@@ -301,9 +301,9 @@ async def test_no_resolved_email_reaches_an_account_emptied_since_the_alert(
     await dispatcher.tick()
 
     rows = await email_rows(db_session, event_type="EMERGENCY_RESOLVED")
-    assert {(row.user_id, row.status, row.error_code) for row in rows} <= {
+    assert [(row.user_id, row.status, row.error_code) for row in rows] == [
         (world.owner_14.id, "SKIPPED", "SUBJECT_NOT_FOUND")
-    }
+    ]
     assert smtp_server.messages == []
 
 
