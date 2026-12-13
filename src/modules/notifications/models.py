@@ -142,6 +142,13 @@ class Delivery(Base):
             text("created_at DESC"),
             postgresql_where=text("channel = 'in_app'"),
         ),
+        # The recent external notices of a person, for ExternalCooldown (task 018).
+        Index(
+            "ix_notif_deliveries_external_recent",
+            "user_id",
+            "created_at",
+            postgresql_where=text("channel <> 'in_app'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()

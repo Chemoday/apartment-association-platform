@@ -131,6 +131,8 @@ class Post(Base):
         Index(
             "ix_comm_posts_building_type_activity", "building_id", "post_type", "last_activity_at"
         ),
+        # The per-author limits (task 018).
+        Index("ix_comm_posts_author_created", "author_user_id", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
@@ -203,6 +205,7 @@ class Comment(Base):
 
     __tablename__ = "comm_comments"
     __table_args__ = (
+        Index("ix_comm_comments_author_created", "author_user_id", "created_at"),  # task 018
         ForeignKeyConstraint(
             ["post_id", "building_id"],
             ["comm_posts.id", "comm_posts.building_id"],

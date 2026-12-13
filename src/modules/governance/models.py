@@ -314,3 +314,16 @@ class BallotRevision(Base):
     )
     answers: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
     created_at: Mapped[datetime] = _timestamp()
+
+
+class PollResult(Base):
+    """The results of a closed poll, computed once at the first read after closing (task 018):
+    a closed poll never changes, so they are never recomputed."""
+
+    __tablename__ = "gov_poll_results"
+
+    poll_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("gov_polls.id", ondelete="CASCADE"), primary_key=True
+    )
+    results: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -41,6 +41,19 @@ class DomainError(Exception):
         self.headers = headers
 
 
+def rate_limited(wait_seconds: int, message: str, **extra: Any) -> DomainError:
+    """429 RATE_LIMITED (docs/API.md section 0 and its Limits table): `retry_after_seconds` in the
+    body and the Retry-After header; `extra` adds what the client may show (a `reason`)."""
+    wait = max(int(wait_seconds), 1)
+    return DomainError(
+        status_code=429,
+        error_code="RATE_LIMITED",
+        message=message,
+        extra={"retry_after_seconds": wait, **extra},
+        headers={"Retry-After": str(wait)},
+    )
+
+
 def not_found(error_code: str, message: str) -> DomainError:
     """A 404 (docs/BACKEND_CONVENTIONS.md 3). Give "does not exist" and "not yours" the same
     answer, so ids cannot be probed."""
