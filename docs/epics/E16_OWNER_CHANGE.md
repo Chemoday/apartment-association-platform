@@ -198,12 +198,10 @@ adding owners (with E3 part B); a list of changes for the accountant.
 ## 9. Risks left
 
 - Four eyes is a trace, not a barrier: two colluding board members can end an owner's access.
-  The e-mails, the pause and the log remain. One appointed **after** the proposal cannot confirm
-  (security review RT-04, owner's option A, task 017): a confirmer must have been on the board
-  before the proposal, nobody confirms before e-mail 1 went out, and every change of a board role
-  is told to the whole board and the person concerned. **Still open** (owner question 014): a sole
-  chairman who appoints a second account of their own first and proposes second can confirm about
-  a minute after e-mail 1; the subject's two e-mails and the log are then the only trace.
+  The e-mails, the pause and the log remain. A confirmer must have been on the board before the
+  proposal, nobody confirms before e-mail 1 went out, and every change of a board role is told to
+  the board and the person concerned (security review RT-04, task 017). What remains of this risk
+  is accepted by the owner (2026-12-13); the reasons are recorded in the project's decisions.
 - A mail server that never accepts e-mail 1 (it fails and is retried) holds every confirmation of
   that request; an installation without e-mail, or in demo mode, records it as not sendable.
 - A chairman who signs in but does nothing blocks proposals; that is for the general meeting.
