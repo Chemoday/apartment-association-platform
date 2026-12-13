@@ -415,7 +415,7 @@ class OwnerAccessService:
             raise log_entry_not_found()
         if entry.action not in (MembershipAction.ENDED, MembershipAction.END_CONFIRMED):
             raise not_correctable()
-        await self._not_a_party(caller, entry.apartment_id)
+        await self._not_a_party(caller, entry.apartment_id, entry.subject_user_id)
         correction = await self.requests.correct(entry, reason=reason, actor=caller.id, now=_now())
         return _correction_view(correction), correction.status == CorrectionStatus.PENDING
 
@@ -437,7 +437,9 @@ class OwnerAccessService:
             raise log_entry_not_found()
         if correction.proposed_by == caller.id:
             raise forbidden()
-        await self._not_a_party(caller, correction.apartment_id)
+        entry = await self.requests.log_entry(correction.log_id)
+        subject = entry.subject_user_id if entry is not None else None
+        await self._not_a_party(caller, correction.apartment_id, subject)
         if not await self.requests.decide_correction(
             correction_id, confirm=confirm, actor=caller.id, now=_now()
         ):
@@ -446,7 +448,17 @@ class OwnerAccessService:
         assert decided is not None
         return _correction_view(decided)
 
-    async def _not_a_party(self, caller: CurrentUserDTO, apartment_id: uuid.UUID | None) -> None:
+    async def _not_a_party(
+        self,
+        caller: CurrentUserDTO,
+        apartment_id: uuid.UUID | None,
+        subject_user_id: uuid.UUID | None,
+    ) -> None:
+        """The members of the object are parties, and so is the person the row is about, also
+        once their membership ended (RT-03: a board member removed from their own flat never
+        corrects the reason of their own removal), as `restore` counts them."""
+        if subject_user_id == caller.id:
+            raise _refused(ActorRule.ACTOR_IS_PARTY)
         if apartment_id is None:
             return
         members = await self.requests.object_members(apartment_id)
