@@ -571,7 +571,7 @@ section 12. Settings: docs/DEPLOYMENT.md "Uploaded files".
   final check runs again under a transaction-scoped advisory lock on the building
   (`core:files:<building_id>`) when the row is inserted, so parallel uploads cannot overshoot.
   Each user stores at most `FILES_USER_MB_PER_DAY` a day. The quota counts live files; deleted
-  ones not yet purged may use at most the quota once more. At most 16 bodies are received at once
+  ones not yet purged may use at most the room of their class (photos, documents) once more. At most 16 bodies are received at once
   and 2 of one account, each within 3 minutes (408), so one account cannot block the uploads of
   everyone. Uploads stop when the disk of
   `FILES_DIR` has less than `FILES_MIN_FREE_MB` free.
@@ -579,7 +579,9 @@ section 12. Settings: docs/DEPLOYMENT.md "Uploaded files".
   `ENVIRONMENT` local, dev or test; on for dev in `deploy/environments/dev.env`), which also caps the quota at
   `FILES_DEMO_QUOTA_MB` and the retention at `FILES_DEMO_RETENTION_HOURS`.
 - **Deleting:** a delete marks the row and hides the file; 14 days later the janitor erases the
-  blob and then the row.
+  blob and then the row. The operator command `src.modules.files erase-deleted` erases them at
+  once, in batches under the janitor's lock; it gives up the 14 days in which an older database
+  dump still finds its files (docs/CONTRACT.md section 5).
 - **The `files-janitor` loop** (hourly, after the pattern of `auth/cleanup.py`): marks files past
   `delete_after`, erases what is past `purge_after` (at most 500 blobs a round, each blob and
   then the rows, while its transaction still holds the lock),

@@ -112,6 +112,10 @@ Every error has the same JSON body (`ErrorResponse` in the contract):
 - **`413` with an empty body** comes from the edge proxy of the deployed environments: a request
   body over 1 MB (more only on upload routes, docs/API.md section 0). It has no `error_code`;
   treat a bare `413` as "too large" and never parse its body. Normal forms never get near it.
+- **`429 RATE_LIMITED`** always carries `retry_after_seconds` (and the `Retry-After` header), and
+  usually a `reason` that names the limit. Every limit is in one table, docs/API.md section 0 "All
+  limits". Show when it is possible again; never retry automatically except for `reason: BUSY`
+  (one file, after the wait).
 - **`500 INTERNAL_SERVER_ERROR`** carries `trace_id`. Show it in the error message ("Error code:
   …"), so a report can be matched to the backend logs. Every response also has an `X-Trace-Id`
   header; log it with failed requests.
@@ -1005,3 +1009,23 @@ A link to another site (the Telegram deep link `https://t.me/...`) is a navigati
 limited. Anything else from outside (a web font or an icon set from a CDN, a map, an analytics
 script, an inline style or script) is blocked by the browser and shows as a CSP error in the
 console: ask the backend for a change of the policy first, as a task in `tasks/backend/`.
+
+## 29. Limits against flooding (backend task 018)
+
+New `429 RATE_LIMITED` answers, each with `retry_after_seconds` and a `reason` (docs/API.md
+section 0 "All limits"). Keep the text the person wrote, so it can be sent after the wait:
+
+| Where | `reason` | Limit | Suggested text |
+| :--- | :--- | :--- | :--- |
+| `POST /communication/posts` | `POST_LIMIT` | 10 posts an hour, 30 a day per author (never an emergency) | "You have posted a lot; try again in {time}" |
+| `POST /communication/posts/{id}/comments` | `COMMENT_LIMIT` | 10 comments a minute, 60 an hour | "Too many comments at once; try again in {time}" |
+| `POST /meters/readings` | `READING_CHANGES` | a resident changes one reading 10 times a day | "This reading was changed many times today; try again in {time}" |
+| `PUT /governance/polls/{id}/ballot` | `BALLOT_CHANGES` | one person changes a ballot 10 times a day | "You changed your answer many times today; try again in {time}" |
+| photo and document uploads | `FAILED_ATTEMPTS` | 20 failed uploads a day per account | "Too many uploads failed today; try again in {time}" |
+
+- **History of a reading in pages:** `GET /meters/readings/{id}/history` takes `limit` (1 to 200,
+  default 50) and `offset`, and answers with `total`; load more while `entries` so far are fewer
+  than `total`.
+- **Threads notify less outside the app:** of what residents write, a person gets at most one
+  e-mail, Telegram message or push per apartment in 15 minutes, of what the board writes one per
+  thread; the bell and the feed still show every message.

@@ -105,7 +105,7 @@ it cannot within 30 s it stops with an error, and the container exits (Docker re
 ## 5. Operator commands
 
 Run inside the backend (`docker exec aap-<env>-backend-1 python -m ...`; `docker exec -i` when a
-command reads standard input). Their options and texts: docs/API.md sections 1 and 7.
+command reads standard input). Their options and texts: docs/API.md sections 1, 7 and 12.
 
 | Command | Result with `--json` |
 | :--- | :--- |
@@ -115,6 +115,7 @@ command reads standard input). Their options and texts: docs/API.md sections 1 a
 | `src.modules.auth test-mail` | `{"chairmen", "sent"}`: one test e-mail to each active chairman |
 | `src.app.filling building-template --out <file> ...` | `{"file", "apartments", "apartment_meters", "building_meters", "left_out": [{"number", "reason"}]}` |
 | `src.app.filling import-building --file <csv or -> [--dry-run]` | `{"dry_run", "apartments", "parking_spaces", "garages", "apartment_meters", "building_meters", "areas_rounded"}` |
+| `src.modules.files erase-deleted` | `{"erased"}`: every deleted file erased now instead of 14 days after its deletion (docs/API.md section 12). Refused (1) while read-only; 3 while the hourly clean-up runs, after erasing what it could: run it again. **Run it only after a complete backup, never while one runs**: a database dump older than the erasing still lists files as live that were deleted after it, and restoring that dump alone no longer finds them on the disk; restore the files of the same run with it |
 | `src.core.operating status \| read-only-on \| read-only-off \| maintenance-set --starts-at --ends-at \| maintenance-clear` | the operating mode after the command (section 8) |
 | `src.app.stats` | the statistics of the installation, an object with its own `"schema": "stats/1"`: sizes, mail and translation volumes, the outbox, and counts of accounts and of actions per UTC month, never data about a person (docs/API.md section 17). Read-only; exit codes 0, 5 and 12 only |
 
@@ -123,9 +124,9 @@ command reads standard input). Their options and texts: docs/API.md sections 1 a
 | Code | Meaning | `error.code` |
 | :--- | :--- | :--- |
 | 0 | done (`create-chairman` also when its e-mail failed: the invitation exists) | |
-| 1 | refused by the state of the installation (a building exists, an active chairman without `--force`, no chairman to mail, ...) | `REFUSED` |
+| 1 | refused by the state of the installation (a building exists, an active chairman without `--force`, no chairman to mail, read-only for `erase-deleted`, ...) | `REFUSED` |
 | 2 | invalid input: an option's value or a file | `INVALID_INPUT` |
-| 3 | an outside service does not answer usably (the register; the mail server for `test-mail`) | `UNAVAILABLE` |
+| 3 | an outside service does not answer usably (the register; the mail server for `test-mail`), or the clean-up of files holds its lock (`erase-deleted`) | `UNAVAILABLE` |
 | 4 | not set up for it: no register provider of the country, no e-mail plugin, demo mode without mail, or settings that are invalid or incomplete (the reason on standard error) | `NOT_CONFIGURED` |
 | 5 | failed unexpectedly; the traceback is on standard error | `FAILED` |
 | 12 | no database connection within 10 s | `DATABASE_UNREACHABLE` |

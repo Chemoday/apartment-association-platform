@@ -29,6 +29,7 @@ All errors share one JSON shape, `{"error_code": "...", "message": "...", ...ext
 | 405 | `METHOD_NOT_ALLOWED` | The route exists but not for this HTTP method |
 | 413 | `REQUEST_TOO_LARGE` | The request body is larger than the backend's limit for the route (`max_bytes`; "Request body limits" below) |
 | 422 | `VALIDATION_ERROR`, `READING_BELOW_PREVIOUS`, `REASON_REQUIRED`, `ESTIMATE_OUT_OF_RANGE`, `INVALID_TARGET`, `INVALID_AUTHOR_APARTMENT`, `APARTMENT_HAS_NO_RESIDENTS`, `PREFERENCE_MANDATORY`, `INVALID_DEADLINE`, `POLL_HAS_NO_ELECTORATE`, `INVALID_ANSWER`, `INVALID_LOCATION`, `INVALID_DUPLICATE` | Invalid input; for `VALIDATION_ERROR` the details are in `errors` (at most the first 50). Free-text fields reject control characters, e.g. NUL |
+| 429 | `RATE_LIMITED` | A limit of the table "All limits" below: `retry_after_seconds` in the body and the `Retry-After` header say when to try again; `reason`, where the section names one, says which limit |
 | 500 | `INTERNAL_SERVER_ERROR` | Unhandled error; the body carries `trace_id` |
 | 503 | `READ_ONLY` | The installation is read-only for maintenance (section 18): every write is refused, except signing in and out; reads work |
 | 503 | `SERVICE_BUSY` | The server is overloaded for a moment (no database connection came free, or a statement or lock wait ran past its time limit); `retry_after_seconds` and the `Retry-After` header say when to try again. Past the server's limit of requests at once, a request gets a bare `503` with a plain-text body instead, like the edge's bare `413` |
@@ -87,6 +88,63 @@ Section 14 (the building chat) adds `CHAT_DISABLED` (409) and reuses `FORBIDDEN`
 Section 15 (translation of user content, epic E15) adds `OWN_CONTENT`, `TRANSLATION_DISABLED` (403), `SOURCE_NOT_FOUND` (404), `NOTHING_TO_TRANSLATE`, `TEXT_TOO_LONG` (422) and `AI_UNAVAILABLE` (503), and reuses `RATE_LIMITED` (429).
 
 Section 1 ("Building register facts", epic E12) adds `REGISTRY_NOT_ENABLED`, `REGISTRY_BUILDING_NOT_FOUND` (404), `NO_REGISTRY_PROPOSAL` (409) and `REGISTRY_UNAVAILABLE` (503).
+
+### All limits
+
+Every limit that a person, an apartment or the installation can reach, in one table (owner
+decision, backend task 018). They live in three places, by who may change them:
+
+- **code**: a constant against abuse, changed only by a release (the file named);
+- **server**: a setting of the installation (`.env`, docs/DEPLOYMENT.md), set by its operator for
+  its hardware and package;
+- **building**: a building setting the chairman changes (section 9), within its bounds.
+
+A limit counted in a window is a **sliding** window: the oldest counted action leaves it after the
+window, and `retry_after_seconds` says when. The section of each row has the details.
+`tests/core/test_limits_table.py` fails when a limit (a name with `PER_`, or a `_COOLDOWN`) is not
+in this table with its file and value.
+
+| Limit | Value | Counts | Kind | File | Section |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `LINKS_PER_EMAIL_AND_IP_PER_HOUR` | 5 | sign-in links asked per address and IP per hour (silent) | code | `src/modules/auth/policies.py` | 7 |
+| `LINKS_PER_EMAIL_PER_DAY` | 20 | sign-in links asked per address per day (silent) | code | `src/modules/auth/policies.py` | 7 |
+| `LINKS_PER_IP_PER_HOUR` | 20 | sign-in links asked per IP per hour (silent) | code | `src/modules/auth/policies.py` | 7 |
+| `REDEEMS_PER_IP_PER_HOUR` | 20 | link redeem attempts per IP per hour | code | `src/modules/auth/policies.py` | 7 |
+| `INVITATIONS_PER_INVITER_PER_HOUR` | 10 | invitations and resends per inviter per hour | code | `src/modules/auth/policies.py` | 7 |
+| `PASSWORD_FAILURES_PER_EMAIL_AND_IP` | 5 | wrong passwords per address and IP in a day, then a growing delay | code | `src/modules/auth/policies.py` | 7 |
+| `PASSWORD_FAILURES_PER_IP` | 30 | wrong passwords per IP in a day, then a growing delay | code | `src/modules/auth/policies.py` | 7 |
+| `PASSWORD_FAILURES_PER_EMAIL_PER_DAY` | 100 | wrong passwords per address in a day, then only an e-mail link signs in | code | `src/modules/auth/policies.py` | 7 |
+| `JOINS_PER_IP_PER_HOUR` | 20 | lookups and submits of the public join page per IP per hour | code | `src/modules/auth/policies.py` | 7 |
+| `BULK_INVITATIONS_PER_APARTMENT_PER_DAY` | 2 | bulk invitations per apartment in 24 hours | code | `src/modules/auth/invitations/bulk.py` | 7 |
+| `MAX_APARTMENTS_PER_ISSUE` | 2000 | apartments in one issue of join codes | code | `src/modules/auth/schemas.py` | 7 |
+| `AUTH_INVITATION_MAILS_PER_HOUR` | 30 | invitation e-mails the queue sends per installation per hour | server | `src/core/config.py` | 7 |
+| `MAX_TENANTS_PER_APARTMENT` | 3 | active tenants plus pending tenant invitations per apartment | server | `src/core/config.py` | 7 |
+| `CONTACTS_PER_BUILDING` | 50 | service contacts of a building | code | `src/modules/property/schemas.py` | 1 |
+| `REGISTRY_CALLS_PER_DAY` | 10 | calls to the public building register per installation and UTC day | server | `src/core/config.py` | 1 |
+| `MAX_METERS_PER_TYPE` | 4 | meters of one type per apartment in a building template | code | `src/app/filling/draft.py` | 1 |
+| `READING_CHANGES_PER_METER_PER_DAY` | 10 | a resident's changes of one reading in 24 hours (`reason: READING_CHANGES`); board corrections are not limited | code | `src/modules/meters/policies.py` | 2 |
+| `POSTS_PER_HOUR` | 10 | posts of one author per hour (`reason: POST_LIMIT`); emergencies are not limited | code | `src/modules/communication/policies.py` | 4 |
+| `POSTS_PER_DAY` | 30 | posts of one author in 24 hours (`reason: POST_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
+| `COMMENTS_PER_MINUTE` | 10 | comments of one author per minute (`reason: COMMENT_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
+| `COMMENTS_PER_HOUR` | 60 | comments of one author per hour (`reason: COMMENT_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
+| `THREAD_NOTICE_COOLDOWN` | 15 minutes | external notices (e-mail, Telegram, push) of one apartment thread per person; the feed keeps every message | code | `src/modules/notifications/policies.py` | 6 |
+| `LINK_CODES_PER_HOUR` | 5 | Telegram link codes per user per hour | code | `src/modules/notifications/policies.py` | 6 |
+| `LINK_ATTEMPTS_PER_HOUR` | 10 | Telegram link attempts per chat per hour | code | `src/modules/notifications/policies.py` | 6 |
+| `MAX_PUSH_DEVICES` | 10 | active push devices per user | code | `src/modules/notifications/policies.py` | 6 |
+| `BALLOT_CHANGES_PER_POLL_PER_DAY` | 10 | one person's changes of a ballot in 24 hours (`reason: BALLOT_CHANGES`) | code | `src/modules/governance/policies.py` | 8 |
+| `MAX_VALUES_PER_REQUEST` | 50 | building settings changed in one request | code | `src/modules/building_settings/service.py` | 9 |
+| `REPORTS_PER_APARTMENT_PER_DAY` | 3 | issue reports per apartment in 24 hours (`issues.reports_per_apartment_per_day`, 1 to 20) | building | `src/modules/issues/settings.py` | 10 |
+| `URGENT_PER_APARTMENT_PER_DAY` | 1 | urgent issue reports per apartment in 24 hours (`issues.urgent_per_apartment_per_day`, 1 to 5) | building | `src/modules/issues/settings.py` | 10 |
+| `MAX_PHOTOS_PER_ISSUE` | 3 | photos of one issue | code | `src/modules/issues/policies.py` | 10 |
+| `FILES_USER_MB_PER_DAY` | 20 | megabytes of photos one resident stores in 24 hours (`reason: DAILY_LIMIT`) | server | `src/core/config.py` | 12 |
+| `FILES_QUOTA_MB` | 2048 | the room of an association for files | server | `src/core/config.py` | 12 |
+| `MAX_BODIES_PER_USER` | 2 | uploads of one account received and re-encoded at once (`reason: BUSY`) | code | `src/modules/files/service.py` | 12 |
+| `FAILED_UPLOADS_PER_DAY` | 20 | failed uploads of one account in 24 hours (`reason: FAILED_ATTEMPTS`) | code | `src/modules/files/service.py` | 12 |
+| `PER_MINUTE` | 10 | chat messages of one person per minute | code | `src/modules/chat/policies.py` | 14 |
+| `PER_HOUR` | 60 | chat messages of one person per hour | code | `src/modules/chat/policies.py` | 14 |
+| `AI_TRANSLATION_USER_CALLS_PER_HOUR` | 30 | translations one person asks for per hour (`reason: USER_HOURLY`) | server | `src/core/config.py` | 15 |
+| `AI_TRANSLATION_USER_CHARS_PER_DAY` | 20000 | characters translated for one person per day (`reason: USER_DAILY`) | server | `src/core/config.py` | 15 |
+| `AI_TRANSLATION_CHARS_PER_MONTH` | 0 | characters translated per installation and month, 0 for none (`reason: INSTALLATION_MONTHLY`) | server | `src/core/config.py` | 15 |
 
 ### Author badge rules (`property.policies.format_author_badge`)
 | `privacy_display_mode` | With apartment | Without apartment context |
@@ -865,6 +923,7 @@ Who may submit, and in which period status:
   `reason`, and a co-resident cannot overwrite it.
 - **Board corrections stay.** A resident cannot overwrite a reading the board set (`409 READING_SET_BY_BOARD`), even after the period is reopened. Replacing an `AUTO_ESTIMATED` reading is allowed.
 - **No rewriting history.** A reading cannot change once a later period already has a reading for that meter (`409 LATER_READING_EXISTS`), because that period's `previous_value` snapshot would silently break.
+- **A bounded number of changes.** A resident changes one reading at most 10 times in 24 hours (`READING_CHANGES_PER_METER_PER_DAY`, section 0 "All limits"); the first entry is no change, and each person of the apartment has their own 10: each change is a row of its history that is never deleted. The next one is `429 RATE_LIMITED` with `reason: READING_CHANGES` and `retry_after_seconds`. Sending the same value again changes nothing and is never refused; a board change is never limited.
 - **Replaced meters.** An inactive (replaced) meter only accepts board corrections of a reading it already has in that period.
 - **No-op.** Re-submitting exactly what is stored is a no-op: no audit row, no event. "Exactly" means the same value, previous value, delta, source, anomaly flag and submitter, and no new `reason`. Otherwise the full path runs, e.g. the board confirming an estimate with the same value.
 - `previous_value` is the meter's reading in the latest earlier period, or `initial_value` if there is none; when the meter has neither, see "A meter without a start".
@@ -1033,7 +1092,8 @@ Transitions period status (OPEN_FOR_RESIDENTS ↔ REVIEW_BY_BOARD ↔ LOCKED).
 Returns chronological audit trail from meters_reading_logs.
 - Visible to `CHAIRMAN`, `BOARD` and `ACCOUNTANT`, and to members of the meter's apartment for a reading of a period they may see (see "Which periods a member sees" below). Anyone else gets `404 READING_NOT_FOUND`.
 - The actor is shown only as a masked author badge (`null` for the system), never as a name or user id.
-- Response: `{"reading_id", "meter_id", "period_code", "entries": [{"changed_at", "old_value", "new_value", "source", "reason", "changed_by": {"display_label", "role_badge"} | null}]}`.
+- In pages, oldest first: `limit` (1 to 200, default 50) and `offset` (default 0); `total` is the number of all changes of the reading (backend task 018).
+- Response: `{"reading_id", "meter_id", "period_code", "entries": [{"changed_at", "old_value", "new_value", "source", "reason", "changed_by": {"display_label", "role_badge"} | null}], "total"}`.
 
 ### `GET /api/v1/meters/apartments/{apartment_id}/readings`
 The reading history of one apartment across periods (epic E8, task P1): the apartment card of the
@@ -1318,6 +1378,10 @@ Creates a post. Response `201 Created` with the post object.
   - a `FORUM_TOPIC` is `ALL_BUILDING`, `ALL_OBJECTS` or `KINDS` (not an entrance or a list);
   - an `APARTMENT_THREAD` must be `APARTMENT_LIST` with exactly one apartment.
 - Creating an `EMERGENCY` emits `EmergencyAlertPublished` after the request commits.
+- **At most 10 posts an hour and 30 in 24 hours per author** (`POSTS_PER_HOUR`, `POSTS_PER_DAY`,
+  section 0 "All limits"): each post may notify people. The next one is `429 RATE_LIMITED` with
+  `reason: POST_LIMIT` and `retry_after_seconds`. An `EMERGENCY` is never held back, and neither is
+  what the maintenance calendar publishes (section 11).
 
 ### `GET /api/v1/communication/posts/{post_id}?comments_limit=200&comments_offset=0`
 The post object plus one page of `comments`, oldest first: `[{"id", "post_id", "body", "author_badge", "is_mine", "created_at", "edited_at", "hidden_at", "hidden_reason"}]`. A hidden comment keeps its place; for everyone but its author and the board its `body` and `hidden_reason` are `null` (see "Hiding by the board"). `comments_limit` 1..500 (default 200), `comments_offset` 0..100000; `comments_count` is always the total. A post not visible to the caller is `404 POST_NOT_FOUND`.
@@ -1333,6 +1397,7 @@ Moderation: deletes a forum topic or a board topic together with its comments, f
 ### `POST /api/v1/communication/posts/{post_id}/comments`
 Request: `{"body": "Good idea!", "author_apartment_id": null}`. Response `201 Created` with the comment object.
 - The post must be visible to the caller (`404 POST_NOT_FOUND`), have `comments_enabled` (`409 COMMENTS_DISABLED`) and not be hidden (`409 POST_HIDDEN`).
+- **At most 10 comments a minute and 60 an hour per author**, over all posts (`COMMENTS_PER_MINUTE`, `COMMENTS_PER_HOUR`): the next one is `429 RATE_LIMITED` with `reason: COMMENT_LIMIT` and `retry_after_seconds`.
 
 ### Editing your own posts and comments
 Authors fix their own words; the edit is visible (`edited_at`), and nobody is notified again.
@@ -1510,8 +1575,13 @@ The owner of Apt 14 also owns parking space `1` (`APARTMENT_ONLY` on both): one 
 - **Messages between the board and an apartment** follow the thread's visibility rule (section 4)
   twice: when the event is processed, and right before an external message is sent (someone who
   meanwhile moved out or left the board is skipped with `SUBJECT_NOT_FOUND`). Every message
-  notifies, there is no "one until read". The texts never contain the subject, the message or the
-  author: "New message from the board", "New message in your apartment's conversation with the
+  reaches the feed, there is no "one until read"; outside the app (e-mail, Telegram, push) at
+  most one notice per person goes out in 15 minutes (`THREAD_NOTICE_COOLDOWN`, section 0 "All
+  limits", backend task 018). A resident's message is held back by any notice of the apartment's
+  threads, so opening new threads never floods a mailbox. A message of the board is held back only
+  by the board's own notice in the same thread: residents never delay it, and each new thread of
+  the board goes out. A notice that failed or was skipped does not count. The texts never
+  contain the subject, the message or the author: "New message from the board", "New message in your apartment's conversation with the
   board" (a co-resident wrote) and, for the board, "New message from apartment 14". WebPush
   collapses the messages of one thread into the latest one (the collapse key is the post).
   An in-app notification stays in the feed after its recipient lost access to the thread; opening
@@ -2999,12 +3069,18 @@ Answers, or replaces the caller's unit's answer; the last answer counts. Respons
 - Every version is kept (history for official decisions later) and never shown; the same
   person sending the same answers again changes nothing and adds no version (another member of
   the apartment confirming them does add one).
+- One person changes a ballot at most 10 times in 24 hours (`BALLOT_CHANGES_PER_POLL_PER_DAY`,
+  section 0 "All limits"; the first answer is no change): the next change is `429 RATE_LIMITED` with
+  `reason: BALLOT_CHANGES` and `retry_after_seconds`. Sending the same answers again is never
+  refused.
 - `answers` in `my_ballots` follow the order of the questions, and `option_ids` the order of the
   options.
 
 ### `GET /api/v1/governance/polls/{poll_id}/results`
 Totals of a poll (task V2): the board at any time after opening (live while the poll is open),
-everyone else who sees the poll after it closed (a tenant also for an owners-only poll).
+everyone else who sees the poll after it closed (a tenant also for an owners-only poll). The
+totals of a closed poll never change: they are computed at the first read after closing and kept
+(backend task 018).
 ```json
 {
   "poll_id": "uuid",
@@ -3640,12 +3716,21 @@ section 10.*
   chairman and the board (who document issues for everyone) and documents (section 13, uploaded
   by staff) are bounded by the quota only.
 - **A busy server** (too many uploads at the same moment, or more than 2 of one account at
-  once): `429 RATE_LIMITED` with `retry_after_seconds` and `reason: BUSY`; retry that one file
-  later.
+  once, counted until a photo is re-encoded): `429 RATE_LIMITED` with `retry_after_seconds` and
+  `reason: BUSY`; retry that one file later.
 - **A body must arrive within 3 minutes** (also the edge's limit), else `408 UPLOAD_TIMEOUT`.
-- **Deleting frees room at once.** Deleted files wait 14 days before they are erased; together
-  they may use at most the quota once more, beyond that uploads wait (`507
-  STORAGE_QUOTA_EXCEEDED`, `reason: DELETIONS_PENDING`).
+- **Failed uploads count** (backend task 018): an upload that fails by the client's doing (`400
+  UPLOAD_INTERRUPTED`, `408 UPLOAD_TIMEOUT`, `413 FILE_TOO_LARGE` of a body longer than it
+  declared, `415
+  UNSUPPORTED_MEDIA_TYPE`, `422 INVALID_IMAGE` or `IMAGE_TOO_LARGE`) is recorded, and after 20 in
+  24 hours (`FAILED_UPLOADS_PER_DAY`) the account's uploads wait: `429 RATE_LIMITED` with
+  `retry_after_seconds` and `reason: FAILED_ATTEMPTS`. `BUSY` never counts.
+- **Deleting frees room at once.** Deleted files wait 14 days before they are erased; the deleted
+  files of photos, and those of documents, may each use at most their own room once more, beyond
+  that uploads of that kind wait (`507 STORAGE_QUOTA_EXCEEDED`, `reason: DELETIONS_PENDING`), so
+  deleted photos never block documents. The operator can erase every deleted file at once with
+  `python -m src.modules.files erase-deleted` (docs/CONTRACT.md section 5); it refuses while the
+  installation is read-only (section 18).
 - **Demo mode:** uploads only where the server allows them (dev), with a small quota, and files
   are deleted after about a day; elsewhere `403 UPLOADS_DISABLED`.
 
@@ -3664,9 +3749,11 @@ How much of the association's quota its files use:
 }
 ```
 - `used_bytes` counts the live files, which is what the quota counts: deleting a file frees its
-  room at once. `pending_deletion_bytes` are deleted files not erased yet (within 14 days); they
-  may add up to at most the quota, beyond that uploads wait for the erasing (`507
-  STORAGE_QUOTA_EXCEEDED` with `reason: DELETIONS_PENDING`). `used_percent` is rounded down.
+  room at once. `pending_deletion_bytes` are deleted files not erased yet (within 14 days); those
+  of each category may add up to at most the `limit_bytes` of that category, beyond that its
+  uploads wait for the erasing (`507 STORAGE_QUOTA_EXCEEDED` with `reason: DELETIONS_PENDING`).
+  Together they can therefore be more than `quota_bytes`: with the live files the disk holds at
+  most about 2.75 times the quota. `used_percent` is rounded down.
 - `categories`: the bytes of each class and the most it may fill (photos 80% of the quota,
   documents everything except the reserve for official votes). More categories come with later
   tasks.
@@ -3692,7 +3779,7 @@ How much of the association's quota its files use:
 | 422 | `INVALID_IMAGE` | A JPEG that cannot be decoded (cut off, broken), or one built like no camera writes it: more than 64 segments or 512 KB of metadata before the image, or more than 32 scans |
 | 422 | `IMAGE_TOO_LARGE` | Longer than 2560 px on an edge (`max_edge_px` in the body); scale it first |
 | 422 | `VALIDATION_ERROR` | A malformed `Idempotency-Key` |
-| 429 | `RATE_LIMITED` | The daily limit of the user, or the server is busy (`retry_after_seconds`, `Retry-After`) |
+| 429 | `RATE_LIMITED` | The daily limit of the user (`DAILY_LIMIT`), too many failed uploads (`FAILED_ATTEMPTS`), or the server is busy (`BUSY`); `retry_after_seconds`, `Retry-After` |
 | 507 | `STORAGE_QUOTA_EXCEEDED` | `reason: QUOTA`: the room of `category` (`photos` or `documents`) is full; `reason: DELETIONS_PENDING`: too many deleted files still wait to be erased |
 | 507 | `STORAGE_LOW_DISK` | The server's disk is nearly full |
 
