@@ -77,8 +77,9 @@ def test_no_module_imports_the_models_of_another_module() -> None:
 
 # What a module offers the others (docs/ARCHITECTURE.md section 2). A service that grew into a
 # package offers only what its `__init__.py` lists in `__all__`; its files stay private. A plain
-# file offers what it defines. A name with a leading underscore is never offered. Not covered:
-# reaching a private part through an attribute (`import src.modules.x.service`, then `.common`).
+# file offers what it defines. A name with a leading underscore is never offered. Reaching a
+# private part through an attribute (`import src.modules.x.service`, then `.common`) is refused
+# with every plain `import src...` (test_imports_are_absolute_and_name_the_module_they_use).
 PUBLIC_FILES = ("service", "schemas", "events")
 
 
@@ -149,6 +150,49 @@ def test_imports_are_absolute_and_name_the_module_they_use() -> None:
                 node.level > 0 or node.module in ("src", "src.modules")
             ):
                 wrong.append(f"{path.relative_to(SRC).as_posix()}:{node.lineno}")
+            # `import src.modules.meters` and then `src.modules.meters.models.X` reads the same
+            # way past the checks (task 014, audit H-10): a project import always names its parts.
+            if isinstance(node, ast.Import) and any(
+                _under(alias.name, "src") for alias in node.names
+            ):
+                wrong.append(f"{path.relative_to(SRC).as_posix()}:{node.lineno}")
+    assert wrong == []
+
+
+DATABASE_LAYERS = ("sqlalchemy", "asyncpg", "src.core.database")
+
+
+def _database_layer(name: str) -> bool:
+    """The database, its driver, the engine of core, or the ORM models of any module."""
+    return (
+        any(_under(name, layer) for layer in DATABASE_LAYERS)
+        or name.endswith(".models")
+        or ".models." in name
+    )
+
+
+def test_plugins_have_no_database_access() -> None:
+    """docs/ARCHITECTURE.md section 2: plugins get plain DTOs and never touch the database."""
+    wrong = [
+        f"{path.relative_to(SRC).as_posix()}: {name}"
+        for path in _files("plugins")
+        for name in _imports(path)
+        if _database_layer(name)
+    ]
+    assert wrong == []
+
+
+def test_policies_are_pure_python_without_the_database() -> None:
+    """docs/ARCHITECTURE.md section 1: `policies.py` holds pure rules, unit-tested without a
+    database: no SQLAlchemy, no session, no database layer of core."""
+    policies = sorted(SRC.rglob("policies.py"))
+    wrong = [
+        f"{path.relative_to(SRC).as_posix()}: {name}"
+        for path in policies
+        for name in _imports(path)
+        if _database_layer(name)
+    ]
+    assert len(policies) > 5  # a wrong path would make the check pass on nothing
     assert wrong == []
 
 

@@ -74,7 +74,6 @@ def scheduler_settings(smtp_server: SmtpServer) -> Settings:
 @pytest.fixture
 def app(span_exporter: InMemorySpanExporter, scheduler_settings: Settings) -> FastAPI:
     app = create_app(scheduler_settings)
-    app.dependency_overrides[get_settings] = lambda: scheduler_settings
     return app
 
 

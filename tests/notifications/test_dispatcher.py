@@ -68,7 +68,6 @@ def email_settings(smtp_server: SmtpServer) -> Settings:
 def app(span_exporter: InMemorySpanExporter, email_settings: Settings) -> FastAPI:
     """This module's app: demo mode off, the e-mail plugin on, pointed at the test server."""
     app = create_app(email_settings)
-    app.dependency_overrides[get_settings] = lambda: email_settings
     return app
 
 

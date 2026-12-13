@@ -200,6 +200,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    given = settings is not None
     settings = settings or get_settings()
     configure_logging(level=settings.LOG_LEVEL, json_logs=settings.LOG_JSON)
 
@@ -216,6 +217,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if docs else None,
     )
     app.state.settings = settings
+    if given:
+        # What routes read through Depends(get_settings) follows an app built with its own
+        # settings (tests, tools), not the process environment (task 014: its demo-mode check
+        # followed the environment). Code that calls get_settings() itself still reads the
+        # environment; on a real installation the app is built from it, so both agree.
+        app.dependency_overrides[get_settings] = lambda: settings
     # One event bus per app instance: handlers subscribed here never leak into another app.
     app.state.event_bus = InMemoryEventBus()
     register_exception_handlers(app)

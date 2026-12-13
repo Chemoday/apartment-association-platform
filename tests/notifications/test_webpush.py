@@ -116,7 +116,6 @@ def push_service(monkeypatch: pytest.MonkeyPatch) -> FakePushService:
 @pytest.fixture
 def app(span_exporter: InMemorySpanExporter, webpush_settings: Settings) -> FastAPI:
     app = create_app(webpush_settings)
-    app.dependency_overrides[get_settings] = lambda: webpush_settings
     return app
 
 

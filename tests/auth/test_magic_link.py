@@ -53,7 +53,6 @@ def mail_settings(smtp_server: SmtpServer) -> Settings:
 @pytest.fixture
 def app(mail_settings: Settings) -> FastAPI:
     app = create_app(mail_settings)
-    app.dependency_overrides[get_settings] = lambda: mail_settings
     return app
 
 

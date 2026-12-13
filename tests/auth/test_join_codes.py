@@ -16,7 +16,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.config import Settings, get_settings
+from src.core.config import Settings
 from src.main import create_app
 from src.modules.auth.join import delete_old_join_rows
 from src.modules.auth.models import AuthJoinCode, AuthJoinDecision, AuthJoinRequest
@@ -410,7 +410,6 @@ async def test_undecided_requests_expire_and_old_codes_go(
 async def test_join_codes_do_not_exist_in_demo_mode(mail_settings: Settings) -> None:
     demo = Settings(**{**mail_settings.model_dump(), "DEMO_MODE_ENABLED": True})
     demo_app = create_app(demo)
-    demo_app.dependency_overrides[get_settings] = lambda: demo
     async with AsyncClient(transport=ASGITransport(app=demo_app), base_url="https://test") as c:
         for method, path, body in (
             ("post", "/join/lookup", {"join_code": "K7QF-M3TX-9R"}),
@@ -552,7 +551,6 @@ async def test_the_board_reads_decisions_and_demo_mode_hides_the_chairman_routes
 
     demo = Settings(**{**mail_settings.model_dump(), "DEMO_MODE_ENABLED": True})
     demo_app = create_app(demo)
-    demo_app.dependency_overrides[get_settings] = lambda: demo
     async with AsyncClient(transport=ASGITransport(app=demo_app), base_url="https://test") as c:
         response = await c.get(f"{API}/join-requests")  # no sign-in at all
         assert (response.status_code, response.json()["error_code"]) == (404, "NOT_FOUND")
