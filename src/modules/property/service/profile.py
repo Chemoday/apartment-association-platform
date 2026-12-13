@@ -45,6 +45,7 @@ class ProfileService:
                     User.building_id,
                     User.building_role,
                     User.is_active,
+                    User.close_due_at,
                     ApartmentMembership,
                     Apartment,
                 )
@@ -79,6 +80,7 @@ class ProfileService:
                 m.privacy_display_mode for m in memberships
             ),
             memberships=tuple(memberships),
+            awaiting_erasure=first.close_due_at is not None,
         )
 
     async def get_me(self, current_user: CurrentUserDTO) -> MeResponse:

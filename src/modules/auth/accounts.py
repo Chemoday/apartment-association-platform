@@ -23,7 +23,7 @@ from src.modules.auth.errors import (
     reauthentication_required,
     user_not_found,
 )
-from src.modules.auth.events import UserAccountClosed
+from src.modules.auth.events import UserAccountClosed, tell_board_of_role
 from src.modules.auth.invitations import InvitationService
 from src.modules.auth.models import AuthToken
 from src.modules.auth.passwords import delete_identities
@@ -196,9 +196,17 @@ class AccountService:
         """Change a role; USER for a person without a membership closes the account."""
         self._chairman(caller)
         person = await self._person(caller, user_id)
-        await self.memberships.set_building_role(
+        previous = await self.memberships.set_building_role(
             person.user_id, role, actor=caller.id
         )  # LAST_CHAIRMAN
+        tell_board_of_role(
+            self.outbox,
+            building_id=caller.building_id,
+            user_id=person.user_id,
+            previous_role=previous,
+            building_role=role,
+            changed_by=caller.id,
+        )
         closed = False
         if role == BuildingRole.USER:
             current = await self.profile.get_current_user(person.user_id)

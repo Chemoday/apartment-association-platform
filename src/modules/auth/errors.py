@@ -137,6 +137,14 @@ def not_confirmable_yet() -> DomainError:
     )
 
 
+def board_role_too_recent() -> DomainError:
+    return DomainError(
+        403,
+        "BOARD_ROLE_TOO_RECENT",
+        "Only someone who was on the board before this was proposed confirms it.",
+    )
+
+
 def not_owner_access() -> DomainError:
     return DomainError(
         409, "NOT_OWNER_ACCESS", "Only owner access needs a request; end it directly."

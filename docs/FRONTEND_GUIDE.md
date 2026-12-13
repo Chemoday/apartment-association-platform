@@ -916,12 +916,20 @@ Contract: docs/API.md section 12 (`GET /api/v1/files/usage`) and section 6
   created by their own invitation or join code within 72 hours; `409 UNDO_WINDOW_PASSED` hides it.
 - **The empty account:** `GET /property/me` with `account_close_due_at` set and no memberships:
   show only "Your access has ended. Your account will be closed on <date>. If this is a mistake,
-  contact the board." and the profile.
+  contact the board." and the profile. Read `/me` first: every other route that needs a sign-in
+  (the building, the notifications count, the dashboard ...) answers `403 FORBIDDEN` to such an
+  account (task 017); only `/me`, `PATCH /me/locale` and the account endpoints work.
 - **Errors:** `403 ACTOR_IS_PARTY` "You have this object yourself: another board member decides";
   `403 PROPOSER_NOT_ALLOWED` "The chairman decides this"; `409 END_REQUEST_PENDING` "A change is
   already pending for this person"; `409 END_REQUEST_STALE` "This changed meanwhile; reload";
-  `409 NOT_CONFIRMABLE_YET` "Another board member confirms this, or you after <date>"; `409
-  RESTORE_WINDOW_PASSED` "More than 14 days have passed".
+  `409 NOT_CONFIRMABLE_YET` "Not yet: the person is told by e-mail first" (for a second board
+  member, until e-mail 1 went out) or "Another board member confirms this, or you after <date>"
+  (the proposer); `403 BOARD_ROLE_TOO_RECENT` "Only someone who was on the board before this was
+  proposed confirms it"; `409 RESTORE_WINDOW_PASSED` "More than 14 days have passed".
+- **The notification `BOARD_ROLE_CHANGED`** (task 017): mandatory, on every channel; its params
+  are `user_id`, `previous_role` and `building_role` (no name): "A person's role changed from
+  <previous> to <role>", with a link to the membership log. The preferences matrix has 64 rows;
+  this one is locked like the emergency.
 - Never show who acted to the person concerned; names appear only on the board's pages.
 - **Shorter reading histories (O6):** a member's apartment readings and consumption chart start at
   the month before their membership started (`periods` is shorter); staff see every period. Do not

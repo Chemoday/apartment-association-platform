@@ -27,7 +27,7 @@ from src.core.domain_events import (
 )
 from src.core.event_bus import DomainEvent, EventOutbox, InMemoryEventBus
 from src.core.events_registry import EventRegistry, UnknownEventTypeError, get_event_registry
-from src.modules.auth.events import JoinRequestSubmitted, UserAccountClosed
+from src.modules.auth.events import BoardRoleChanged, JoinRequestSubmitted, UserAccountClosed
 from src.modules.communication.events import (
     ApartmentMessagePosted,
     CommentHidden,
@@ -52,6 +52,7 @@ from src.modules.meters.events import (
 from src.modules.meters.schemas import PeriodStatus, ReadingSource
 from src.modules.property.events import EnergyCertificateExpiring
 from src.modules.property.models import Building
+from src.modules.property.schemas import BuildingRole
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -179,6 +180,13 @@ def _samples() -> dict[str, DomainEvent]:
             request_id=uuid.uuid4(),
             apartment_id=uuid.uuid4(),
             apartment_number="14",
+        ),
+        "BoardRoleChanged": BoardRoleChanged(
+            building_id=building,
+            user_id=user,
+            previous_role=BuildingRole.USER,
+            building_role=BuildingRole.BOARD,
+            changed_by=uuid.uuid4(),
         ),
     }
 

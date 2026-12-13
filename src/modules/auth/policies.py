@@ -25,7 +25,7 @@ from src.modules.auth.schemas import (
     PasswordWeakness,
     StaffRole,
 )
-from src.modules.property.schemas import BoardMemberDTO, BuildingRole, Locale
+from src.modules.property.schemas import BOARD_ROLES, BoardMemberDTO, BuildingRole, Locale
 
 if TYPE_CHECKING:
     from src.plugins.registry import PluginRegistry
@@ -400,6 +400,7 @@ class ActorRule(StrEnum):
     ACTOR_IS_PARTY = "ACTOR_IS_PARTY"
     PROPOSER_NOT_ALLOWED = "PROPOSER_NOT_ALLOWED"
     NOT_CONFIRMABLE_YET = "NOT_CONFIRMABLE_YET"
+    BOARD_ROLE_TOO_RECENT = "BOARD_ROLE_TOO_RECENT"  # joined the board after the proposal
 
 
 def is_absent(last_active_at: datetime | None, now: datetime) -> bool:
@@ -434,15 +435,29 @@ def proposer_rule(
     return ActorRule.PROPOSER_NOT_ALLOWED
 
 
+def on_board_before(member: BoardMemberDTO, moment: datetime) -> bool:
+    """Whether the member already held their board role at `moment` (RT-04): a role given after a
+    proposal never confirms it, so a chairman cannot make the second pair of eyes themselves. A
+    role without a record in the log is older than the log, so it counts."""
+    return member.board_since is None or member.board_since < moment
+
+
 def other_confirmer_exists(
-    proposer: object, board: Sequence[BoardMemberDTO], parties: Collection[object], now: datetime
+    proposer: object,
+    board: Sequence[BoardMemberDTO],
+    parties: Collection[object],
+    now: datetime,
+    proposed_at: datetime,
 ) -> bool:
-    """Someone besides the proposer who could confirm: a board member who is no party and not
-    absent. An absent chairman does not count, or the board member who proposes in their place
-    could never get the change confirmed (it waits like a board of one instead); one who comes
-    back may still confirm."""
+    """Someone besides the proposer who could confirm: a board member who is no party, not
+    absent, and on the board before the proposal. An absent chairman does not count, or the board
+    member who proposes in their place could never get the change confirmed (it waits like a
+    board of one instead); one who comes back may still confirm."""
     return any(
-        m.user_id != proposer and m.user_id not in parties and not is_absent(m.last_active_at, now)
+        m.user_id != proposer
+        and m.user_id not in parties
+        and not is_absent(m.last_active_at, now)
+        and on_board_before(m, proposed_at)
         for m in board
     )
 
@@ -458,16 +473,23 @@ def confirm_rule(
     parties: Collection[object],
     now: datetime,
 ) -> ActorRule:
-    """A confirmer is a board member who is neither the proposer nor a party. When nobody else
-    qualifies (a board of one, or the others absent), the proposer confirms after 14 days and
-    only once the first e-mail to the subject went out (or the subject has no address)."""
-    if _member(board, caller) is None:
+    """A confirmer is a board member who is neither the proposer nor a party, was on the board
+    before the proposal, and confirms only once the first e-mail to the subject went out (or the
+    subject has no address): the person hears of it before anyone can end their access (RT-04).
+    When nobody else qualifies (a board of one, or the others absent), the proposer confirms
+    after 14 days, under the same e-mail rule."""
+    member = _member(board, caller)
+    if member is None:
         return ActorRule.FORBIDDEN
     if caller != proposer:
-        return ActorRule.ACTOR_IS_PARTY if caller in parties else ActorRule.OK
+        if caller in parties:
+            return ActorRule.ACTOR_IS_PARTY
+        if not on_board_before(member, proposed_at):
+            return ActorRule.BOARD_ROLE_TOO_RECENT
+        return ActorRule.OK if proposal_mail_done else ActorRule.NOT_CONFIRMABLE_YET
     if caller in parties and not proposer_is_party:
         return ActorRule.ACTOR_IS_PARTY
-    if other_confirmer_exists(proposer, board, parties, now):
+    if other_confirmer_exists(proposer, board, parties, now, proposed_at):
         return ActorRule.NOT_CONFIRMABLE_YET
     if now < proposed_at + BOARD_OF_ONE_WAIT or not proposal_mail_done:
         return ActorRule.NOT_CONFIRMABLE_YET
@@ -485,3 +507,10 @@ def reject_rule(
     if _member(board, caller) is None or caller == proposer:
         return ActorRule.FORBIDDEN
     return ActorRule.ACTOR_IS_PARTY if caller in parties else ActorRule.OK
+
+
+def is_board_change(previous_role: BuildingRole, building_role: BuildingRole) -> bool:
+    """A role given into or taken out of the board (task 017, RT-04): told to the whole board."""
+    return previous_role != building_role and (
+        previous_role in BOARD_ROLES or building_role in BOARD_ROLES
+    )

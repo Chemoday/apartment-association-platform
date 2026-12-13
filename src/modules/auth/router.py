@@ -284,9 +284,9 @@ def get_bulk_invitation_service(request: Request, session: DbSession) -> BulkInv
 
 
 def get_invitation_acceptance_service(
-    request: Request, session: DbSession
+    request: Request, session: DbSession, outbox: EventOutbox = Depends(get_event_outbox)
 ) -> InvitationAcceptanceService:
-    return InvitationAcceptanceService(session, request.app.state.settings)
+    return InvitationAcceptanceService(session, request.app.state.settings, outbox)
 
 
 def get_account_service(
@@ -734,7 +734,7 @@ async def end_requests(
 
 DECIDE_ERRORS = {
     **SIGNED_IN,
-    403: ["FORBIDDEN", "ACTOR_IS_PARTY"],
+    403: ["FORBIDDEN", "ACTOR_IS_PARTY", "BOARD_ROLE_TOO_RECENT"],
     404: ["END_REQUEST_NOT_FOUND"],
     409: ["END_REQUEST_STALE", "NOT_CONFIRMABLE_YET"],
 }

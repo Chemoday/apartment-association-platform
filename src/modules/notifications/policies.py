@@ -59,6 +59,9 @@ EVENT_SPECS: Mapping[NotificationEventType, EventSpec] = {
     _E.ENERGY_CERTIFICATE_EXPIRING: EventSpec(on=_APP_MAIL, daytime=True),
     # A person waits for the chairman: in the app and by e-mail (E13 R4c).
     _E.JOIN_REQUEST_SUBMITTED: EventSpec(on=_APP_MAIL, daytime=True),
+    # Who may end owner access changed: on every channel, and nobody on the board can switch it
+    # off, so no role is given or taken in silence (task 017, RT-04).
+    _E.BOARD_ROLE_CHANGED: EventSpec(on=_ALL, mandatory=True),
 }
 
 # Derived from EVENT_SPECS: the defaults matrix of the API, and the two sets the code asks.
@@ -219,6 +222,11 @@ def notice_published_key(post_id: uuid.UUID) -> str:
 def certificate_reminder_key(building_id: uuid.UUID, valid_until: date, threshold: int) -> str:
     """One per building, certificate and threshold (a redelivered event adds nothing)."""
     return f"energy_certificate:{building_id}:{valid_until.isoformat()}:{threshold}"
+
+
+def board_role_key(event_id: uuid.UUID) -> str:
+    """One per change of a board role (a redelivered event adds nothing)."""
+    return f"board_role:{event_id}"
 
 
 def join_request_key(request_id: uuid.UUID) -> str:

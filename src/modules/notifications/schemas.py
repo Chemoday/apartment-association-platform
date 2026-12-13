@@ -50,6 +50,8 @@ class NotificationEventType(StrEnum):
     # The energy certificate of the building passport expires (epic E12 X2b).
     ENERGY_CERTIFICATE_EXPIRING = "ENERGY_CERTIFICATE_EXPIRING"
     JOIN_REQUEST_SUBMITTED = "JOIN_REQUEST_SUBMITTED"  # epic E13 R4c
+    # A board role was given or taken (task 017, RT-04): to the whole board, never in silence.
+    BOARD_ROLE_CHANGED = "BOARD_ROLE_CHANGED"
 
 
 class DeliveryStatus(StrEnum):

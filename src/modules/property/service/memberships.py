@@ -253,15 +253,17 @@ class MembershipService:
 
     async def set_building_role(
         self, user_id: uuid.UUID, role: BuildingRole, *, actor: uuid.UUID | None
-    ) -> None:
-        """Change a building role; never leaves the building without an active chairman."""
+    ) -> BuildingRole | None:
+        """Change a building role; never leaves the building without an active chairman. Returns
+        the role it had, or None when nothing changed."""
         user = await self._lock_person(user_id)
         if user is None or not user.is_active:
-            return
+            return None
         if user.building_role == BuildingRole.CHAIRMAN and role != BuildingRole.CHAIRMAN:
             await self._ensure_another_chairman(user)
         if user.building_role == role:
-            return
+            return None
+        before = user.building_role
         user.building_role = role
         if role == BuildingRole.USER:
             user.last_active_at = None  # only staff activity is kept (epic E16)
@@ -269,6 +271,7 @@ class MembershipService:
             user.close_due_at = None  # a staff account is never erased for being empty
         await self.session.flush()
         await self._log_role(user, actor)
+        return before
 
     async def close_account(self, user_id: uuid.UUID, *, actor: uuid.UUID | None) -> bool:
         """End all memberships, deactivate the account and remove its personal data (GDPR).

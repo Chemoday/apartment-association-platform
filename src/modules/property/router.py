@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response
 
 from src.core.exceptions import AUTH_ERRORS, error_responses
-from src.core.security import get_current_user, require_building_roles
+from src.core.security import get_current_user, get_own_profile_user, require_building_roles
 from src.modules.property.policies import CARD_VIEWER_ROLES
 from src.modules.property.registry import BuildingRegistryService, get_building_registry_service
 from src.modules.property.schemas import (
@@ -50,7 +50,7 @@ Registry = Annotated[BuildingRegistryService, Depends(get_building_registry_serv
 
 @router.get("/me", response_model=MeResponse)
 async def get_me(
-    current_user: CurrentUserDTO = Depends(get_current_user),
+    current_user: CurrentUserDTO = Depends(get_own_profile_user),  # also an empty account
     service: ProfileService = Depends(get_profile_service),
 ) -> MeResponse:
     return await service.get_me(current_user)
@@ -63,7 +63,7 @@ async def get_me(
 )
 async def update_locale(
     body: LocaleUpdate,
-    current_user: CurrentUserDTO = Depends(get_current_user),
+    current_user: CurrentUserDTO = Depends(get_own_profile_user),  # also an empty account
     service: ProfileService = Depends(get_profile_service),
 ) -> LocaleUpdate:
     """Language of the caller's notifications sent outside the app; null = the instance default."""

@@ -260,6 +260,53 @@ async def test_a_resolved_email_follows_a_sent_alert_for_those_who_want_it(
     assert email["Subject"] == f"Resolved: {TITLE}"
 
 
+async def test_no_resolved_email_reaches_an_account_emptied_since_the_alert(
+    api_client: AsyncClient,
+    world: NotifWorld,
+    email_settings: Settings,
+    dispatcher: Dispatcher,
+    db_session: AsyncSession,
+    smtp_server: SmtpServer,
+) -> None:
+    """Task 017 (RT-10, epic E16 invariant 9): the alert reached Ivan; then someone else ended his
+    last membership. The "resolved" is not his any more: an empty account gets no notices."""
+    response = await api_client.put(
+        "/api/v1/notifications/preferences",
+        json={"preferences": [{"event_type": "EMERGENCY_RESOLVED", "channel": "email",
+                               "enabled": True}]},
+        headers=bearer(world.owner_14, email_settings),
+    )  # fmt: skip
+    assert response.status_code == 200, response.text
+    post_id, _ = await publish(api_client, world.chairman, email_settings)
+    await dispatcher.tick()
+    smtp_server.messages.clear()
+    now = datetime.now(UTC)
+    await db_session.execute(
+        update(ApartmentMembership)
+        .where(ApartmentMembership.user_id == world.owner_14.id)
+        .values(ended_at=now)
+    )
+    await db_session.execute(
+        update(User)
+        .where(User.id == world.owner_14.id)
+        .values(close_due_at=now + timedelta(days=14))
+    )
+    await db_session.commit()
+
+    resolved = await api_client.post(
+        f"/api/v1/communication/emergencies/{post_id}/resolve",
+        headers=bearer(world.chairman, email_settings),
+    )
+    assert resolved.status_code == 200, resolved.text
+    await dispatcher.tick()
+
+    rows = await email_rows(db_session, event_type="EMERGENCY_RESOLVED")
+    assert [(row.user_id, row.status, row.error_code) for row in rows] == [
+        (world.owner_14.id, "SKIPPED", "SUBJECT_NOT_FOUND")
+    ]
+    assert smtp_server.messages == []
+
+
 async def test_an_alert_resolved_before_sending_is_skipped(
     api_client: AsyncClient,
     world: NotifWorld,

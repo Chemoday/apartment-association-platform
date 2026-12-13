@@ -351,8 +351,8 @@ Shared enums (each has a named `CHECK (… IN (…))`):
   `('telegram', 'webpush', 'mobile_push')`.
 - `event_type`: `EMERGENCY_PUBLISHED`, `EMERGENCY_RESOLVED`, `READING_DEADLINE`, `PERIOD_REVIEW`,
   `APARTMENT_MESSAGE`, `APARTMENT_MESSAGE_TO_BOARD` (epic E8, migration 013), `POLL_OPENED`
-  (epic E3, migration 016), the later ones of docs/API.md section 6, and `JOIN_REQUEST_SUBMITTED`
-  (epic E13 R4c, migration 034)
+  (epic E3, migration 016), the later ones of docs/API.md section 6, `JOIN_REQUEST_SUBMITTED`
+  (epic E13 R4c, migration 034) and `BOARD_ROLE_CHANGED` (task 017, migration 047)
 - delivery `status`: `PENDING`, `SENDING`, `SENT`, `FAILED`, `SKIPPED`
 
 ### Table: `notif_channel_bindings`

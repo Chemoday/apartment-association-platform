@@ -137,14 +137,15 @@ async def _load_user(profile: ProfileService, user_id: uuid.UUID) -> CurrentUser
     return current_user
 
 
-async def get_current_user(
+async def get_own_profile_user(
     request: Request,
     bearer: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     demo_user_id: str | None = Depends(demo_user_header),
     settings: Settings = Depends(get_settings),
     profile: ProfileService = Depends(get_profile_service),
 ) -> CurrentUserDTO:
-    """Resolve the caller. A Bearer token wins over the demo header if both are present."""
+    """Resolve the caller, also an empty account waiting for its erasure (only the routes of its own
+    profile use this directly). A Bearer token wins over the demo header if both are present."""
     if bearer is not None:
         user_id = await _from_bearer(request, bearer, settings, profile)
     elif demo_user_id is not None and settings.DEMO_MODE_ENABLED:
@@ -155,6 +156,21 @@ async def get_current_user(
     else:
         raise _unauthorized("NOT_AUTHENTICATED", "Authentication is required.")
     return await _load_user(profile, user_id)
+
+
+async def get_current_user(
+    current_user: CurrentUserDTO = Depends(get_own_profile_user),
+) -> CurrentUserDTO:
+    """The caller, who must have a place in the building: an empty account waiting for its
+    erasure (epic E16 invariant 9) sees only its own profile, whose routes use
+    get_own_profile_user; the account endpoints (get_bearer_user) stay open too."""
+    if current_user.awaiting_erasure:
+        raise DomainError(
+            status_code=403,
+            error_code="FORBIDDEN",
+            message="Your account has no place in the building any more.",
+        )
+    return current_user
 
 
 async def get_bearer_user(

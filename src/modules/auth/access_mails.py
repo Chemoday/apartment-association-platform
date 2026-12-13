@@ -27,7 +27,6 @@ from src.modules.auth.policies import (
     BOARD_OF_ONE_WAIT,
     INVITATION_SEND_BATCH,
     INVITATION_SEND_LEASE,
-    INVITATION_UNAVAILABLE_RETRY,
     RESTORE_WINDOW,
     invitation_retry_delay,
 )
@@ -188,12 +187,13 @@ async def _record(session: AsyncSession, claimed: _Claimed, outcome: str, now: d
     values: dict = {}
     if outcome == "sent":
         values = {"outcome": AccessMailOutcome.SENT, "sent_at": now}
-    elif outcome == "no_address":
+    elif outcome in ("no_address", "no_channel", "not_allowed"):
+        # Nobody can be told by e-mail: the person has no address, or this installation sends no
+        # e-mail (no plugin, or demo mode without AUTH_MAIL_IN_DEMO). An access e-mail is for now
+        # or never, and a confirmation waits for it (task 017): it is recorded as not sendable.
         values = {"outcome": AccessMailOutcome.NO_ADDRESS}
-    elif outcome == "failed":
+    else:  # failed: the mail server refused or did not answer; retried later
         values = {"due_at": now + invitation_retry_delay(claimed.attempt)}
-    else:  # not_allowed, no_channel: wait, never counted
-        values = {"due_at": now + INVITATION_UNAVAILABLE_RETRY, "attempts": claimed.attempt - 1}
     await session.execute(
         update(AccessMail)
         .where(AccessMail.id == claimed.mail_id, AccessMail.attempts == claimed.attempt)

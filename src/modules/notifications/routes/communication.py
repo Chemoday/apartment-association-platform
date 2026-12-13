@@ -151,10 +151,11 @@ async def emergency_still_relevant(ctx: SendContext) -> str | Fresh:
     ref = await communication.get_emergency_ref(ctx.subject_id)
     if ref is None:
         return "SUBJECT_NOT_FOUND"
-    if ctx.event_type == NotificationEventType.EMERGENCY_PUBLISHED:
-        if not ref.is_active:
-            return "POST_RESOLVED"
-        user = await ctx.user()
-        if user is None or not await communication.can_read_post(user, ctx.subject_id):
-            return "SUBJECT_NOT_FOUND"
+    if ctx.event_type == NotificationEventType.EMERGENCY_PUBLISHED and not ref.is_active:
+        return "POST_RESOLVED"
+    # Both events: the "resolved" goes to whom the alert reached, but only while the person can
+    # still read it (an account emptied meanwhile, epic E16 invariant 9, is told nothing).
+    user = await ctx.user()
+    if user is None or not await communication.can_read_post(user, ctx.subject_id):
+        return "SUBJECT_NOT_FOUND"
     return Fresh(title=ref.title, body=ref.body)

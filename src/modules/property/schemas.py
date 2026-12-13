@@ -269,6 +269,9 @@ class CurrentUserDTO(BaseModel):
     building_role: BuildingRole
     privacy_display_mode: DisplayMode
     memberships: tuple[ApartmentMembershipDTO, ...] = ()
+    # An empty account in the pause before its erasure (epic E16 invariant 9): someone else ended
+    # its last membership. It sees only its own profile (core.security).
+    awaiting_erasure: bool = False
 
     def membership_for(self, apartment_id: uuid.UUID) -> ApartmentMembershipDTO | None:
         return next((m for m in self.memberships if m.apartment_id == apartment_id), None)
@@ -782,6 +785,9 @@ class BoardMemberDTO(BaseModel):
     user_id: uuid.UUID
     building_role: BuildingRole
     last_active_at: datetime | None
+    # When the board role was last given (the newest ROLE_CHANGED of the log into a board role);
+    # None for a role older than the log (RT-04: a confirmer must predate the proposal).
+    board_since: datetime | None = None
 
 
 class ObjectMemberDTO(BaseModel):

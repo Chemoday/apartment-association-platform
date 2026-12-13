@@ -190,6 +190,10 @@ async def test_a_second_board_member_confirms_and_the_empty_account_waits(
         f"{API}/end-requests/{request_id}/confirm", headers=as_(world, world.chairman)
     )
     assert (own.status_code, own.json()["error_code"]) == (409, "NOT_CONFIRMABLE_YET")
+    early = await client.post(f"{API}/end-requests/{request_id}/confirm", headers=as_(world, board))
+    # RT-04: nobody confirms before the person was told by e-mail.
+    assert (early.status_code, early.json()["error_code"]) == (409, "NOT_CONFIRMABLE_YET")
+    await drain(client)
 
     confirmed = await client.post(
         f"{API}/end-requests/{request_id}/confirm", headers=as_(world, board)
@@ -229,6 +233,7 @@ async def test_a_request_never_ends_a_later_period(
         .values(started_at=datetime.now(UTC))  # as a reopened membership would have
     )
     await db_session.commit()
+    await drain(client)
     stale = await client.post(f"{API}/end-requests/{request_id}/confirm", headers=as_(world, board))
     assert (stale.status_code, stale.json()["error_code"]) == (409, "END_REQUEST_STALE")
     assert (await owner_membership(db_session, world)).ended_at is None

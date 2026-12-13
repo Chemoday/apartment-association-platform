@@ -2786,7 +2786,7 @@
             }
           },
           "403": {
-            "description": "Forbidden. error_code: `FORBIDDEN`, `ACTOR_IS_PARTY`",
+            "description": "Forbidden. error_code: `FORBIDDEN`, `ACTOR_IS_PARTY`, `BOARD_ROLE_TOO_RECENT`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2885,7 +2885,7 @@
             }
           },
           "403": {
-            "description": "Forbidden. error_code: `FORBIDDEN`, `ACTOR_IS_PARTY`",
+            "description": "Forbidden. error_code: `FORBIDDEN`, `ACTOR_IS_PARTY`, `BOARD_ROLE_TOO_RECENT`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21446,7 +21446,8 @@
           "NOTICE_PUBLISHED",
           "STORAGE_ALMOST_FULL",
           "ENERGY_CERTIFICATE_EXPIRING",
-          "JOIN_REQUEST_SUBMITTED"
+          "JOIN_REQUEST_SUBMITTED",
+          "BOARD_ROLE_CHANGED"
         ],
         "title": "NotificationEventType"
       },
@@ -23245,7 +23246,7 @@
               "$ref": "#/components/schemas/PreferenceChange"
             },
             "type": "array",
-            "maxItems": 60,
+            "maxItems": 64,
             "title": "Preferences"
           }
         },

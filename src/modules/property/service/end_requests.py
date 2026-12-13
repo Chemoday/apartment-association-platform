@@ -69,19 +69,51 @@ class EndRequestService:
     # --- Reads for the rules of module auth --------------------------------------------------
 
     async def board_members(self, building_id: uuid.UUID) -> list[BoardMemberDTO]:
-        rows = await self.session.execute(
-            select(User.id, User.building_role, User.last_active_at)
-            .where(
-                User.building_id == building_id,
-                User.is_active.is_(True),
-                User.building_role.in_(BOARD_ROLES),
+        rows = (
+            await self.session.execute(
+                select(User.id, User.building_role, User.last_active_at)
+                .where(
+                    User.building_id == building_id,
+                    User.is_active.is_(True),
+                    User.building_role.in_(BOARD_ROLES),
+                )
+                .order_by(User.id)
             )
-            .order_by(User.id)
-        )
+        ).all()
+        since = await self._board_since([uid for uid, _, _ in rows])
         return [
-            BoardMemberDTO(user_id=uid, building_role=role, last_active_at=last)
+            BoardMemberDTO(
+                user_id=uid, building_role=role, last_active_at=last, board_since=since.get(uid)
+            )
             for uid, role, last in rows
         ]
+
+    async def _board_since(self, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+        """When each one last entered the board from outside it, by the ROLE_CHANGED rows of the
+        log (every path that gives a role writes one). A switch inside the board (BOARD to
+        CHAIRMAN and back) keeps the date; no row means a role older than the log."""
+        if not user_ids:
+            return {}
+        rows = await self.session.execute(
+            select(
+                MembershipLogEntry.subject_user_id,
+                MembershipLogEntry.building_role,
+                MembershipLogEntry.created_at,
+            )
+            .where(
+                MembershipLogEntry.subject_user_id.in_(user_ids),
+                MembershipLogEntry.action == MembershipAction.ROLE_CHANGED,
+            )
+            .order_by(MembershipLogEntry.created_at, MembershipLogEntry.id)
+        )
+        entered: dict[uuid.UUID, datetime] = {}
+        on_board: dict[uuid.UUID, bool] = {}
+        for user_id, role, at in rows:
+            now_on = role in BOARD_ROLES
+            if now_on and not on_board.get(user_id, False):
+                entered[user_id] = at
+            on_board[user_id] = now_on
+        return entered
 
     async def object_members(self, apartment_id: uuid.UUID) -> list[ObjectMemberDTO]:
         """The active memberships of an object, owners first, then by start."""
