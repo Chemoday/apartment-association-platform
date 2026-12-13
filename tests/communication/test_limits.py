@@ -131,5 +131,5 @@ async def test_an_author_writes_a_bounded_number_of_comments(
 def test_the_limits_are_the_documented_ones() -> None:
     from src.modules.communication import policies
 
-    assert policies.POST_LIMITS == ((10, timedelta(hours=1)), (30, timedelta(days=1)))
-    assert policies.COMMENT_LIMITS == ((10, timedelta(minutes=1)), (60, timedelta(hours=1)))
+    assert policies.POST_LIMITS == ((60, timedelta(hours=1)), (300, timedelta(days=1)))
+    assert policies.COMMENT_LIMITS == ((30, timedelta(minutes=1)), (600, timedelta(hours=1)))

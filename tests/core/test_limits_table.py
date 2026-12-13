@@ -59,7 +59,7 @@ def _rows() -> list[str]:
 
 def test_the_scan_finds_the_limits() -> None:
     limits = _limits()
-    assert limits[("POSTS_PER_HOUR", "src/modules/communication/policies.py")] == 10
+    assert limits[("POSTS_PER_HOUR", "src/modules/communication/policies.py")] == 60
     assert limits[("FILES_USER_MB_PER_DAY", "src/core/config.py")] == 20
     assert limits[("REPORTS_PER_APARTMENT_PER_DAY", "src/modules/issues/settings.py")] == 3
     assert ("THREAD_NOTICE_COOLDOWN", "src/modules/notifications/policies.py") in limits

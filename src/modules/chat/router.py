@@ -69,5 +69,5 @@ async def list_messages(
     ),
 )
 async def post_message(body: ChatMessageCreate, user: Caller, service: Service) -> ChatMessageView:
-    """Write a message to the building chat (at most 10 a minute and 60 an hour)."""
+    """Write a message to the building chat (at most 30 a minute and 600 an hour)."""
     return await service.post(user, body)

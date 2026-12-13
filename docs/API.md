@@ -122,12 +122,12 @@ in this table with its file and value.
 | `CONTACTS_PER_BUILDING` | 50 | service contacts of a building | code | `src/modules/property/schemas.py` | 1 |
 | `REGISTRY_CALLS_PER_DAY` | 10 | calls to the public building register per installation and UTC day | server | `src/core/config.py` | 1 |
 | `MAX_METERS_PER_TYPE` | 4 | meters of one type per apartment in a building template | code | `src/app/filling/draft.py` | 1 |
-| `READING_CHANGES_PER_METER_PER_DAY` | 10 | a resident's changes of one reading in 24 hours (`reason: READING_CHANGES`); board corrections are not limited | code | `src/modules/meters/policies.py` | 2 |
-| `POSTS_PER_HOUR` | 10 | posts of one author per hour (`reason: POST_LIMIT`); emergencies are not limited | code | `src/modules/communication/policies.py` | 4 |
-| `POSTS_PER_DAY` | 30 | posts of one author in 24 hours (`reason: POST_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
-| `COMMENTS_PER_MINUTE` | 10 | comments of one author per minute (`reason: COMMENT_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
-| `COMMENTS_PER_HOUR` | 60 | comments of one author per hour (`reason: COMMENT_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
-| `THREAD_NOTICE_COOLDOWN` | 15 minutes | external notices (e-mail, Telegram, push) of one apartment thread per person; the feed keeps every message | code | `src/modules/notifications/policies.py` | 6 |
+| `READING_CHANGES_PER_METER_PER_DAY` | 10 | one resident's changes of one reading in 24 hours, the first entry not counted (`reason: READING_CHANGES`); board corrections are not limited | code | `src/modules/meters/policies.py` | 2 |
+| `POSTS_PER_HOUR` | 60 | posts of one author per hour (`reason: POST_LIMIT`); emergencies and what the maintenance calendar publishes are neither limited nor counted | code | `src/modules/communication/policies.py` | 4 |
+| `POSTS_PER_DAY` | 300 | posts of one author in 24 hours (`reason: POST_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
+| `COMMENTS_PER_MINUTE` | 30 | comments of one author per minute (`reason: COMMENT_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
+| `COMMENTS_PER_HOUR` | 600 | comments of one author per hour (`reason: COMMENT_LIMIT`) | code | `src/modules/communication/policies.py` | 4 |
+| `THREAD_NOTICE_COOLDOWN` | 15 minutes | one external notice (e-mail, Telegram, push) per person: of all the threads of an apartment for a resident's message, of the one thread for the board's; the feed keeps every message | code | `src/modules/notifications/policies.py` | 6 |
 | `LINK_CODES_PER_HOUR` | 5 | Telegram link codes per user per hour | code | `src/modules/notifications/policies.py` | 6 |
 | `LINK_ATTEMPTS_PER_HOUR` | 10 | Telegram link attempts per chat per hour | code | `src/modules/notifications/policies.py` | 6 |
 | `MAX_PUSH_DEVICES` | 10 | active push devices per user | code | `src/modules/notifications/policies.py` | 6 |
@@ -140,8 +140,8 @@ in this table with its file and value.
 | `FILES_QUOTA_MB` | 2048 | the room of an association for files | server | `src/core/config.py` | 12 |
 | `MAX_BODIES_PER_USER` | 2 | uploads of one account received and re-encoded at once (`reason: BUSY`) | code | `src/modules/files/service.py` | 12 |
 | `FAILED_UPLOADS_PER_DAY` | 20 | failed uploads of one account in 24 hours (`reason: FAILED_ATTEMPTS`) | code | `src/modules/files/service.py` | 12 |
-| `PER_MINUTE` | 10 | chat messages of one person per minute | code | `src/modules/chat/policies.py` | 14 |
-| `PER_HOUR` | 60 | chat messages of one person per hour | code | `src/modules/chat/policies.py` | 14 |
+| `PER_MINUTE` | 30 | chat messages of one person per minute | code | `src/modules/chat/policies.py` | 14 |
+| `PER_HOUR` | 600 | chat messages of one person per hour | code | `src/modules/chat/policies.py` | 14 |
 | `AI_TRANSLATION_USER_CALLS_PER_HOUR` | 30 | translations one person asks for per hour (`reason: USER_HOURLY`) | server | `src/core/config.py` | 15 |
 | `AI_TRANSLATION_USER_CHARS_PER_DAY` | 20000 | characters translated for one person per day (`reason: USER_DAILY`) | server | `src/core/config.py` | 15 |
 | `AI_TRANSLATION_CHARS_PER_MONTH` | 0 | characters translated per installation and month, 0 for none (`reason: INSTALLATION_MONTHLY`) | server | `src/core/config.py` | 15 |
@@ -1378,10 +1378,11 @@ Creates a post. Response `201 Created` with the post object.
   - a `FORUM_TOPIC` is `ALL_BUILDING`, `ALL_OBJECTS` or `KINDS` (not an entrance or a list);
   - an `APARTMENT_THREAD` must be `APARTMENT_LIST` with exactly one apartment.
 - Creating an `EMERGENCY` emits `EmergencyAlertPublished` after the request commits.
-- **At most 10 posts an hour and 30 in 24 hours per author** (`POSTS_PER_HOUR`, `POSTS_PER_DAY`,
-  section 0 "All limits"): each post may notify people. The next one is `429 RATE_LIMITED` with
-  `reason: POST_LIMIT` and `retry_after_seconds`. An `EMERGENCY` is never held back, and neither is
-  what the maintenance calendar publishes (section 11).
+- **At most 60 posts an hour and 300 in 24 hours per author** (`POSTS_PER_HOUR`, `POSTS_PER_DAY`,
+  section 0 "All limits"): a ceiling against a flood by one account, far above ordinary use. The
+  next one is `429 RATE_LIMITED` with `reason: POST_LIMIT` and `retry_after_seconds`. An
+  `EMERGENCY` is never held back, and neither is what the maintenance calendar publishes
+  (section 11); neither counts towards the limit.
 
 ### `GET /api/v1/communication/posts/{post_id}?comments_limit=200&comments_offset=0`
 The post object plus one page of `comments`, oldest first: `[{"id", "post_id", "body", "author_badge", "is_mine", "created_at", "edited_at", "hidden_at", "hidden_reason"}]`. A hidden comment keeps its place; for everyone but its author and the board its `body` and `hidden_reason` are `null` (see "Hiding by the board"). `comments_limit` 1..500 (default 200), `comments_offset` 0..100000; `comments_count` is always the total. A post not visible to the caller is `404 POST_NOT_FOUND`.
@@ -1397,7 +1398,7 @@ Moderation: deletes a forum topic or a board topic together with its comments, f
 ### `POST /api/v1/communication/posts/{post_id}/comments`
 Request: `{"body": "Good idea!", "author_apartment_id": null}`. Response `201 Created` with the comment object.
 - The post must be visible to the caller (`404 POST_NOT_FOUND`), have `comments_enabled` (`409 COMMENTS_DISABLED`) and not be hidden (`409 POST_HIDDEN`).
-- **At most 10 comments a minute and 60 an hour per author**, over all posts (`COMMENTS_PER_MINUTE`, `COMMENTS_PER_HOUR`): the next one is `429 RATE_LIMITED` with `reason: COMMENT_LIMIT` and `retry_after_seconds`.
+- **At most 30 comments a minute and 600 an hour per author**, over all posts (`COMMENTS_PER_MINUTE`, `COMMENTS_PER_HOUR`): the next one is `429 RATE_LIMITED` with `reason: COMMENT_LIMIT` and `retry_after_seconds`.
 
 ### Editing your own posts and comments
 Authors fix their own words; the edit is visible (`edited_at`), and nobody is notified again.
@@ -3973,7 +3974,7 @@ is off (both checked before the body and the apartment).
 - `author_apartment_id`: one of the caller's apartments (else `422 INVALID_AUTHOR_APARTMENT`);
   omitted or `null`: the caller's first apartment, or none for a chairman or board member without
   one.
-- At most **10 messages a minute and 60 an hour** per person: `429 RATE_LIMITED` with
+- At most **30 messages a minute and 600 an hour** per person: `429 RATE_LIMITED` with
   `retry_after_seconds`, `reason` (`MINUTE_LIMIT` / `HOUR_LIMIT`) and a `Retry-After` header;
   when both limits are reached, the one with the longer wait.
 

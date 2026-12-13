@@ -13,6 +13,7 @@ from src.core.security import DEMO_USER_HEADER
 from src.core.usage import UsageCounter, usage_of_month
 from src.modules.building_settings.models import BuildingSettingRecord
 from src.modules.chat.models import ChatMessage
+from src.modules.chat.policies import PER_HOUR, PER_MINUTE
 from src.modules.chat.purge import PURGE_LOCK_KEY, purge_tick
 from src.modules.property.models import Building, User
 from tests.issues.conftest import IssueWorld
@@ -216,9 +217,9 @@ async def test_each_message_counts_for_the_statistics_without_its_author(
     assert (await usage_of_month(db_session, month))[UsageCounter.CHAT_MESSAGES] == 2
 
 
-async def test_ten_messages_a_minute_per_person(api_client: AsyncClient, world: IssueWorld) -> None:
+async def test_the_minute_limit_per_person(api_client: AsyncClient, world: IssueWorld) -> None:
     await turn(api_client, world, on=True)
-    for i in range(10):
+    for i in range(PER_MINUTE):
         assert (await post(api_client, world.owner_14, f"m{i}")).status_code == 201
     limited = await post(api_client, world.owner_14)
     assert limited.status_code == 429
@@ -230,15 +231,22 @@ async def test_ten_messages_a_minute_per_person(api_client: AsyncClient, world: 
     assert (await post(api_client, world.family_14)).status_code == 201, "per person"
 
 
-async def test_sixty_messages_an_hour_per_person(
+async def test_the_hour_limit_per_person(
     api_client: AsyncClient, db_session: AsyncSession, world: IssueWorld
 ) -> None:
     now = datetime.now(UTC)
     await turned_on_since(db_session, world.building, now - timedelta(hours=3))
-    for i in range(60):
-        await stored(
-            db_session, world.building, world.owner_14, now - timedelta(minutes=50, seconds=-i)
+    step = timedelta(minutes=40) / PER_HOUR  # 50 .. 10 minutes ago, none inside the minute
+    db_session.add_all(
+        ChatMessage(
+            building_id=world.building.id,
+            author_user_id=world.owner_14.id,
+            body="old",
+            created_at=now - timedelta(minutes=50) + step * i,
         )
+        for i in range(PER_HOUR)
+    )
+    await db_session.flush()
     limited = await post(api_client, world.owner_14)
     assert limited.status_code == 429
     assert limited.json()["reason"] == "HOUR_LIMIT"
@@ -394,7 +402,7 @@ async def test_the_text_never_reaches_the_logs(
     secret = f"The spare key is under the {marker}"
     assert (await post(api_client, world.owner_14, secret)).status_code == 201
     await api_client.get(MESSAGES, headers=as_user(world.tenant_2))
-    for i in range(10):
+    for i in range(PER_MINUTE):
         await post(api_client, world.owner_14, f"{secret} {i}")
     assert any(
         r.get("event") == "http_request" and r.get("status_code") == 429
@@ -402,7 +410,7 @@ async def test_the_text_never_reaches_the_logs(
     ), "capture works"
     assert marker not in log_capture.raw
     count = await db_session.scalar(select(func.count()).select_from(ChatMessage))
-    assert count == 10, "the 11th message was refused"
+    assert count == PER_MINUTE, "one message more was refused"
 
 
 async def test_the_purge_skips_a_round_while_another_process_runs_it(

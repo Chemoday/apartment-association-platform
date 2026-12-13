@@ -1017,8 +1017,8 @@ section 0 "All limits"). Keep the text the person wrote, so it can be sent after
 
 | Where | `reason` | Limit | Suggested text |
 | :--- | :--- | :--- | :--- |
-| `POST /communication/posts` | `POST_LIMIT` | 10 posts an hour, 30 a day per author (never an emergency) | "You have posted a lot; try again in {time}" |
-| `POST /communication/posts/{id}/comments` | `COMMENT_LIMIT` | 10 comments a minute, 60 an hour | "Too many comments at once; try again in {time}" |
+| `POST /communication/posts` | `POST_LIMIT` | 60 posts an hour, 300 a day per author (never an emergency) | "You have posted a lot; try again in {time}" |
+| `POST /communication/posts/{id}/comments` | `COMMENT_LIMIT` | 30 comments a minute, 600 an hour | "Too many comments at once; try again in {time}" |
 | `POST /meters/readings` | `READING_CHANGES` | a resident changes one reading 10 times a day | "This reading was changed many times today; try again in {time}" |
 | `PUT /governance/polls/{id}/ballot` | `BALLOT_CHANGES` | one person changes a ballot 10 times a day | "You changed your answer many times today; try again in {time}" |
 | photo and document uploads | `FAILED_ATTEMPTS` | 20 failed uploads a day per account | "Too many uploads failed today; try again in {time}" |

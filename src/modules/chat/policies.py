@@ -16,8 +16,8 @@ from src.modules.property.schemas import (
 HISTORY = timedelta(hours=2)  # a message lives this long (owner decision)
 RECENT = timedelta(minutes=10)  # the activity indicator counts this far back
 MAX_LENGTH = 500
-PER_MINUTE = 10
-PER_HOUR = 60
+PER_MINUTE = 30
+PER_HOUR = 600
 
 
 # The building's one room is the room of the apartments (epic E14, section 3.5). A room per area
