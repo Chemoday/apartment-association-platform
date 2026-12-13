@@ -88,7 +88,6 @@ def bot_api(monkeypatch: pytest.MonkeyPatch) -> FakeBotApi:
 @pytest.fixture
 def app(span_exporter: InMemorySpanExporter, telegram_settings: Settings) -> FastAPI:
     app = create_app(telegram_settings)
-    app.dependency_overrides[get_settings] = lambda: telegram_settings
     return app
 
 
