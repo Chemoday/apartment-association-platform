@@ -9,6 +9,7 @@ right before the dispatcher sends it (dispatcher.py). Both are registered here b
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,19 @@ from src.modules.property.service import ProfileService
 
 
 @dataclass(frozen=True)
+class ExternalCooldown:
+    """Someone who got an external notice (e-mail, Telegram, push) of these event types within
+    `window` gets this one in the app only; the feed keeps every one (task 018). Counted are the
+    notices whose params contain `params`, of the subject `subject_id` when it is given."""
+
+    window: timedelta
+    event_types: frozenset[NotificationEventType]
+    lock_key: str  # what is counted one at a time, so two notices at once cannot both pass
+    params: Mapping[str, Any]
+    subject_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True)
 class Fanout:
     """One notification for these recipients, as `NotificationsSubscriber.notify` stores it."""
 
@@ -28,6 +42,7 @@ class Fanout:
     dedup_key: str
     subject: tuple[SubjectType, uuid.UUID]
     params: dict[str, Any]
+    external_cooldown: ExternalCooldown | None = None
 
 
 @dataclass(frozen=True)
