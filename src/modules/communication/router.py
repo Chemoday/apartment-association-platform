@@ -117,6 +117,7 @@ async def list_posts(
                 "INVALID_AUTHOR_APARTMENT",
                 "APARTMENT_HAS_NO_RESIDENTS",
             ],
+            429: ["RATE_LIMITED"],
         }
     ),
 )
@@ -174,6 +175,7 @@ async def delete_post(
             404: ["POST_NOT_FOUND"],
             409: ["COMMENTS_DISABLED", "POST_HIDDEN"],
             422: ["VALIDATION_ERROR", "INVALID_AUTHOR_APARTMENT"],
+            429: ["RATE_LIMITED"],
         }
     ),
 )

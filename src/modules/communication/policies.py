@@ -178,3 +178,16 @@ def comment_is_editable(
 def sees_hidden_text(building_role: BuildingRole, is_author: bool) -> bool:
     """Who reads a hidden comment's text and the reason: its author and the board."""
     return is_author or building_role in HIDER_ROLES
+
+
+# Per author (task 018, DOS-05): every post and comment may notify people on every channel. An
+# emergency, and what another module publishes, is never held back.
+POSTS_PER_HOUR = 10
+POSTS_PER_DAY = 30
+COMMENTS_PER_MINUTE = 10
+COMMENTS_PER_HOUR = 60
+POST_LIMITS = ((POSTS_PER_HOUR, timedelta(hours=1)), (POSTS_PER_DAY, timedelta(days=1)))
+COMMENT_LIMITS = (
+    (COMMENTS_PER_MINUTE, timedelta(minutes=1)),
+    (COMMENTS_PER_HOUR, timedelta(hours=1)),
+)
