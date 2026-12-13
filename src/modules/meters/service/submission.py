@@ -1,6 +1,7 @@
 """Submitting a reading (docs/API.md section 3): the checks, the locks and the audit row."""
 
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -9,9 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError, not_found
-from src.modules.meters.models import MeterDevice, MeterReading, ReadingPeriod
+from src.core.exceptions import DomainError, not_found, rate_limited
+from src.core.limits import window_wait
+from src.modules.meters.models import MeterDevice, MeterReading, MeterReadingLog, ReadingPeriod
 from src.modules.meters.policies import (
+    CHANGES_WINDOW,
+    READING_CHANGES_PER_METER_PER_DAY,
     ReadingCheckStatus,
     SubmissionTarget,
     calculate_rolling_average_delta,
@@ -161,6 +165,8 @@ class ReadingSubmissionService:
         if check.status == ReadingCheckStatus.WARN_STEP_1:
             average = await self._shown_average(user, membership, meter, period, average)
         self._raise_for_check(check, previous_value, request.value, average, meter)
+        if source == ReadingSource.RESIDENT and existing is not None:
+            await self._within_daily_changes(existing, user.id)
 
         # 5. Upsert, audit row, event.
         old_value = existing.value if existing is not None else None
@@ -172,6 +178,30 @@ class ReadingSubmissionService:
         return self._reading_response(reading, period), (
             "created" if existing is None else "updated"
         )
+
+    async def _within_daily_changes(self, reading: MeterReading, user_id: uuid.UUID) -> None:
+        """A resident changes one reading at most READING_CHANGES_PER_METER_PER_DAY times a day
+        (task 018, DOS-06): every change is an undeletable log row. Per person, so nobody uses up
+        the changes of the others in the apartment; the first entry is no change. The meter row is
+        locked, so counting and writing cannot interleave; board corrections are never limited."""
+        now = datetime.now(UTC)
+        times = list(
+            await self.session.scalars(
+                select(MeterReadingLog.changed_at).where(
+                    MeterReadingLog.reading_id == reading.id,
+                    MeterReadingLog.source == ReadingSource.RESIDENT,
+                    MeterReadingLog.old_value.is_not(None),
+                    MeterReadingLog.changed_by_user_id == user_id,
+                    MeterReadingLog.changed_at > now - CHANGES_WINDOW,
+                )
+            )
+        )
+        wait = window_wait(times, READING_CHANGES_PER_METER_PER_DAY, CHANGES_WINDOW, now)
+        if wait is not None:
+            raise rate_limited(
+                wait, "This reading was changed too often today; try again later.",
+                reason="READING_CHANGES",
+            )  # fmt: skip
 
     async def _submittable_meter(
         self, user: CurrentUserDTO, meter_id: uuid.UUID

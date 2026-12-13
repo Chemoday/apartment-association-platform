@@ -429,4 +429,5 @@ class ReadingHistoryResponse(BaseModel):
     reading_id: uuid.UUID
     meter_id: uuid.UUID
     period_code: str
-    entries: list[HistoryEntry]
+    entries: list[HistoryEntry]  # one page, oldest first
+    total: int  # all changes of the reading (task 018: the history is paged)
