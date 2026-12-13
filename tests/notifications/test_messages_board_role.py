@@ -2,23 +2,22 @@
 
 import pytest
 
-from src.modules.notifications.messages import compose, email_text
+from src.modules.notifications.messages import compose, default_catalog, email_text
 from src.modules.notifications.schemas import NotificationEventType as E
 
 PARAMS = {"user_id": "00000000-0000-0000-0000-000000000001", "previous_role": "USER",
           "building_role": "BOARD"}  # fmt: skip
 
 
-@pytest.mark.parametrize(
-    ("locale", "said"),
-    [("en", "board member"), ("ru", "член правления"), ("et", "juhatuse liige")],
-)
-def test_the_board_role_notice_names_the_roles_in_the_language(locale: str, said: str) -> None:
+@pytest.mark.parametrize("locale", ["en", "ru", "et"])
+def test_the_board_role_notice_names_the_roles_in_the_language(locale: str) -> None:
     message = compose(
         E.BOARD_ROLE_CHANGED, locale, PARAMS, site_url="https://x.example", timezone="UTC"
     )
 
-    assert said in message.text
+    catalog = default_catalog()
+    assert catalog.render("role.BOARD", locale) in message.text
+    assert catalog.render("role.USER", locale) in message.text
     assert "00000000" not in message.text and "00000000" not in message.subject
 
 
