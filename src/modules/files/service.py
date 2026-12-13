@@ -26,7 +26,7 @@ import time
 import unicodedata
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -57,15 +57,16 @@ from src.core.config import NON_PRODUCTION_ENVIRONMENTS, Settings
 from src.core.database import session_outbox
 from src.core.domain_events import SessionFactory
 from src.core.event_bus import EventBus
-from src.core.exceptions import DomainError
+from src.core.exceptions import DomainError, rate_limited
 from src.core.heartbeat import register_loop
 from src.core.images import EncodedPhoto, reencode_photo
+from src.core.limits import window_wait
 from src.core.months import UtcMonth
-from src.core.operating import writes_paused
+from src.core.operating import read_mode, writes_paused
 from src.core.probes import Probe, ProbeFailed
 from src.core.usage import rows_in_month
 from src.modules.files.events import StorageUsageHigh
-from src.modules.files.models import FileAlert, StoredFile
+from src.modules.files.models import FileAlert, FileUploadFailure, StoredFile
 from src.modules.files.schemas import (
     PURPOSE_CLASS,
     CategoryUsage,
@@ -99,10 +100,15 @@ MAX_BODIES_PER_USER = 2
 # A body must arrive within this time (the edge's read_body limit), else 408; a stalled client
 # never keeps its slot.
 UPLOAD_READ_SECONDS = 180
-# Deleted files still use the disk until they are purged; they may fill at most this share of the
-# quota (a whole quota: an ordinary clean-up never blocks uploads), so deleting and uploading
-# again in a loop keeps the disk at most at twice the quota.
+# Deleted files still use the disk until they are purged; the deleted files of a class may fill at
+# most this share of that class's room (a whole room: an ordinary clean-up never blocks uploads),
+# so deleting and uploading again in a loop keeps the disk bounded, and deleted photos never
+# block documents (task 018). `python -m src.modules.files erase-deleted` erases them at once.
 PENDING_DELETION_SHARE = 1.0
+# Uploads of one account that fail by the client's doing (too slow, cut off, too large, not that
+# type, not an image) in a day; then its uploads wait (task 018, DOS-07). BUSY never counts.
+FAILED_UPLOADS_PER_DAY = 20
+_CLIENT_FAILURES = frozenset({400, 408, 413, 415, 422})
 MAX_CONCURRENT_PHOTOS = 1
 MAX_QUEUED_PHOTOS = 4
 BUSY_RETRY_SECONDS = 5
@@ -184,22 +190,16 @@ def _dto(row: StoredFile, caller_id: uuid.UUID | None) -> FileDTO:
 
 
 def busy() -> DomainError:
-    return DomainError(
-        status_code=429,
-        error_code="RATE_LIMITED",
-        message="The server is busy with other uploads; try this file again shortly.",
-        extra={"retry_after_seconds": BUSY_RETRY_SECONDS, "reason": "BUSY"},
-        headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
+    return rate_limited(
+        BUSY_RETRY_SECONDS,
+        "The server is busy with other uploads; try this file again shortly.",
+        reason="BUSY",
     )
 
 
 def _daily_limit(wait: int) -> DomainError:
-    return DomainError(
-        status_code=429,
-        error_code="RATE_LIMITED",
-        message="You have stored the files allowed for a day; try again later.",
-        extra={"retry_after_seconds": wait, "reason": "DAILY_LIMIT"},
-        headers={"Retry-After": str(wait)},
+    return rate_limited(
+        wait, "You have stored the files allowed for a day; try again later.", reason="DAILY_LIMIT"
     )
 
 
@@ -226,6 +226,12 @@ def _quota_exceeded(quota_class: QuotaClass) -> DomainError:
         error_code="STORAGE_QUOTA_EXCEEDED",
         message=f"The association's room for {what} is full.",
         extra={"reason": "QUOTA", "category": quota_class.value},
+    )
+
+
+def _failed_attempts(wait: int) -> DomainError:
+    return rate_limited(
+        wait, "Too many uploads failed today; try again later.", reason="FAILED_ATTEMPTS"
     )
 
 
@@ -900,14 +906,16 @@ class FileStore:
         limit, all before a byte of the body is read."""
         if not self.uploads_enabled:
             raise _uploads_disabled()
+        await self._within_failed_attempts(user_id)
         if await asyncio.to_thread(self.disk.free_bytes) < self.limits.min_free_bytes:
             logger.warning("file_upload_low_disk", purpose=purpose.value)
             raise _low_disk()
         used = await self._used(building_id)
-        limit = class_limit(self.limits.quota_bytes, PURPOSE_CLASS[purpose])
+        quota_class = PURPOSE_CLASS[purpose]
+        limit = class_limit(self.limits.quota_bytes, quota_class)
         if used + self.reservations.held(building_id) + cap > limit:
-            raise _quota_exceeded(PURPOSE_CLASS[purpose])
-        if await self._pending(building_id) > self.limits.quota_bytes * PENDING_DELETION_SHARE:
+            raise _quota_exceeded(quota_class)
+        if await self._pending(building_id, quota_class) > limit * PENDING_DELETION_SHARE:
             raise _deletions_pending()
         if PURPOSE_CLASS[purpose] != QuotaClass.PHOTOS or not daily_limit:
             return  # the daily limit is for the residents' stream; staff files have the quota
@@ -936,15 +944,46 @@ class FileStore:
             statement = statement.where(StoredFile.purpose.in_(_PHOTO_PURPOSES))
         return int(await self.session.scalar(statement) or 0)
 
-    async def _pending(self, building_id: uuid.UUID) -> int:
+    async def _pending(self, building_id: uuid.UUID, quota_class: QuotaClass) -> int:
+        """The deleted files of one class that still use the disk."""
+        purposes = sorted(p for p, c in PURPOSE_CLASS.items() if c == quota_class)
         return int(
             await self.session.scalar(
                 select(func.coalesce(func.sum(StoredFile.size_bytes), 0)).where(
-                    StoredFile.building_id == building_id, StoredFile.deleted_at.is_not(None)
+                    StoredFile.building_id == building_id,
+                    StoredFile.deleted_at.is_not(None),
+                    StoredFile.purpose.in_(purposes),
                 )
             )
             or 0
         )
+
+    async def _within_failed_attempts(self, user_id: uuid.UUID) -> None:
+        now = _now()
+        times = list(
+            await self.session.scalars(
+                select(FileUploadFailure.created_at).where(
+                    FileUploadFailure.user_id == user_id, FileUploadFailure.created_at > now - DAY
+                )
+            )
+        )
+        wait = window_wait(times, FAILED_UPLOADS_PER_DAY, DAY, now)
+        if wait is not None:
+            raise _failed_attempts(wait)
+
+    @contextlib.asynccontextmanager
+    async def counting_failures(self, user_id: uuid.UUID) -> AsyncIterator[None]:
+        """Around receiving a body and re-encoding a photo, after `admit` committed: a failure by
+        the client's doing is recorded in its own commit (no file, no name), then raised."""
+        try:
+            yield
+        except DomainError as error:
+            if error.status_code in _CLIENT_FAILURES:
+                self.session.add(
+                    FileUploadFailure(user_id=user_id, reason=error.error_code, created_at=_now())
+                )
+                await self.session.commit()
+            raise
 
     # --- Writing ---------------------------------------------------------------------------------
 
@@ -1258,27 +1297,9 @@ async def janitor_tick(
         )
         if not locked:
             return None
-        to_purge = list(
-            await session.scalars(
-                select(StoredFile.id)
-                .where(StoredFile.purge_after <= now)
-                .order_by(StoredFile.purge_after)
-                .limit(PURGE_BATCH)
-            )
-        )
-        # Under the lock, which ends with this transaction (audit M-16): the blob first, then
-        # its row. A crash in between leaves the row, and the next round removes it (a missing
-        # blob is no error). Before the statements below, so the row locks they take are held
-        # only until the commit, not while the disk works.
-        for file_id in to_purge:
-            await asyncio.to_thread(disk.remove, file_id)
-        if to_purge:
-            result = await session.execute(
-                delete(StoredFile)
-                .where(StoredFile.id.in_(to_purge), StoredFile.purge_after <= now)
-                .execution_options(synchronize_session=False)
-            )
-            report.purged = result.rowcount or 0
+        # Before the statements below, so the row locks they take are held only until the
+        # commit, not while the disk works.
+        report.purged = await _purge(session, disk, StoredFile.purge_after <= now)
         expired = await session.execute(
             update(StoredFile)
             .where(StoredFile.deleted_at.is_(None), StoredFile.delete_after <= now)
@@ -1286,6 +1307,11 @@ async def janitor_tick(
             .execution_options(synchronize_session=False)
         )
         report.expired = expired.rowcount or 0
+        await session.execute(
+            delete(FileUploadFailure)
+            .where(FileUploadFailure.created_at <= now - DAY)
+            .execution_options(synchronize_session=False)
+        )
         if quota_bytes is not None:  # usage fell well below a threshold: it may be told again
 
             def live_sum(*conditions: ColumnElement[bool]) -> Any:
@@ -1328,6 +1354,59 @@ async def janitor_tick(
             corrupt=report.corrupt,
         )
     return report
+
+
+async def _purge(session: AsyncSession, disk: LocalDisk, due: ColumnElement[bool]) -> int:
+    """At most PURGE_BATCH files that are `due`, erased under the janitor's lock, which ends with
+    the caller's transaction (audit M-16): the blob first, then its row. A crash in between
+    leaves the row, and the next round removes it (a missing blob is no error)."""
+    to_purge = list(
+        await session.scalars(
+            select(StoredFile.id).where(due).order_by(StoredFile.purge_after).limit(PURGE_BATCH)
+        )
+    )
+    for file_id in to_purge:
+        await asyncio.to_thread(disk.remove, file_id)
+    if not to_purge:
+        return 0
+    result = await session.execute(
+        delete(StoredFile)
+        .where(StoredFile.id.in_(to_purge), due)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount or 0
+
+
+class WritesPausedError(Exception):
+    """The installation is read-only (docs/CONTRACT.md section 8): nothing more is erased.
+    `erased`: the files of the batches that finished before it began."""
+
+    def __init__(self, erased: int = 0) -> None:
+        super().__init__("the installation is read-only")
+        self.erased = erased
+
+
+async def erase_deleted(session_factory: SessionFactory, disk: LocalDisk) -> tuple[int, bool]:
+    """Erase now every file already deleted, instead of PURGE_DELAY after its deletion (the
+    operator command erase-deleted, task 018): in batches under the janitor's lock, each batch
+    its own transaction. Returns how many, and whether all of them (False: the janitor held the
+    lock). Refuses while read-only, checked under the lock before every batch."""
+    erased = 0
+    while True:
+        async with session_factory() as session:
+            locked = await session.scalar(
+                text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": JANITOR_LOCK_KEY},
+            )
+            if not locked:
+                return erased, False
+            if (await read_mode(session)).read_only:
+                raise WritesPausedError(erased)
+            batch = await _purge(session, disk, StoredFile.deleted_at.is_not(None))
+            await session.commit()
+        erased += batch
+        if batch < PURGE_BATCH:
+            return erased, True
 
 
 async def _reconcile(

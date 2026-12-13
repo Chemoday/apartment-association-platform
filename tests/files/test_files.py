@@ -55,20 +55,6 @@ def settings(**overrides: Any) -> Settings:
     return get_settings().model_copy(update={**base, **overrides})
 
 
-@pytest.fixture
-def disk(tmp_path: Path) -> LocalDisk:
-    disk = LocalDisk(tmp_path / "files")
-    disk.prepare()
-    return disk
-
-
-@pytest.fixture
-async def owner(db_session: AsyncSession) -> tuple[Building, User]:
-    building = await create_building(db_session)
-    user = await create_user(db_session, building, "Ivan Petrov")
-    return building, user
-
-
 def make_store(
     session: AsyncSession, disk: LocalDisk, reservations: Reservations | None = None, **overrides
 ) -> FileStore:

@@ -10,6 +10,7 @@ from src.core import cli
 from src.core.database import build_engine
 from src.core.operating import __main__ as operating
 from src.modules.auth import __main__ as auth
+from src.modules.files import __main__ as files_commands
 from src.modules.property import __main__ as property_commands
 from tests.smtp_server import free_port
 
@@ -96,6 +97,7 @@ COMMANDS = [
         ["maintenance-set", "--starts-at", "2027-01-05T00:00Z", "--ends-at", "2027-01-05T03:00Z"],
     ),
     (operating, ["maintenance-clear"]),
+    (files_commands, ["erase-deleted"]),
 ]
 
 

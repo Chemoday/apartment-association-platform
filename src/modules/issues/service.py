@@ -552,9 +552,12 @@ class IssuesService:
         )
         await self.session.commit()
         with files.reservations.hold(user.building_id, length):
-            with files.gate.receiving(user.id):
-                data = await read_body(request, length, PHOTO_MAX_BYTES)
-            photo = await files.gate.reencode(data)
+            # The account's slot covers the re-encoding too, so one account never fills the
+            # queue of photos (task 018); a failure by the client's doing is counted.
+            async with files.counting_failures(user.id):
+                with files.gate.receiving(user.id):
+                    data = await read_body(request, length, PHOTO_MAX_BYTES)
+                    photo = await files.gate.reencode(data)
             issue = await self._photo_target(user, issue_id, lock=True)
             if idempotency_key is not None:  # a parallel request with the same key was first
                 repeat = await files.find_repeat(user.id, idempotency_key, PHOTO, issue.id)
