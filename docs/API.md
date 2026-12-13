@@ -78,7 +78,7 @@ Section 12 (uploaded files) adds `UPLOAD_INTERRUPTED` (400), `UPLOADS_DISABLED` 
 
 Section 7 adds `INVALID_CREDENTIALS`, `SESSION_EXPIRED` (401), `CSRF_CHECK_FAILED`, `REAUTHENTICATION_REQUIRED` (403), `SESSION_NOT_FOUND`, `INVITATION_NOT_FOUND`, `USER_NOT_FOUND` (404), `EMAIL_ALREADY_REGISTERED`, `TENANT_LIMIT_REACHED`, `INVITATION_ALREADY_PENDING`, `INVITATION_ACCEPTED`, `INVITATION_NO_LONGER_VALID`, `LAST_CHAIRMAN` (409) and `PASSWORD_TOO_WEAK` (422); it reuses `RATE_LIMITED` (429) of section 6. `INVALID_CREDENTIALS`, `REAUTHENTICATION_REQUIRED` and `PASSWORD_TOO_WEAK` exist since A5.
 
-Epic E16 (section 7, "Ending owner access") adds `ACTOR_IS_PARTY`, `PROPOSER_NOT_ALLOWED` (403), `END_REQUEST_NOT_FOUND`, `LOG_ENTRY_NOT_FOUND` (404), `FOUR_EYES_REQUIRED`, `END_REQUEST_PENDING`, `END_REQUEST_STALE`, `NOT_CONFIRMABLE_YET`, `NOT_OWNER_ACCESS`, `UNDO_WINDOW_PASSED`, `NOT_UNDOABLE`, `RESTORE_WINDOW_PASSED`, `NOT_RESTORABLE`, `NOT_CORRECTABLE` (409).
+Epic E16 (section 7, "Ending owner access") adds `ACTOR_IS_PARTY`, `PROPOSER_NOT_ALLOWED`, `BOARD_ROLE_TOO_RECENT` (403), `END_REQUEST_NOT_FOUND`, `LOG_ENTRY_NOT_FOUND` (404), `FOUR_EYES_REQUIRED`, `END_REQUEST_PENDING`, `END_REQUEST_STALE`, `NOT_CONFIRMABLE_YET`, `NOT_OWNER_ACCESS`, `UNDO_WINDOW_PASSED`, `NOT_UNDOABLE`, `RESTORE_WINDOW_PASSED`, `NOT_RESTORABLE`, `NOT_CORRECTABLE` (409).
 
 The service contacts (section 1) add `CONTACT_NOT_FOUND` (404), `CONTACT_LIMIT_REACHED` (409) and `CONTACT_INCOMPLETE` (422).
 
@@ -146,7 +146,7 @@ The payload never contains the raw `full_name`, `email` or `phone`, not even the
 ```
 `since` is when the membership started; reopening an ended membership sets it to that moment. Board threads of the apartment started before it are not visible to the member (section 4).
 
-`"account_close_due_at": "2026-12-18T10:00:00Z" | null` (epic E16): set while the account has no active membership and no staff role because someone else ended its last one; the account is erased at that time unless the board restores the membership (section 7, "Ending owner access"). `null` otherwise. An account in this state sees only its own profile: this endpoint and `PATCH /me/locale`. Every other route that needs a sign-in answers `403 FORBIDDEN`, except the account endpoints of section 7 (sessions, sign-out, the data export and deletion); the public ones (the service contacts) stay public. It gets no notices: none is made for it, and an alert it got before is not followed by its "resolved" (task 017).
+`"account_close_due_at": "2026-12-18T10:00:00Z" | null` (epic E16): set while the account has no active membership and no staff role because someone else ended its last one; the account is erased at that time unless the board restores the membership (section 7, "Ending owner access"). `null` otherwise. An account in this state sees only its own profile: this endpoint and `PATCH /me/locale`. Every other route that needs a sign-in answers `403 FORBIDDEN`, except the account endpoints of section 7 (sessions, sign-out, the password, accepting an invitation); the public ones (the service contacts) stay public. It gets no notices: none is made for it, and an alert it got before is not followed by its "resolved" (task 017).
 
 The payload also has `"locale": "et" | "ru" | "en" | null`: the language of notifications sent outside the app (`null` = the instance default). It is not personal data.
 
@@ -1491,7 +1491,7 @@ The owner of Apt 14 also owns parking space `1` (`APARTMENT_ONLY` on both): one 
 | `event_type` | Recipients | Mandatory |
 | :--- | :--- | :--- |
 | `EMERGENCY_PUBLISHED` | active users of the targeted apartments, plus the chairman and board members; one notification per person and channel; never the author | yes |
-| `EMERGENCY_RESOLVED` | one per `EMERGENCY_PUBLISHED` notification that was sent or was being sent when the alert was resolved (same channel and device; one being sent may still be skipped, so rarely a "resolved" comes without its alert), filtered by preferences; never the person who resolved it | no |
+| `EMERGENCY_RESOLVED` | one per `EMERGENCY_PUBLISHED` notification that was sent or was being sent when the alert was resolved (same channel and device; one being sent may still be skipped, so rarely a "resolved" comes without its alert), filtered by preferences, and only while the person can still read the alert (not after moving out of its target or after their account was emptied, task 017); never the person who resolved it | no |
 | `READING_DEADLINE` | active members with `can_submit_readings` of apartments where at least one active meter has no reading in the open period; sent between 09:00 and 21:00 local time, starting `READING_REMINDER_DAYS_BEFORE` (default 2) days before the deadline day; if that window is missed, the next window before `due_date` is used, and a message that would go out at night (a retry, an outage) waits for 09:00 local time, and after `due_date` nothing is sent; once per period: once reminders were stored, members who become reachable later are not reminded | no |
 | `PERIOD_REVIEW` | the chairman and accountants when a period moves to `REVIEW_BY_BOARD`, except the person who moved it | no |
 | `APARTMENT_MESSAGE` | a new thread or reply (`APARTMENT_THREAD`, section 4): the active members of the thread's apartment who see the thread, except the author. A board member who is also such a member gets only this one, once | no |
@@ -1505,6 +1505,7 @@ The owner of Apt 14 also owns parking space `1` (`APARTMENT_ONLY` on both): one 
 | `STORAGE_ALMOST_FULL` | the association's files filled 70% or 90% of the room for files (section 12, epic E11 task F4): the chairman and the board members, once per threshold until the usage falls well below it again | no |
 | `ENERGY_CERTIFICATE_EXPIRING` | the valid energy certificate in the accepted building passport (section 1, epic E12) expires in 180 days, in 30 days, or today (or has expired); an annulled certificate is never reported: the chairman and the board members, once per threshold and certificate; a block accepted late sends only the nearest threshold | no |
 | `JOIN_REQUEST_SUBMITTED` | someone used a join code on paper (section 7, epic E13 R4c): the chairmen of the building, once per request | no |
+| `BOARD_ROLE_CHANGED` | a board role (`CHAIRMAN`, `BOARD`) was given or taken, by a role change or an accepted staff invitation (section 7, task 017): every member of the board, the person concerned included, except whoever made the change, once per change; it goes out first, like an emergency, so no role changes in silence | yes |
 
 - **Messages between the board and an apartment** follow the thread's visibility rule (section 4)
   twice: when the event is processed, and right before an external message is sent (someone who
@@ -1582,6 +1583,7 @@ The owner of Apt 14 also owns parking space `1` (`APARTMENT_ONLY` on both): one 
 | `STORAGE_ALMOST_FULL` | on | on | off | off |
 | `ENERGY_CERTIFICATE_EXPIRING` | on | on | off | off |
 | `JOIN_REQUEST_SUBMITTED` | on | on | off | off |
+| `BOARD_ROLE_CHANGED` (mandatory) | on | on | on | on |
 
 The board is notified quietly (owner decision, epic E8): only in the app by default; each board
 member can switch on e-mail, Telegram or WebPush in the preferences. The same holds for new issue
@@ -1624,7 +1626,9 @@ reports, but not for urgent ones (epic E9).
   the whole quota, as `GET /api/v1/files/usage` shows it); `ENERGY_CERTIFICATE_EXPIRING`
   `valid_until` (a date), `days_left` (an integer, 0 or less when it has expired) and `threshold`
   (180, 30 or 0); `JOIN_REQUEST_SUBMITTED` `apartment_number` and `apartment_kind` (absent
-  before epic E14: an apartment; never the name, phone or e-mail of the person).
+  before epic E14: an apartment; never the name, phone or e-mail of the person);
+  `BOARD_ROLE_CHANGED` `previous_role` and `building_role` (roles only; who it was, and who made
+  the change, the board reads in the membership log). Its subject is the building.
 - Contains no names, titles or bodies; the frontend loads the post if it needs the title.
 
 ### `GET /api/v1/notifications/feed?unread_only=false&limit=50&offset=0`
@@ -2524,8 +2528,16 @@ Response `200 EndRequestView`.
   relation): otherwise `409 END_REQUEST_STALE` and nothing changes.
 - *Reject* writes `END_REJECTED`; *cancel* (the proposer) writes `END_CANCELLED`. Neither tells the
   subject.
-- `409 NOT_CONFIRMABLE_YET`: the proposer confirming while another board member could, or before
-  `self_confirmable_from`, or before e-mail 1 went out. `403 ACTOR_IS_PARTY`, `403 FORBIDDEN`, `404
+- *Who confirms* (task 017, security review RT-04): a board member who is neither the proposer nor
+  a party, **who held the board role before the request was proposed**, and **only once e-mail 1
+  went out** (or the subject has no address): the person hears of it before anyone can end their
+  access. A role given after the proposal (by a role change or an accepted staff invitation) never
+  confirms it, and does not count as a second board member either: a chairman alone with such a
+  member waits like a board of one. Every change of a board role is told to the whole board
+  (section 6, `BOARD_ROLE_CHANGED`).
+- `409 NOT_CONFIRMABLE_YET`: before e-mail 1 went out, or the proposer confirming while another
+  board member could, or before `self_confirmable_from`. `403 BOARD_ROLE_TOO_RECENT`: the caller
+  got the board role after the proposal. `403 ACTOR_IS_PARTY`, `403 FORBIDDEN`, `404
   END_REQUEST_NOT_FOUND`, `409 END_REQUEST_STALE` (not pending any more).
 
 #### `POST /api/v1/auth/memberships/{membership_id}/undo-invitation` (the chairman who invited)

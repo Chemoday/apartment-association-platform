@@ -73,9 +73,14 @@ Board members are the active `CHAIRMAN` and `BOARD` accounts.
   an active chairman signs in at least once per monthly reading period. No record yet is *not*
   absent; signing out changes nothing. In demo mode nobody signs in, so no chairman is absent.
 - **Confirmer and rejecter:** a board member who is neither the proposer nor a party, checked at
-  the action under the people lock.
+  the action under the people lock. A confirmer also held the board role before the request was
+  proposed (entering the board counts; a switch between BOARD and CHAIRMAN does not reset it), and
+  confirms only once the first e-mail to the subject went out (or it cannot be sent: no address,
+  or no e-mail on the installation). Every change of a board role is told to the whole board and
+  to the person concerned (`BOARD_ROLE_CHANGED`). Security review RT-04, task 017.
 - **A board of one:** when nobody can confirm, the proposer confirms after **14 days**, and only
-  after the first e-mail to the subject went out (or the subject has no e-mail address).
+  after the first e-mail to the subject went out (or it cannot be sent). A board member appointed
+  after the proposal does not count: the proposal waits like a board of one.
 - **Reading the log:** every board member; never the accountant or residents.
 
 ## 4. The model (module `property`, which owns memberships)
@@ -140,8 +145,9 @@ Board members are the active `CHAIRMAN` and `BOARD` accounts.
    `OPENED` or `REOPENED` row, never a `RAISED` one.
 3. A party never proposes, confirms, rejects, restores or corrects, except a sole chairman who is a
    party proposing (decision 3) and an owner restoring their own tenant. A confirmer
-   is never the proposer, except in a board of one after 14 days with e-mail 1 sent. Eligibility is
-   checked at the action.
+   is never the proposer, except in a board of one after 14 days with e-mail 1 sent, held the board
+   role before the proposal, and confirms only after e-mail 1. Eligibility is checked at the
+   action.
 4. A confirmation needs a pending request on the same membership period; otherwise nothing changes.
 5. Every end supersedes a pending request of that membership; every end of owner access (one's own,
    a confirmed request, the undo) also drops pending owner invitations of that person for that
@@ -168,7 +174,7 @@ Pull request 1 (contract first):
   `GET /auth/apartments/{id}/memberships`; restore by membership; corrections; the log
   `GET /auth/membership-log`; the empty account in `/me`; the breaking `409 FOUR_EYES_REQUIRED` on
   the chairman's direct paths, also in the "First chairman" note; the errors `END_REQUEST_STALE`,
-  `END_REQUEST_PENDING`, `NOT_CONFIRMABLE_YET`, `ACTOR_IS_PARTY` (403), `PROPOSER_NOT_ALLOWED`
+  `END_REQUEST_PENDING`, `NOT_CONFIRMABLE_YET`, `ACTOR_IS_PARTY`, `BOARD_ROLE_TOO_RECENT` (403), `PROPOSER_NOT_ALLOWED`
   (403), `RESTORE_WINDOW_PASSED` (409), `REAUTHENTICATION_REQUIRED`), the e-mail texts in en, ru
   and et, docs/openapi.json, docs/FRONTEND_GUIDE.md, AGENTS.md (decision 6), install/README.md
   (the recovery note), the part B note in E3.
@@ -191,8 +197,15 @@ adding owners (with E3 part B); a list of changes for the accountant.
 
 ## 9. Risks left
 
-- Four eyes is a trace, not a barrier: two colluding board members, or one appointed for the
-  purpose, can end an owner's access. The e-mails, the pause and the log remain.
+- Four eyes is a trace, not a barrier: two colluding board members can end an owner's access.
+  The e-mails, the pause and the log remain. One appointed **after** the proposal cannot confirm
+  (security review RT-04, owner's option A, task 017): a confirmer must have been on the board
+  before the proposal, nobody confirms before e-mail 1 went out, and every change of a board role
+  is told to the whole board and the person concerned. **Still open** (owner question 014): a sole
+  chairman who appoints a second account of their own first and proposes second can confirm about
+  a minute after e-mail 1; the subject's two e-mails and the log are then the only trace.
+- A mail server that never accepts e-mail 1 (it fails and is retried) holds every confirmation of
+  that request; an installation without e-mail, or in demo mode, records it as not sendable.
 - A chairman who signs in but does nothing blocks proposals; that is for the general meeting.
 - **A taken-over owner account is not locked by the board** (accepted by the owner, 2026-12-04):
   its owner access ends only through four eyes. The owner takes the account back through their own
