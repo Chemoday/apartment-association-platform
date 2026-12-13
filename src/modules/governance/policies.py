@@ -354,3 +354,9 @@ def _tally_question(
         counter = Counter(values)
         result.texts = _counts(counter, sorted(counter, key=lambda text: (text.casefold(), text)))
     return result
+
+
+# A person changes a ballot at most this often a day (task 018, DOS-08): every change is a kept
+# revision of the ballot.
+BALLOT_CHANGES_PER_POLL_PER_DAY = 10
+BALLOT_CHANGES_WINDOW = timedelta(days=1)
