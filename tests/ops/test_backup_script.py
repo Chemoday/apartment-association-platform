@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ DB_PASSWORD = "db-password-of-this-target"
 OLD_ID = "old-installation-1"
 RUN = "run-20261205T060000Z"
 SAFETY = "run-20261205T090000Z"
-CUT_OFF = "run-29991231T000000Z"  # still young: kept by prune
+CUT_OFF = f"{datetime.now(UTC) - timedelta(hours=1):run-%Y%m%dT%H%M%SZ}"  # young: kept by prune
 OLD_CUT_OFF = "run-20200101T000000Z"  # older than a day: forgotten by prune
 SNAPSHOTS = [
     {
@@ -510,6 +511,66 @@ def test_prune_keeps_four_weeks_and_twelve_months(host: dict) -> None:
         "run-20261101T001700Z",
     }
     assert all(len([n for n in _forgotten(host) if n.endswith(run)]) in (0, 3) for run in weekly)
+
+
+MISDATED = [
+    "run-20990115T000000Z",
+    "run-20261399T000000Z",
+    "run-x",
+    "run-2026129T000000Z",  # one digit short: a date for strptime, but last in the order of text
+]
+
+
+@pytest.mark.parametrize("wrong", MISDATED)
+@pytest.mark.parametrize("complete", [True, False])
+def test_prune_forgets_nothing_while_a_run_is_misdated(
+    host: dict, wrong: str, complete: bool
+) -> None:
+    """Task 026: the retention counts from the newest run, so a wrong date would make every other
+    run look old."""
+    snapshots = _runs("run-20261101T000000Z", "run-20261201T000000Z", wrong)
+    if not complete:
+        snapshots.pop()
+    Path(host["env"]["SNAPSHOT_FILE"]).write_text(json.dumps(snapshots))
+
+    result = _run(host, "prune")
+
+    assert result.returncode == 1
+    assert f"dated in the future or not at all: '{wrong}'" in result.stdout
+    assert not _forgotten(host)
+    assert not any(call.endswith(" prune") for call in _calls(host))
+
+
+@pytest.mark.parametrize("wrong", MISDATED)
+def test_a_misdated_run_is_taken_only_when_it_is_named(
+    host: dict, tmp_path: Path, wrong: str
+) -> None:
+    Path(host["env"]["SNAPSHOT_FILE"]).write_text(json.dumps([*SNAPSHOTS, *_runs(wrong)]))
+
+    status = json.loads(_run(host, "status").stdout)
+    assert status["latest_complete"] == RUN
+    assert wrong in [entry["run"] for entry in status["complete"]]
+    verified = _run(host, "verify")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert "dump d1 /db.dump" in "\n".join(_calls(host))
+    assert f"dated in the future or not at all: '{wrong}'" in verified.stderr
+    # On a server whose clock is slow these are the newest real runs: never an older one silently.
+    export = ("export", "--to", str(tmp_path / "export"), "--password-file", str(tmp_path / "key"))
+    for command in (("restore",), ("inspect",), export):
+        refused = _run(host, *command)
+        assert refused.returncode == 1, command
+        assert "name the run to take" in refused.stdout + refused.stderr
+        assert f"the newest with a sound date: {RUN}" in refused.stderr
+    assert "DROP SCHEMA" not in "\n".join(_calls(host))
+    assert json.loads(_run(host, "inspect", wrong).stdout)["run"] == wrong
+    assert json.loads(_run(host, "inspect", RUN).stdout)["run"] == RUN
+
+
+def test_prune_allows_for_a_clock_that_is_a_little_ahead(host: dict) -> None:
+    ahead = f"{datetime.now(UTC) + timedelta(minutes=10):run-%Y%m%dT%H%M%SZ}"
+    Path(host["env"]["SNAPSHOT_FILE"]).write_text(json.dumps(_runs(ahead)))
+
+    assert _run(host, "prune").returncode == 0
 
 
 def test_a_run_that_fails_before_it_starts_still_pings_the_failure(host: dict) -> None:
