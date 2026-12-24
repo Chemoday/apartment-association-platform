@@ -42,6 +42,16 @@ All AI coding and testing agents operating in this repository MUST follow these 
   install (`.github/workflows/release.yml`, docs/DEPLOYMENT.md "Versions and releases"). Tag a
   version only on the owner's request, on a commit that already ran on dev; never move or delete
   a published version tag.
+- **Deliberate shortcuts are marked:** a simplification left in the code on purpose gets a one-line
+  comment `shortcut: <the limit>, <when to upgrade>`, so `git grep -n "shortcut:" -- ':!*.md'`
+  lists them all. A limit that is part of the design belongs in `docs/`, a planned extension in
+  `docs/BACKLOG.md`. A shortcut never excuses a guardrail of section 3 or a missing test.
+- **A bug is fixed at its root:** before editing a function, find all its callers, then fix the
+  cause once in the shared code (within the module boundaries of section 3), not in each caller.
+- **Say what was not done:** a report of finished work (the pull request description, the answer
+  to a task) ends with one or two lines: what was skipped or not checked, and any risk the owner
+  must know. "Nothing" is a valid answer. This repository is public: here and in a `shortcut:`
+  comment a security risk is worded neutrally, and its details go to the owner privately.
 - **CTO review before merge:** when a task is done and `pytest` is green, a fresh reviewer agent
   without the development context reviews only the branch commits (`git fetch` first, then `git diff origin/main...HEAD`) and
   the current code for bugs, security, the guardrails above, and the cleanliness and

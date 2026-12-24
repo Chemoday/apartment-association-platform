@@ -27,7 +27,8 @@ a single test file are fine.
 
 1. **Correctness.** Bugs, edge cases, races, transactions and locks, idempotency of event
    handlers (delivery is at least once and unordered), migrations (upgrade, downgrade, existing
-   rows), behaviour that a refactoring claims not to change.
+   rows), behaviour that a refactoring claims not to change. A bug fixed in one
+   caller while its cause stays in the shared code: look at the other callers.
 2. **Security and privacy.** Authorization on every endpoint, injection, no PII in logs, spans
    or `communication` responses (the exceptions are listed in AGENTS.md), secrets.
 3. **Guardrails.** No `models.py` imported across modules, side effects through the EventBus,
@@ -46,7 +47,8 @@ a single test file are fine.
    - functions that grew too long or do several things, names that no longer say what the code
      does, comments that describe the old behaviour;
    - consistency with the neighbouring code (error codes, naming, test style, fixtures reused
-     instead of copied).
+     instead of copied);
+   - a deliberate shortcut without its `shortcut:` comment (AGENTS.md section 4).
 5. **Extensibility.** How many places the next similar change will have to touch (a new event,
    a new kind of object, a new country, a new channel); whether the change made that easier or
    harder, and whether a guard test keeps the registries complete.
@@ -58,5 +60,7 @@ a single test file are fine.
 English only, no Cyrillic. A findings table with the columns `id`, `severity` (blocker, major,
 minor, nit), `area` (correctness, security, guardrail, cleanliness, extensibility, tests),
 `file:line`, `finding`, `suggested fix`. Report only what you verified in the code; mark the
-rest as "unverified". Then a short list of what is good and should stay, and a one-paragraph
+rest as "unverified". Then a short list of what is good and should
+stay, a list of what the change skips or leaves unchecked (it goes into the closing lines of the
+pull request; if a description exists already, check that it has them), and a one-paragraph
 verdict: approve, approve after fixes, or request changes. Keep it under about 1000 words.
