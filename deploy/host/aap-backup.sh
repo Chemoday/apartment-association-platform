@@ -211,8 +211,9 @@ for snap in json.load(sys.stdin) or []:
         safety = tag.startswith("pre-restore-")
         kind = tag.removeprefix("pre-restore-")
         if run and kind in ("db", "files", "config"):
-            entry = runs.setdefault(run, {"safety": safety, "ids": {}, "all": []})
+            entry = runs.setdefault(run, {"safety": safety, "ids": {}, "all": [], "summary": {}})
             entry["ids"][kind] = snap["short_id"]
+            entry["summary"][kind] = snap.get("summary") or {}
             entry["all"].append(snap["short_id"])
 complete = sorted(r for r, e in runs.items() if len(e["ids"]) == 3)
 '
@@ -675,13 +676,20 @@ else:
     EXPORT_KEPT=true
 }
 
+# The sizes come with the snapshots (the summary restic writes since 0.17), so they cost nothing.
 do_status() {
     load_snapshots
     python3 -c "$RUNS_PY"'
+def sizes(run):
+    db, files = runs[run]["summary"]["db"], runs[run]["summary"]["files"]
+    return {"db_bytes": db.get("total_bytes_processed"),
+            "files_bytes": files.get("total_bytes_processed"),
+            "files_count": files.get("total_files_processed")}
 regular = [r for r in complete if not runs[r]["safety"]]
 print(json.dumps({"schema": "backup-status/2", "runs": len(runs),
                   "latest_complete": regular[-1] if regular else None,
-                  "complete": [{"run": r, "safety": runs[r]["safety"]} for r in complete[-30:]]}))
+                  "complete": [{"run": r, "safety": runs[r]["safety"], **sizes(r)}
+                               for r in complete[-30:]]}))
 ' <<< "$SNAPSHOTS_JSON"
 }
 

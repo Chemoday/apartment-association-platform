@@ -23,8 +23,16 @@ SAFETY = "run-20261205T090000Z"
 CUT_OFF = "run-29991231T000000Z"  # still young: kept by prune
 OLD_CUT_OFF = "run-20200101T000000Z"  # older than a day: forgotten by prune
 SNAPSHOTS = [
-    {"short_id": "d1", "tags": ["db", RUN]},
-    {"short_id": "f1", "tags": ["files", RUN]},
+    {
+        "short_id": "d1",
+        "tags": ["db", RUN],
+        "summary": {"total_files_processed": 1, "total_bytes_processed": 50000},
+    },
+    {
+        "short_id": "f1",
+        "tags": ["files", RUN],
+        "summary": {"total_files_processed": 2, "total_bytes_processed": 300003},
+    },
     {"short_id": "c1", "tags": ["config", RUN]},
     # The safety run of a restore: complete, but never chosen unless named.
     {"short_id": "ds", "tags": ["pre-restore-db", SAFETY]},
@@ -361,7 +369,23 @@ def test_status_counts_complete_runs(host: dict) -> None:
         "schema": "backup-status/2",
         "runs": 4,
         "latest_complete": RUN,  # never the safety run
-        "complete": [{"run": RUN, "safety": False}, {"run": SAFETY, "safety": True}],
+        "complete": [
+            {
+                "run": RUN,
+                "safety": False,
+                "db_bytes": 50000,
+                "files_bytes": 300003,
+                "files_count": 2,
+            },
+            # Snapshots without a summary (an older restic): not known.
+            {
+                "run": SAFETY,
+                "safety": True,
+                "db_bytes": None,
+                "files_bytes": None,
+                "files_count": None,
+            },
+        ],
     }
 
 
