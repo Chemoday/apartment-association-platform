@@ -422,6 +422,28 @@ environment. The script is `deploy/host/aap-backup.sh`.
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the storage key of this host (an S3 API key; for Google Cloud Storage an HMAC key of a service account with *Storage Object Admin* and *Storage Legacy Bucket Reader* on the bucket only) |
 | `BACKUP_PING_URL` | optional: a dead-man's switch (for example Healthchecks), pinged after each scheduled run and with `/fail` after a failed one; given to `curl` on standard input, never on a command line |
 
+**A storage key that cannot delete the backups.** The best key for the host may add objects and
+delete only those under `<repository>/locks/`; with it everything but `prune` works. A key that may
+delete nothing at all works too, with two limits, because restic cannot remove its lock files:
+
+- each of the three steps of a `backup` (database, files, settings) must finish within about 20
+  minutes: restic then fails to renew its lock and cancels the step. The first backup of many
+  photos over a slow line can take longer: make it with a key that may delete the locks;
+- every `backup` (and the safety run of a `restore`) leaves its lock files. Commands that only read
+  take no lock (`--no-lock`), so `verify` passes beside them, but they slow every command down and
+  `prune` refuses while any is there.
+
+Such a key protects the backups only where adding cannot replace an object either: turn on the
+versioning of the bucket (docs/BACKLOG.md B-3).
+
+**Pruning with a key that may delete** (see "Kept and pruned" below): with locks left behind, wait
+until 30 minutes after the last backup, run `restic unlock` (it removes only locks older than that),
+then `prune`. Never `unlock --remove-all` while a backup runs. On one host `prune` waits for a
+running `backup`, `verify` or `restore`, but not for an `export` or `inspect`; on another machine
+it waits for nothing. A command whose run is pruned meanwhile fails: `verify`, `export` and
+`inspect` are simply run again, a `restore` may by then have emptied the target, so never prune
+during one.
+
 Without the file nothing is backed up. `bootstrap.sh` and `install.sh` install the script and the
 timers, and enable the timers of an environment that has the file when they run; after writing
 `backup.env` for the first time, run them again (or `systemctl enable --now
@@ -436,7 +458,7 @@ aap-backup@<env>.timer aap-backup-verify@<env>.timer`).
 | `restore [--replace-data] [--app-secrets-only] [--from <env>] [<run>]` | the newest complete run that is not a safety run, or the run named (`status` lists them, safety runs too); `--from` reads the runs of another environment of the same repository (moving data between environment names, or a test restore). Into a target **without data**: no user account and no stored file, which is what `install.sh` leaves on a new server (it creates the building and invites the chairman; nobody has signed up). A target with data is refused with exit 4, unless `--replace-data` is given: then a safety run of the target (tags `pre-restore-db`, `-files`, `-config`) comes first, so the replaced data come back with `restore --replace-data <that run>`. It stops the backend, empties the database (`DROP SCHEMA public`), restores the database and the files into place, merges the backup's `.env` into the target's (the backup's keys win, keys only the target has stay, the database password stays the target's, since its database was created with it), takes the `INSTANCE_ID` from the restored `files/INSTANCE` into `settings.env` (the host name and IP stay this server's), then deploys the current release. Sessions, sign-in links and invitations of the backup keep working. With `--app-secrets-only` (what `install.sh --restore` passes) only `JWT_SECRET_KEY`, `AUTH_HASH_SECRET` and `NOTIFICATIONS_HASH_SECRET` of the backup are taken, the secrets the data depend on; every other key stays the target's | 0 done, 1 failed, 2 usage, 4 the target holds data, 5 the repository cannot be read, 6 no complete run (or not the named one) |
 | `inspect [--from <env>] [<run>]` | reads, changes nothing: one JSON line `{"schema": "backup-inspect/1", "run", "migrations_head", "country"}` of the run that `restore` would take; the migration from the dump (`pg_restore` of the release's database image, `null` without one), the country from its `settings.env` (`null` without). Needs no running environment: `install.sh --restore` asks it before it installs anything | 0, 2 usage, 5, 6 |
 | `export --to <dir> --password-file <file> [--json] [<run>]` | a clean copy of one run for its owner, when an association leaves a hosting (task 016 of the operator): a **new** restic repository in `<dir>` (must not exist or be empty) with a new password written to `<file>` (created with mode 600, refused if it exists; never printed), holding the database, the files and a config of only the three secrets above plus the plain setting `COUNTRY`. Its snapshots carry the host name `aap-site`, so `install.sh --restore` reads them without `--from`. It only reads this environment's repository (the host's storage key is enough) and needs neither the stack nor the database. Checks the free space first (the database and twice the files, which pass through a temporary folder next to `<dir>`). With `--json` one line `{"schema": "backup-export/1", "run", "repository", "snapshots": {"db", "files", "config"}, "sizes": {"db_bytes", "files_bytes", "total_bytes"}, "carried": {"env": [names], "settings": [names]}, "migrations_head"}`, the logs on standard error. A failure removes what it made | 0, 1 failed, 2 usage, 5, 6, 7 `<dir>` or `<file>` exists, 8 not enough free space |
-| `status` | as JSON: the number of runs, the newest complete one, and the last 30 complete runs marked as safety runs or not | 0, 5 when the repository cannot be read |
+| `status` | as JSON: the number of runs, the newest complete one, and the last 30 complete runs, marked as safety runs or not, with the size of their database dump and files (docs/CONTRACT.md section 6) | 0, 5 when the repository cannot be read |
 | `prune` | forgets the runs that never completed and are older than a day, and the complete runs the retention below keeps no longer, then `restic prune`. The retention is reckoned by whole runs, at the time of the run's tag (UTC): the three snapshots of a run are kept or forgotten together, even when they were written on both sides of midnight | 0 done, 1 failed, 5 the repository cannot be read |
 
 Each step logs one line to the journal (tag `aap-backup`): the step and the run, never data.
@@ -457,8 +479,9 @@ owner decision of 2026-11-20). Until that machine exists, the operator runs `aap
 prune` on the host with such a key in `backup.env` for that one run. A late prune only costs
 storage.
 
-**A break-in on the VPS** must not destroy the backups (B-3). With Google Cloud Storage the key
-of the host can delete objects, so the protection is the bucket's *soft delete*: deleted objects
+**A break-in on the VPS** must not destroy the backups (B-3): give the host a key that cannot delete
+them, as above, and look at the runs in `status` before the next `prune`. With the Google Cloud
+Storage role of the table above the key of the host can delete objects, so there the protection is the bucket's *soft delete*: deleted objects
 stay recoverable for its retention (7 days by default; set it longer than the time it takes to
 notice). The final provider and its protection follow the test of B-3.
 

@@ -173,7 +173,20 @@ command is described. `AAP_BACKUP_ENV=<file>` reads the restic settings from tha
 | 7 | the export target exists: `<dir>` not empty, or `<file>` |
 | 8 | not enough free space for the export |
 
-**JSON:** `status` prints `schema: "backup-status/2"`; `inspect` one line
+**JSON:** `status` prints one line, `schema: "backup-status/2"`:
+
+```json
+{"schema": "backup-status/2", "runs": 2, "latest_complete": "run-20261205T060000Z",
+ "complete": [{"run": "run-20261205T060000Z", "safety": false,
+               "db_bytes": 5242880, "files_bytes": 104857600, "files_count": 412}]}
+```
+
+`runs` counts every run, complete or not; `complete` holds the last 30 complete ones, the oldest
+first. The sizes (since v0.3.0) are what the run holds, not what it added to the repository:
+`db_bytes` the uncompressed database dump, `files_bytes` and `files_count` the stored files (a
+photo has two) and the small marker `files/INSTANCE`; `null` where the snapshot does not say it.
+
+`inspect` prints one line
 `{"schema": "backup-inspect/1", "run", "migrations_head", "country"}`; `export --json` one line
 `{"schema": "backup-export/1", "run", "repository", "snapshots": {"db", "files", "config"},
 "sizes": {"db_bytes", "files_bytes", "total_bytes"}, "carried": {"env": [...], "settings": [...]},

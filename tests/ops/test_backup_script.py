@@ -23,8 +23,16 @@ SAFETY = "run-20261205T090000Z"
 CUT_OFF = "run-29991231T000000Z"  # still young: kept by prune
 OLD_CUT_OFF = "run-20200101T000000Z"  # older than a day: forgotten by prune
 SNAPSHOTS = [
-    {"short_id": "d1", "tags": ["db", RUN]},
-    {"short_id": "f1", "tags": ["files", RUN]},
+    {
+        "short_id": "d1",
+        "tags": ["db", RUN],
+        "summary": {"total_files_processed": 1, "total_bytes_processed": 50000},
+    },
+    {
+        "short_id": "f1",
+        "tags": ["files", RUN],
+        "summary": {"total_files_processed": 2, "total_bytes_processed": 300003},
+    },
     {"short_id": "c1", "tags": ["config", RUN]},
     # The safety run of a restore: complete, but never chosen unless named.
     {"short_id": "ds", "tags": ["pre-restore-db", SAFETY]},
@@ -48,6 +56,11 @@ mount_of() {  # the host side of "-v <host>:<path>" for the container path in $W
         previous=$argument
     done
 }
+# A storage that cannot delete restic's lock files: `check` refuses while one is there.
+if [[ -n "${LOCKED:-}" && "$*" == *"restic/restic:"*" check "* && "$*" != *" --no-lock "* ]]; then
+  echo "unable to create lock in backend: repository is already locked" >&2
+  exit 11
+fi
 case "$*" in
   *"{{.State.Running}}"*) echo "${DB_RUNNING:-true}" ;;
   "container inspect "*) exit 0 ;;
@@ -308,6 +321,45 @@ def test_verify_checks_the_newest_complete_run_and_cleans_up(
     assert f'url = "https://ping.example/{ping}"' in _pings(host)
 
 
+def test_verify_passes_when_the_storage_key_cannot_remove_locks(host: dict) -> None:
+    """Task 025: an append-only key leaves every lock, and a check with a lock would refuse."""
+    result = _run(host, "verify", LOCKED="1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+# The restic commands that write; every other one only reads.
+WRITING = {"init", "backup", "forget", "prune"}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["backup"], ["verify"], ["restore", "--replace-data"], ["inspect"], ["status"], ["prune"],
+        ["export"],
+    ],
+)  # fmt: skip
+def test_a_command_that_only_reads_leaves_no_lock(
+    host: dict, tmp_path: Path, command: list[str]
+) -> None:
+    if command == ["export"]:
+        paths = ["--to", str(tmp_path / "export"), "--password-file", str(tmp_path / "password")]
+        command = [*command, *paths]
+
+    result = _run(host, *command, USERS="3")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    of_this_repository = [
+        call.split("restic/restic:", 1)[1].split()[1:]
+        for call in _calls(host)
+        if "restic/restic:" in call and "RESTIC_PASSWORD_FILE" not in call
+    ]
+    assert of_this_repository
+    for arguments in of_this_repository:
+        writes = WRITING & set(arguments[:1])
+        assert (arguments[0] == "--no-lock") != bool(writes), arguments
+
+
 def test_status_counts_complete_runs(host: dict) -> None:
     result = _run(host, "status")
 
@@ -317,7 +369,23 @@ def test_status_counts_complete_runs(host: dict) -> None:
         "schema": "backup-status/2",
         "runs": 4,
         "latest_complete": RUN,  # never the safety run
-        "complete": [{"run": RUN, "safety": False}, {"run": SAFETY, "safety": True}],
+        "complete": [
+            {
+                "run": RUN,
+                "safety": False,
+                "db_bytes": 50000,
+                "files_bytes": 300003,
+                "files_count": 2,
+            },
+            # Snapshots without a summary (an older restic): not known.
+            {
+                "run": SAFETY,
+                "safety": True,
+                "db_bytes": None,
+                "files_bytes": None,
+                "files_count": None,
+            },
+        ],
     }
 
 
