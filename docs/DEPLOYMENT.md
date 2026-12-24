@@ -422,6 +422,28 @@ environment. The script is `deploy/host/aap-backup.sh`.
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the storage key of this host (an S3 API key; for Google Cloud Storage an HMAC key of a service account with *Storage Object Admin* and *Storage Legacy Bucket Reader* on the bucket only) |
 | `BACKUP_PING_URL` | optional: a dead-man's switch (for example Healthchecks), pinged after each scheduled run and with `/fail` after a failed one; given to `curl` on standard input, never on a command line |
 
+**A storage key that cannot delete the backups.** The best key for the host may add objects and
+delete only those under `<repository>/locks/`; with it everything but `prune` works. A key that may
+delete nothing at all works too, with two limits, because restic cannot remove its lock files:
+
+- each of the three steps of a `backup` (database, files, settings) must finish within about 20
+  minutes: restic then fails to renew its lock and cancels the step. The first backup of many
+  photos over a slow line can take longer: make it with a key that may delete the locks;
+- every `backup` (and the safety run of a `restore`) leaves its lock files. Commands that only read
+  take no lock (`--no-lock`), so `verify` passes beside them, but they slow every command down and
+  `prune` refuses while any is there.
+
+Such a key protects the backups only where adding cannot replace an object either: turn on the
+versioning of the bucket (docs/BACKLOG.md B-3).
+
+**Pruning with a key that may delete** (see "Kept and pruned" below): with locks left behind, wait
+until 30 minutes after the last backup, run `restic unlock` (it removes only locks older than that),
+then `prune`. Never `unlock --remove-all` while a backup runs. On one host `prune` waits for a
+running `backup`, `verify` or `restore`, but not for an `export` or `inspect`; on another machine
+it waits for nothing. A command whose run is pruned meanwhile fails: `verify`, `export` and
+`inspect` are simply run again, a `restore` may by then have emptied the target, so never prune
+during one.
+
 Without the file nothing is backed up. `bootstrap.sh` and `install.sh` install the script and the
 timers, and enable the timers of an environment that has the file when they run; after writing
 `backup.env` for the first time, run them again (or `systemctl enable --now
@@ -457,8 +479,9 @@ owner decision of 2026-11-20). Until that machine exists, the operator runs `aap
 prune` on the host with such a key in `backup.env` for that one run. A late prune only costs
 storage.
 
-**A break-in on the VPS** must not destroy the backups (B-3). With Google Cloud Storage the key
-of the host can delete objects, so the protection is the bucket's *soft delete*: deleted objects
+**A break-in on the VPS** must not destroy the backups (B-3): give the host a key that cannot delete
+them, as above, and look at the runs in `status` before the next `prune`. With the Google Cloud
+Storage role of the table above the key of the host can delete objects, so there the protection is the bucket's *soft delete*: deleted objects
 stay recoverable for its retention (7 days by default; set it longer than the time it takes to
 notice). The final provider and its protection follow the test of B-3.
 

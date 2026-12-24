@@ -157,6 +157,14 @@ restic() {
         "$RESTIC_IMAGE" "$@"
 }
 
+# Every command that only reads this environment's repository. Without a lock: a storage key that
+# may only add objects cannot remove restic's lock files, so each command would leave one, and
+# `check`, which wants the repository to itself, would refuse for as long as any is there. What the
+# lock kept away is a prune at the same time (docs/DEPLOYMENT.md "Backups").
+restic_read() {
+    restic --no-lock "$@"
+}
+
 pg() {  # a tool of the database image on the environment's private network
     docker run --rm -i "${TOOL_LIMITS[@]}" --network "$PRIVATE_NETWORK" -e PGPASSWORD \
         "$DB_IMAGE" "$@"
@@ -176,7 +184,7 @@ lock_host() {
 
 ensure_repository() {
     local status=0
-    restic cat config > /dev/null 2>&1 || status=$?
+    restic_read cat config > /dev/null 2>&1 || status=$?
     case $status in
         0) return 0 ;;
         10) log "creating the repository"  # restic: the repository does not exist
@@ -187,7 +195,7 @@ ensure_repository() {
 
 SNAPSHOTS_JSON=""
 load_snapshots() {
-    SNAPSHOTS_JSON=$(restic snapshots --json --host "$SOURCE_PROJECT") \
+    SNAPSHOTS_JSON=$(restic_read snapshots --json --host "$SOURCE_PROJECT") \
         || fail_with "$EXIT_UNREADABLE" "the repository cannot be read (unreachable, or a wrong password)"
 }
 
@@ -307,13 +315,13 @@ do_verify() {
     done
     [[ "$ready" == true ]] || fail "the scratch database did not start"
     log "restoring the database of $run into a scratch database"
-    restic dump "$db_id" /db.dump \
+    restic_read dump "$db_id" /db.dump \
         | docker exec -i "$scratch-db" pg_restore -h 127.0.0.1 -U app -d app --no-owner \
             --exit-on-error || fail "the database of $run does not restore"
     local listing
     listing=$(mktemp -d)
     CLEANUPS+=("rm -rf '$listing'")
-    restic ls "$files_id" > "$listing/files.txt" || fail "the files of $run cannot be listed"
+    restic_read ls "$files_id" > "$listing/files.txt" || fail "the files of $run cannot be listed"
     chmod 755 "$listing" && chmod 644 "$listing/files.txt"
     log "checking it with the release"
     docker run --rm "${TOOL_LIMITS[@]}" --network "$scratch" -v "$listing:/listing:ro" \
@@ -326,7 +334,7 @@ do_verify() {
         *) fail "the check failed (exit code $status)" ;;
     esac
     log "reading back a sample of the repository"
-    restic check --read-data-subset="$VERIFY_READ" > /dev/null || fail "the repository check failed"
+    restic_read check --read-data-subset="$VERIFY_READ" > /dev/null || fail "the repository check failed"
     log "done"
 }
 
@@ -405,20 +413,20 @@ do_restore() {
     pg psql -qh db -U app -d app -v ON_ERROR_STOP=1 \
         -c "DROP SCHEMA public CASCADE" -c "CREATE SCHEMA public" > /dev/null \
         || fail "the target database could not be emptied"
-    restic dump "$db_id" /db.dump \
+    restic_read dump "$db_id" /db.dump \
         | pg pg_restore -h db -U app -d app --no-owner --exit-on-error \
         || fail "the database restore failed"
     log "the files of $run"
     find "$ENV_DIR/files/blobs" -mindepth 1 -delete 2> /dev/null || true
     RESTIC_MOUNTS=(-v "$ENV_DIR/files:/src/files")
-    restic restore "$files_id" --target / --include /src/files > /dev/null \
+    restic_read restore "$files_id" --target / --include /src/files > /dev/null \
         || fail "the files restore failed"
     log "the secrets and the installation id of $run"
     local scratch
     scratch=$(mktemp -d "$ENV_DIR/.restore.XXXXXX")
     CLEANUPS+=("rm -rf '$scratch'")
     RESTIC_MOUNTS=(-v "$scratch:/restore")
-    restic restore "$config_id" --target /restore --include /src > /dev/null \
+    restic_read restore "$config_id" --target /restore --include /src > /dev/null \
         || fail "the config restore failed"
     RESTIC_MOUNTS=(-v "$ENV_DIR:/src:ro")
     if [[ -f "$scratch/src/.env" ]]; then merge_env "$scratch/src/.env" "$only"; fi
@@ -449,7 +457,7 @@ do_restore() {
 # comes from the output, never from the status of the pipe.
 migrations_head() {  # $1: the db snapshot
     [[ -n "$DB_IMAGE" ]] || return 0
-    { restic dump "$1" /db.dump || true; } \
+    { restic_read dump "$1" /db.dump || true; } \
         | docker run --rm -i "${TOOL_LIMITS[@]}" --network none --entrypoint sh "$DB_IMAGE" \
             -c 'pg_restore -f - --data-only -t alembic_version 2> /dev/null; cat > /dev/null' \
         | awk '/^COPY .*alembic_version/ { copy = 1; next }
@@ -476,7 +484,7 @@ do_inspect() {
     read -r db_id _ config_id run <<< "$ids"
     head=$(migrations_head "$db_id")
     # The country of the installation (a plain setting, EXPORT_SETTINGS), when the run has it.
-    country=$(restic dump "$config_id" /src/settings.env 2> /dev/null \
+    country=$(restic_read dump "$config_id" /src/settings.env 2> /dev/null \
         | sed -n 's/^COUNTRY=\([A-Z][A-Z]\)$/\1/p' | tail -n 1) || country=""
     python3 -c '
 import json, sys
@@ -521,7 +529,7 @@ exported() {  # restic on the export's repository; EXPORT_SRC (if set) mounted a
 }
 
 restore_size() {  # $1: a snapshot -> its size restored, in bytes
-    restic stats --json --mode restore-size "$1" \
+    restic_read stats --json --mode restore-size "$1" \
         | python3 -c 'import json, sys; print(json.load(sys.stdin)["total_size"])'
 }
 
@@ -544,7 +552,7 @@ CARRIED_ENV="" CARRIED_SETTINGS=""
 export_config() {  # $1: the config snapshot, $2: the run
     install -d -m 700 "$EXPORT_SCRATCH/config" "$EXPORT_SCRATCH/clean"
     RESTIC_MOUNTS=(-v "$EXPORT_SCRATCH/config:/restore")
-    restic restore "$1" --target /restore --include /src > /dev/null \
+    restic_read restore "$1" --target /restore --include /src > /dev/null \
         || fail "the config could not be read"
     local old_umask
     old_umask=$(umask)
@@ -620,13 +628,13 @@ do_export() {
     log "a new repository in $EXPORT_TARGET"
     exported init > /dev/null || fail "the new repository could not be created"
     log "the database of $run"
-    restic dump "$db_id" /db.dump \
+    restic_read dump "$db_id" /db.dump \
         | exported backup --stdin --stdin-filename db.dump --host "$EXPORT_HOST" \
             --tag db --tag "$run" --quiet || fail "the database could not be exported"
     log "the files of $run"
     install -d -m 700 "$EXPORT_SCRATCH/files"
     RESTIC_MOUNTS=(-v "$EXPORT_SCRATCH/files:/restore")
-    restic restore "$files_id" --target /restore --include /src/files > /dev/null \
+    restic_read restore "$files_id" --target /restore --include /src/files > /dev/null \
         || fail "the files could not be read"
     local paths=(/src/files/blobs)
     [[ -e "$EXPORT_SCRATCH/files/src/files/INSTANCE" ]] && paths+=(/src/files/INSTANCE)

@@ -48,6 +48,11 @@ mount_of() {  # the host side of "-v <host>:<path>" for the container path in $W
         previous=$argument
     done
 }
+# A storage that cannot delete restic's lock files: `check` refuses while one is there.
+if [[ -n "${LOCKED:-}" && "$*" == *"restic/restic:"*" check "* && "$*" != *" --no-lock "* ]]; then
+  echo "unable to create lock in backend: repository is already locked" >&2
+  exit 11
+fi
 case "$*" in
   *"{{.State.Running}}"*) echo "${DB_RUNNING:-true}" ;;
   "container inspect "*) exit 0 ;;
@@ -306,6 +311,45 @@ def test_verify_checks_the_newest_complete_run_and_cleans_up(
     assert "network rm aap-dev-verify" in calls  # cleaned up whatever happened
     ping = "abc" if expected == 0 else "abc/fail"
     assert f'url = "https://ping.example/{ping}"' in _pings(host)
+
+
+def test_verify_passes_when_the_storage_key_cannot_remove_locks(host: dict) -> None:
+    """Task 025: an append-only key leaves every lock, and a check with a lock would refuse."""
+    result = _run(host, "verify", LOCKED="1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+# The restic commands that write; every other one only reads.
+WRITING = {"init", "backup", "forget", "prune"}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["backup"], ["verify"], ["restore", "--replace-data"], ["inspect"], ["status"], ["prune"],
+        ["export"],
+    ],
+)  # fmt: skip
+def test_a_command_that_only_reads_leaves_no_lock(
+    host: dict, tmp_path: Path, command: list[str]
+) -> None:
+    if command == ["export"]:
+        paths = ["--to", str(tmp_path / "export"), "--password-file", str(tmp_path / "password")]
+        command = [*command, *paths]
+
+    result = _run(host, *command, USERS="3")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    of_this_repository = [
+        call.split("restic/restic:", 1)[1].split()[1:]
+        for call in _calls(host)
+        if "restic/restic:" in call and "RESTIC_PASSWORD_FILE" not in call
+    ]
+    assert of_this_repository
+    for arguments in of_this_repository:
+        writes = WRITING & set(arguments[:1])
+        assert (arguments[0] == "--no-lock") != bool(writes), arguments
 
 
 def test_status_counts_complete_runs(host: dict) -> None:
