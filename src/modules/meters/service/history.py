@@ -3,7 +3,7 @@
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import not_found
@@ -311,8 +311,10 @@ class ReadingHistoryService:
         )
 
     async def get_history(
-        self, user: CurrentUserDTO, reading_id: uuid.UUID
+        self, user: CurrentUserDTO, reading_id: uuid.UUID, limit: int = 50, offset: int = 0
     ) -> ReadingHistoryResponse:
+        """One page of the changes of a reading, oldest first, and how many there are (task 018:
+        the log only grows, so it is never returned whole)."""
         row = (
             await self.session.execute(
                 select(MeterReading.meter_id, MeterDevice.apartment_id, ReadingPeriod.period_code)
@@ -332,11 +334,21 @@ class ReadingHistoryService:
         if not visible:
             raise not_found("READING_NOT_FOUND", "Reading not found.")
 
+        total = int(
+            await self.session.scalar(
+                select(func.count())
+                .select_from(MeterReadingLog)
+                .where(MeterReadingLog.reading_id == reading_id)
+            )
+            or 0
+        )
         logs = list(
             await self.session.scalars(
                 select(MeterReadingLog)
                 .where(MeterReadingLog.reading_id == reading_id)
                 .order_by(MeterReadingLog.changed_at, MeterReadingLog.id)
+                .limit(limit)
+                .offset(offset)
             )
         )
 
@@ -364,4 +376,5 @@ class ReadingHistoryService:
                 )
                 for log in logs
             ],
+            total=total,
         )

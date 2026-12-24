@@ -332,6 +332,7 @@ anyone reads them without signing in.
 - `ck_comm_posts_thread_one_apartment`: an `APARTMENT_THREAD` is `APARTMENT_LIST` with exactly one apartment (`NOT jsonb_path_exists(target_apartment_ids, '$[1]')`; the target check above already makes the list a non-empty array). `ck_comm_posts_thread_comments_enabled`: an `APARTMENT_THREAD` always takes comments.
 - `ck_comm_posts_activity_after_creation`: `last_activity_at >= created_at`.
 - Index `ix_comm_posts_building_type_activity (building_id, post_type, last_activity_at)` for the thread inbox.
+- Indexes `ix_comm_posts_author_created` and `ix_comm_comments_author_created`, `(author_user_id, created_at)`, for the per-author limits (migration 048, backend task 018).
 - `ck_comm_posts_only_emergency_inactive`: only an `EMERGENCY` can have `is_active = FALSE`.
 - Titles and bodies are never blank (`btrim(...) <> ''`).
 - `ck_comm_posts_only_topics_deleted` (was `ck_comm_posts_only_forum_deleted` before migration 014): only a `FORUM_TOPIC` or a `BOARD_TOPIC` can be deleted (threads are a record); `ck_comm_posts_deleted_consistent`: `deleted_at` and `deleted_by_user_id` are set together.
@@ -444,6 +445,7 @@ Rows of `notif_link_codes` and `notif_link_attempts` older than 24 hours are del
 - `ck_notif_deliveries_attempts`: `attempts BETWEEN 0 AND 5`; `ck_notif_deliveries_priority`: `priority IN (0, 1)`.
 - `ix_notif_deliveries_due`: partial index `(priority, next_attempt_at) WHERE status IN ('PENDING', 'SENDING')` for the dispatcher.
 - `ix_notif_deliveries_feed`: `(user_id, created_at DESC) WHERE channel = 'in_app'` for the feed.
+- `ix_notif_deliveries_external_recent`: `(user_id, created_at) WHERE channel <> 'in_app'`, for `THREAD_NOTICE_COOLDOWN` (docs/API.md section 6; migration 048).
 - **Claiming never breaks the `attempts` check.** The claim takes `PENDING` rows that are due and `SENDING` rows whose lease expired, both only with `attempts < 5`. In the same transaction, an expired `SENDING` row with `attempts = 5` becomes `FAILED` with `error_code = 'LEASE_EXPIRED'`.
 - `in_app` rows are inserted as `SENT` with `attempts = 0` and `next_attempt_at = sent_at = created_at`, and never go through the dispatcher.
 - **Retention:** rows older than `NOTIFICATIONS_RETENTION_DAYS` (default 180) are deleted by the scheduler.
@@ -798,6 +800,19 @@ Every version of a ballot, for official decisions later; never returned in part 
 | `answers` | `JSONB` | `NOT NULL` | `[{"question_id", "option_ids", "value"}]` after the check (canonical values); the same answers again add no revision |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL` | |
 
+One person adds at most 10 changes (revisions after the first) of a ballot in 24 hours
+(docs/API.md section 8).
+
+### Table: `gov_poll_results` (migration 048, backend task 018)
+*(The totals of a closed poll, computed at the first read after closing, under the poll's
+row lock, and kept: a closed poll does not change. Computed again only when a release changed
+their shape; not stored while the installation is read-only.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `poll_id` | `UUID` | `PK`, `FK -> gov_polls ON DELETE CASCADE` | |
+| `results` | `JSONB` | `NOT NULL` | `{"board": <PollResults>, "everyone": <PollResults>}`: the board's totals with the own-value texts, and everyone else's without |
+| `computed_at` | `TIMESTAMPTZ` | `NOT NULL` | |
+
 ---
 
 ## 9. Module `building_settings`: building settings (epic E9, task I0)
@@ -1036,7 +1051,22 @@ expects. The bytes live on disk, never in the database. Migration 022.*
   before its row is inserted, so a crash leaves at most a blob without a row (the janitor removes
   it), never a row without a blob.
 - The quota counts the live rows (`deleted_at IS NULL`): deleting frees room at once. Deleted
-  rows not purged yet may add up to at most the quota once more (they still use the disk).
+  rows not purged yet of a class (photos, documents) may add up to at most that class's room once
+  more (they still use the disk), so deleted photos never block documents (backend task 018).
+  `python -m src.modules.files erase-deleted` purges every deleted row at once.
+
+### Table: `core_file_upload_failures` (migration 048, backend task 018)
+*(Uploads that failed by the client's doing, counted against 20 per account in 24 hours. No file,
+no name: who, when and the error code.)*
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PK` | |
+| `user_id` | `UUID` | `FK(core_users.id) ON DELETE CASCADE, NOT NULL` | |
+| `reason` | `VARCHAR(32)` | `NOT NULL` | The `error_code` of the failure, e.g. `UPLOAD_TIMEOUT` |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL` | |
+
+- `ix_core_file_upload_failures_user_created`: `(user_id, created_at)`.
+- The janitor deletes rows older than a day.
 
 ### Table: `core_file_alerts` (task F4, migration 024)
 *(Which usage thresholds the board was told about, so each is told once.)*

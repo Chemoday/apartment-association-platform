@@ -11,10 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from src.core.database import build_engine
 from src.core.event_bus import EventOutbox, InMemoryEventBus
 from src.core.exceptions import DomainError
-from src.modules.governance.models import BallotRevision
+from src.modules.governance import service as governance_service
+from src.modules.governance.models import BallotRevision, PollResult
 from src.modules.governance.schemas import (
     AnswerInput,
     BallotRequest,
+    DeadlineUpdate,
     Eligibility,
     PollDraftRequest,
     PollUnit,
@@ -101,3 +103,48 @@ async def test_an_answer_racing_a_close_is_either_in_or_refused(committed) -> No
 
     async with AsyncSession(engine) as check:
         assert await check.scalar(select(func.count()).select_from(BallotRevision)) == 0
+
+
+def pass_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The service's clock goes past the first deadline of the poll (3 days), not past an
+    extension by 5 days."""
+    monkeypatch.setattr(governance_service, "_now", lambda: datetime.now(UTC) + timedelta(days=4))
+
+
+async def test_results_wait_for_an_answer_accepted_before_the_deadline(
+    committed, monkeypatch
+) -> None:
+    # Regression (task 018): the results were kept for good without the answer still committing.
+    engine, data = committed
+    world, poll = data["world"], data["poll"]
+    async with AsyncSession(engine) as resident_session, AsyncSession(engine) as board_session:
+        resident_service, owner = await service_for(resident_session, world.owner_14.id)
+        board_service, chairman = await service_for(board_session, world.chairman.id)
+        await resident_service.answer(owner, poll.id, bags(poll, "1"))
+        pass_the_deadline(monkeypatch)
+        waiting = asyncio.create_task(board_service.get_results(chairman, poll.id))
+        await asyncio.sleep(BLOCKED)
+        assert not waiting.done(), "the results wait for the answer"
+        await resident_session.commit()
+        assert (await waiting).participation.answered == 1
+        await board_session.commit()
+
+
+async def test_results_read_during_an_extension_are_not_kept(committed, monkeypatch) -> None:
+    # Regression (task 018): the totals of a poll that is open again were kept as the final ones.
+    engine, data = committed
+    world, poll = data["world"], data["poll"]
+    async with AsyncSession(engine) as extending, AsyncSession(engine) as reading:
+        extending_service, chairman = await service_for(extending, world.chairman.id)
+        reading_service, reader = await service_for(reading, world.chairman.id)
+        later = DeadlineUpdate(closes_at=datetime.now(UTC) + timedelta(days=5))
+        await extending_service.extend_poll(chairman, poll.id, later)
+        pass_the_deadline(monkeypatch)
+        waiting = asyncio.create_task(reading_service.get_results(reader, poll.id))
+        await asyncio.sleep(BLOCKED)
+        assert not waiting.done(), "the results wait for the extension"
+        await extending.commit()
+        await waiting
+        await reading.commit()
+    async with AsyncSession(engine) as check:
+        assert await check.scalar(select(func.count()).select_from(PollResult)) == 0

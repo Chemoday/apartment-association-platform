@@ -379,3 +379,12 @@ def unsubscribe_links(site_url: str, token: str) -> tuple[str, str]:
         f"{site_url}{UNSUBSCRIBE_PATH}#{token}",
         f"{site_url}{UNSUBSCRIBE_API_PATH}?token={token}",
     )
+
+
+# At most one external notice (e-mail, Telegram, push) per person in this time: of all the
+# conversations of an apartment when a resident writes, of the one thread when the board writes
+# (task 018, DOS-05, owner decision); the feed in the app keeps every message.
+THREAD_NOTICE_COOLDOWN = timedelta(minutes=15)
+THREAD_EVENT_TYPES = frozenset(
+    {NotificationEventType.APARTMENT_MESSAGE, NotificationEventType.APARTMENT_MESSAGE_TO_BOARD}
+)

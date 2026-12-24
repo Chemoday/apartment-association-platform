@@ -9,13 +9,17 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
 from fastapi import Depends
+from pydantic import ValidationError
 from sqlalchemy import ColumnElement, and_, case, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError, not_found
+from src.core.exceptions import DomainError, not_found, rate_limited
+from src.core.limits import window_wait
 from src.core.months import UtcMonth
+from src.core.operating import writes_paused
 from src.core.translatable import TranslatableText
 from src.core.usage import rows_in_month
 from src.modules.governance.events import PollOpened
@@ -27,8 +31,11 @@ from src.modules.governance.models import (
     PollElector,
     PollOption,
     PollQuestion,
+    PollResult,
 )
 from src.modules.governance.policies import (
+    BALLOT_CHANGES_PER_POLL_PER_DAY,
+    BALLOT_CHANGES_WINDOW,
     MAX_POLL_DURATION,
     AnswerProblem,
     CheckedAnswer,
@@ -411,6 +418,56 @@ class GovernanceService:
         status = self._status(poll)
         if not results_available(status, board=board):
             raise _results_not_available(status)
+        if status == PollStatus.CLOSED:
+            if (stored := await self._stored_results(poll.id, board=board)) is not None:
+                return stored
+            # A deadline closes a poll without a write, so an answer accepted just before it, or
+            # an extension, may still be uncommitted. Both hold the poll's row: wait for them,
+            # then look again, or totals without that answer would be kept for good.
+            await self.session.refresh(poll, with_for_update=True)
+            status = self._status(poll)
+            if not results_available(status, board=board):
+                raise _results_not_available(status)
+            if status == PollStatus.CLOSED:
+                return await self._closed_results(poll, board=board)
+        return await self._tally(poll, status, with_texts=board)
+
+    async def _stored_results(self, poll_id: uuid.UUID, *, board: bool) -> PollResults | None:
+        """The kept results of a closed poll; None when there are none yet, or when they were
+        stored in a shape an older release had (they are computed again)."""
+        stored = await self.session.scalar(
+            select(PollResult.results).where(PollResult.poll_id == poll_id)
+        )
+        if stored is None:
+            return None
+        try:
+            return PollResults.model_validate(stored["board" if board else "everyone"])
+        except (KeyError, ValidationError):
+            return None
+
+    async def _closed_results(self, poll: Poll, *, board: bool) -> PollResults:
+        """A closed poll never changes: its results are computed once and kept (task 018). The
+        caller holds the poll's row lock. While read-only they are computed but not kept."""
+        if (stored := await self._stored_results(poll.id, board=board)) is not None:
+            return stored  # another reader computed them while this one waited
+        for_board = await self._tally(poll, PollStatus.CLOSED, with_texts=True)
+        for_everyone = await self._tally(poll, PollStatus.CLOSED, with_texts=False)
+        if not writes_paused():
+            values = {
+                "results": {
+                    "board": for_board.model_dump(mode="json"),
+                    "everyone": for_everyone.model_dump(mode="json"),
+                },
+                "computed_at": _now(),
+            }
+            await self.session.execute(
+                pg_insert(PollResult)
+                .values(poll_id=poll.id, **values)
+                .on_conflict_do_update(index_elements=["poll_id"], set_=values)
+            )
+        return for_board if board else for_everyone
+
+    async def _tally(self, poll: Poll, status: PollStatus, *, with_texts: bool) -> PollResults:
         questions, options = await self._questions(poll.id)
         electorate = await self.session.scalar(
             select(func.count()).select_from(PollElector).where(PollElector.poll_id == poll.id)
@@ -451,7 +508,7 @@ class GovernanceService:
             ],
             electorate or 0,
             ballots,
-            with_texts=board,
+            with_texts=with_texts,
         )
         return PollResults(
             poll_id=poll.id,
@@ -694,6 +751,29 @@ class GovernanceService:
             )
         await self.session.flush()
 
+    async def _within_daily_changes(
+        self, ballot: Ballot, user: CurrentUserDTO, now: datetime
+    ) -> None:
+        """A person changes a ballot at most BALLOT_CHANGES_PER_POLL_PER_DAY times a day (task
+        018, DOS-08): every change is a kept revision. The elector and the ballot are locked, so
+        counting and writing cannot interleave."""
+        times = list(
+            await self.session.scalars(
+                select(BallotRevision.created_at).where(
+                    BallotRevision.ballot_id == ballot.id,
+                    BallotRevision.revision > 1,  # changes; the first ballot is no change
+                    BallotRevision.cast_by_user_id == user.id,
+                    BallotRevision.created_at > now - BALLOT_CHANGES_WINDOW,
+                )
+            )
+        )
+        wait = window_wait(times, BALLOT_CHANGES_PER_POLL_PER_DAY, BALLOT_CHANGES_WINDOW, now)
+        if wait is not None:
+            raise rate_limited(
+                wait, "You changed this answer too often today; try again later.",
+                reason="BALLOT_CHANGES",
+            )  # fmt: skip
+
     async def _store_ballot(
         self,
         user: CurrentUserDTO,
@@ -725,6 +805,7 @@ class GovernanceService:
             same = {tuple(row) for row in current} == _answer_rows(answers)
             if same and ballot.cast_by_user_id == user.id:
                 return  # the same person sends the same answers again: no new version
+            await self._within_daily_changes(ballot, user, now)
             ballot.cast_by_user_id, ballot.revision, ballot.updated_at = (
                 user.id,
                 ballot.revision + 1,

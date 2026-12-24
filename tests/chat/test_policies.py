@@ -3,7 +3,14 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from src.modules.chat.policies import HISTORY, rate_limit, takes_part, window_start
+from src.modules.chat.policies import (
+    HISTORY,
+    PER_HOUR,
+    PER_MINUTE,
+    rate_limit,
+    takes_part,
+    window_start,
+)
 from src.modules.property.schemas import (
     ApartmentMembershipDTO,
     BuildingRole,
@@ -45,26 +52,34 @@ def test_the_window_is_two_hours_and_starts_no_earlier_than_turning_on() -> None
     assert window_start(NOW, NOW - timedelta(minutes=5)) == NOW - timedelta(minutes=5)
 
 
-def test_ten_messages_a_minute() -> None:
-    times = [NOW - timedelta(seconds=50 - i) for i in range(10)]  # 50 s .. 41 s ago
-    assert rate_limit(times[:9], NOW) is None
+def test_the_limits_are_the_documented_ones() -> None:
+    assert (PER_MINUTE, PER_HOUR) == (30, 600)
+
+
+def test_the_minute_limit() -> None:
+    step = timedelta(seconds=40) / PER_MINUTE
+    times = [NOW - timedelta(seconds=50) + step * i for i in range(PER_MINUTE)]  # 50 s .. 11 s ago
+    assert rate_limit(times[:-1], NOW) is None
     assert rate_limit(times, NOW) == ("MINUTE_LIMIT", 10), "the oldest leaves the minute in 10 s"
 
 
-def test_sixty_messages_an_hour() -> None:
-    times = [NOW - timedelta(minutes=59, seconds=30) + timedelta(seconds=55 * i) for i in range(60)]
+def test_the_hour_limit() -> None:
+    step = timedelta(minutes=58) / PER_HOUR
+    start = NOW - timedelta(minutes=59, seconds=30)
+    times = [start + step * i for i in range(PER_HOUR)]
     assert all(t < NOW - timedelta(minutes=1) for t in times)
-    assert rate_limit(times[:59], NOW) is None
+    assert rate_limit(times[:-1], NOW) is None
     assert rate_limit(times, NOW) == ("HOUR_LIMIT", 30)
-    old = [NOW - timedelta(hours=1, seconds=1)] * 100
+    old = [NOW - timedelta(hours=1, seconds=1)] * (PER_HOUR + 40)
     assert rate_limit(old, NOW) is None, "messages older than an hour do not count"
 
 
 def test_the_wait_is_at_least_a_second() -> None:
-    times = [NOW - timedelta(seconds=59, microseconds=999_000)] * 10
+    times = [NOW - timedelta(seconds=59, microseconds=999_000)] * PER_MINUTE
     assert rate_limit(times, NOW) == ("MINUTE_LIMIT", 1)
 
 
 def test_with_both_limits_broken_the_longer_wait_is_told() -> None:
-    times = [NOW - timedelta(minutes=50)] * 50 + [NOW - timedelta(seconds=5)] * 10
+    times = [NOW - timedelta(minutes=50)] * (PER_HOUR - PER_MINUTE)
+    times += [NOW - timedelta(seconds=5)] * PER_MINUTE
     assert rate_limit(times, NOW) == ("HOUR_LIMIT", 600), "not the 55 s of the minute limit"

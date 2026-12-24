@@ -6222,6 +6222,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many requests (see retry_after_seconds and the Retry-After header). error_code: `RATE_LIMITED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -6258,6 +6268,30 @@
               "type": "string",
               "format": "uuid",
               "title": "Reading Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -7489,6 +7523,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many requests (see retry_after_seconds and the Retry-After header). error_code: `RATE_LIMITED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -7891,6 +7935,16 @@
           },
           "422": {
             "description": "Invalid input. error_code: `VALIDATION_ERROR`, `INVALID_AUTHOR_APARTMENT`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests (see retry_after_seconds and the Retry-After header). error_code: `RATE_LIMITED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -9457,6 +9511,16 @@
           },
           "422": {
             "description": "Invalid input. error_code: `VALIDATION_ERROR`, `INVALID_ANSWER`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests (see retry_after_seconds and the Retry-After header). error_code: `RATE_LIMITED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -13514,7 +13578,7 @@
           "chat"
         ],
         "summary": "Post Message",
-        "description": "Write a message to the building chat (at most 10 a minute and 60 an hour).",
+        "description": "Write a message to the building chat (at most 30 a minute and 600 an hour).",
         "operationId": "post_message_api_v1_chat_messages_post",
         "security": [
           {
@@ -23807,6 +23871,10 @@
             },
             "type": "array",
             "title": "Entries"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
           }
         },
         "type": "object",
@@ -23814,7 +23882,8 @@
           "reading_id",
           "meter_id",
           "period_code",
-          "entries"
+          "entries",
+          "total"
         ],
         "title": "ReadingHistoryResponse"
       },

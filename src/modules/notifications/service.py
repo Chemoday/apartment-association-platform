@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import Request
 from opentelemetry import trace
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,7 +43,7 @@ from src.modules.notifications.policies import (
     priority_for,
     unsubscribe_delivery_id,
 )
-from src.modules.notifications.routing import ROUTES
+from src.modules.notifications.routing import ROUTES, ExternalCooldown
 from src.modules.notifications.schemas import (
     Channel,
     ChannelAvailability,
@@ -412,6 +412,7 @@ class NotificationsSubscriber:
                     dedup_key=fanout.dedup_key,
                     subject=fanout.subject,
                     params=fanout.params,
+                    external_cooldown=fanout.external_cooldown,
                 )
             await session.commit()
 
@@ -520,10 +521,12 @@ class NotificationsSubscriber:
         subject: tuple[SubjectType, uuid.UUID],
         params: dict[str, Any],
         now: datetime | None = None,
+        external_cooldown: ExternalCooldown | None = None,
     ) -> None:
         """Insert a notification for these recipients on every channel they want (a mandatory one
         on every channel) and can be reached on, in the caller's transaction (the caller
-        commits). Also used by the scheduler for reading reminders."""
+        commits). Also used by the scheduler for reading reminders. `external_cooldown`:
+        who gets it in the app only."""
         recipients = list(recipients)
         rows = {
             "event_type": event_type,
@@ -534,8 +537,37 @@ class NotificationsSubscriber:
             "now": now,
         }
         await self._insert(session, [(r, None) for r in recipients], channel=Channel.IN_APP, **rows)
-        for channel, targets in (await self._external_targets(session, recipients)).items():
+        external = recipients
+        if external_cooldown is not None and recipients:
+            external = await self._outside_cooldown(session, recipients, external_cooldown, now)
+        for channel, targets in (await self._external_targets(session, external)).items():
             await self._insert(session, targets, channel=channel, **rows)
+
+    async def _outside_cooldown(
+        self,
+        session: AsyncSession,
+        recipients: list[RecipientDTO],
+        cooldown: ExternalCooldown,
+        now: datetime | None,
+    ) -> list[RecipientDTO]:
+        """The recipients without an external notice the cooldown counts (one that failed or was
+        skipped never arrived, so it does not count)."""
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"notif:cooldown:{cooldown.lock_key}"},
+        )
+        statement = select(Delivery.user_id).where(
+            Delivery.user_id.in_([r.user_id for r in recipients]),
+            Delivery.channel != Channel.IN_APP,
+            Delivery.event_type.in_(list(cooldown.event_types)),
+            Delivery.params.contains(dict(cooldown.params)),
+            Delivery.created_at > (now or datetime.now(UTC)) - cooldown.window,
+            Delivery.status.not_in([DeliveryStatus.FAILED, DeliveryStatus.SKIPPED]),
+        )
+        if cooldown.subject_id is not None:
+            statement = statement.where(Delivery.subject_id == cooldown.subject_id)
+        recent = set(await session.scalars(statement.distinct()))
+        return [r for r in recipients if r.user_id not in recent]
 
     async def _insert(
         self,

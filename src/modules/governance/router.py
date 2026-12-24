@@ -171,6 +171,7 @@ async def cancel_poll(poll_id: uuid.UUID, user: Caller, service: Service) -> Pol
             404: ["POLL_NOT_FOUND"],
             409: ["POLL_NOT_OPEN"],
             422: ["VALIDATION_ERROR", "INVALID_ANSWER"],
+            429: ["RATE_LIMITED"],
         }
     ),
 )

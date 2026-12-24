@@ -178,3 +178,17 @@ def comment_is_editable(
 def sees_hidden_text(building_role: BuildingRole, is_author: bool) -> bool:
     """Who reads a hidden comment's text and the reason: its author and the board."""
     return is_author or building_role in HIDER_ROLES
+
+
+# Per author (task 018, DOS-05): a ceiling against a flood by one account, far above what a lively
+# neighbour writes (owner, 2026-12-13); a thread's notices have their own cooldown. An emergency,
+# and what another module publishes, is never held back.
+POSTS_PER_HOUR = 60
+POSTS_PER_DAY = 300
+COMMENTS_PER_MINUTE = 30
+COMMENTS_PER_HOUR = 600
+POST_LIMITS = ((POSTS_PER_HOUR, timedelta(hours=1)), (POSTS_PER_DAY, timedelta(days=1)))
+COMMENT_LIMITS = (
+    (COMMENTS_PER_MINUTE, timedelta(minutes=1)),
+    (COMMENTS_PER_HOUR, timedelta(hours=1)),
+)

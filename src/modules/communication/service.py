@@ -7,7 +7,7 @@ badges come from the property services; property models are never imported or jo
 
 import uuid
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import Depends
@@ -21,6 +21,7 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -28,7 +29,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import DbSession, get_event_outbox
 from src.core.event_bus import EventOutbox
-from src.core.exceptions import DomainError, not_found
+from src.core.exceptions import DomainError, not_found, rate_limited
+from src.core.limits import window_wait
 from src.core.months import UtcMonth
 from src.core.translatable import TranslatableText
 from src.core.usage import rows_in_month
@@ -47,8 +49,10 @@ from src.modules.communication.models import Comment, EmergencyAck, Post
 from src.modules.communication.policies import (
     ACTIVITY_SORTED_TYPES,
     COMMENT_HIDEABLE_ON,
+    COMMENT_LIMITS,
     FEED_HIDDEN_TYPES,
     HIDEABLE_POST_TYPES,
+    POST_LIMITS,
     can_publish,
     comment_editable_until,
     comment_is_editable,
@@ -410,6 +414,12 @@ class CommunicationService:
         """A post by the caller. `origin` is set only by other modules' services (never by a
         request): MAINTENANCE for what the maintenance calendar publishes as a board member."""
         target = await self._checked_target(user, request)
+        if origin is None and request.post_type != PostType.EMERGENCY:
+            # An emergency is never held back; what another module publishes is not a person's.
+            await self._within_author_limits(
+                user.id, Post, POST_LIMITS, "POST_LIMIT",
+                Post.origin.is_(None), Post.post_type != PostType.EMERGENCY,
+            )  # fmt: skip
         author_apartment_id = await self._new_post_author_apartment(user, request, target)
         post = Post(
             building_id=user.building_id,
@@ -529,6 +539,34 @@ class CommunicationService:
         elif post.post_type == PostType.APARTMENT_THREAD:
             self._message_posted(post, None, user.id, author_apartment_id)
 
+    async def _within_author_limits(
+        self,
+        user_id: uuid.UUID,
+        model: type[Post] | type[Comment],
+        limits: tuple[tuple[int, timedelta], ...],
+        reason: str,
+        *counted: ColumnElement[bool],
+    ) -> None:
+        """At most `limit` posts (or comments) of one author per window (task 018, DOS-05): each
+        one notifies people. `counted` leaves out what is never held back. One author at a time,
+        so counting and writing cannot interleave."""
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"comm:author:{user_id}"},
+        )
+        now = datetime.now(UTC)
+        longest = max(window for _, window in limits)
+        times = list(
+            await self.session.scalars(
+                select(model.created_at).where(
+                    model.author_user_id == user_id, model.created_at > now - longest, *counted
+                )
+            )
+        )
+        waits = [w for limit, window in limits if (w := window_wait(times, limit, window, now))]
+        if waits:
+            raise rate_limited(max(waits), "Too many messages; try again later.", reason=reason)
+
     async def add_comment(
         self, user: CurrentUserDTO, post_id: uuid.UUID, request: CommentCreateRequest
     ) -> CommentView:
@@ -541,6 +579,7 @@ class CommunicationService:
                 error_code="COMMENTS_DISABLED",
                 message="Comments are disabled for this post.",
             )
+        await self._within_author_limits(user.id, Comment, COMMENT_LIMITS, "COMMENT_LIMIT")
         if post.post_type == PostType.APARTMENT_THREAD:
             author_apartment_id = self._thread_author(
                 user, _thread_apartment(post), request.author_apartment_id

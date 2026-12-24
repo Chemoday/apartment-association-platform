@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 
 from src.core.exceptions import AUTH_ERRORS, error_responses, not_found
 from src.core.security import get_current_user, require_building_roles
+from src.core.validation import Offset
 from src.modules.meters.schemas import (
     CONSUMPTION_MONTHS_DEFAULT,
     CONSUMPTION_MONTHS_MAX,
@@ -77,6 +78,7 @@ async def my_dashboard(
     response_model=ReadingResponse,
     responses=error_responses(
         {
+            429: ["RATE_LIMITED"],
             403: ["FORBIDDEN"],
             404: ["METER_NOT_FOUND", "PERIOD_NOT_FOUND"],
             409: [
@@ -107,10 +109,12 @@ async def submit_reading(
 )
 async def reading_history(
     reading_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Offset = 0,
     user: CurrentUserDTO = Depends(get_current_user),
     service: ReadingHistoryService = Depends(get_reading_history_service),
 ) -> ReadingHistoryResponse:
-    return await service.get_history(user, reading_id)
+    return await service.get_history(user, reading_id, limit, offset)
 
 
 @router.get(

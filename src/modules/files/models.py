@@ -87,3 +87,18 @@ class FileAlert(Base):
     )
     threshold: Mapped[int] = mapped_column(Integer, primary_key=True)
     reached_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class FileUploadFailure(Base):
+    """A failed upload of a person (backend task 018): a body too slow, cut off or too large, or a
+    photo that could not be re-encoded. Counted against FAILED_UPLOADS_PER_DAY; no file, no name."""
+
+    __tablename__ = "core_file_upload_failures"
+    __table_args__ = (Index("ix_core_file_upload_failures_user_created", "user_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_users.id", ondelete="CASCADE"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

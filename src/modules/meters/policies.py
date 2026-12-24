@@ -6,7 +6,7 @@ Rules: docs/ROADMAP_MVP.md, section C "Two-Step Anomaly Confirmation".
 import calendar
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from enum import StrEnum
 from zoneinfo import ZoneInfo
@@ -305,3 +305,9 @@ def reading_start(
     if not drops_given and kept is not None:
         return kept, PreviousOrigin.SUBMITTED
     return value, PreviousOrigin.START
+
+
+# A resident changes one reading at most this often a day (task 018, DOS-06): every change is an
+# undeletable log row. Board corrections are never limited.
+READING_CHANGES_PER_METER_PER_DAY = 10
+CHANGES_WINDOW = timedelta(days=1)

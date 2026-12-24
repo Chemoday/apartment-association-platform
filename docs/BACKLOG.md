@@ -187,7 +187,8 @@ what follows.
   every dump has a files snapshot taken after it, and at most 6 hours of either are lost; this
   matters on the days of an official vote, because the signed ballots are files. Only new blobs
   are uploaded, so a run is cheap. Files are erased 14 days after they are deleted (E11), so a
-  file deleted between the dump and the snapshot is still there.
+  file deleted between the dump and the snapshot is still there, unless the operator ran
+  `erase-deleted` in between (docs/CONTRACT.md section 5: never while a backup runs).
 - **Kept:** every snapshot of the last 7 days, then 4 weekly and 12 monthly ones. Deleted
   personal data therefore lives up to 12 more months in the backups; the privacy notice must
   say so.

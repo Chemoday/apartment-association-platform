@@ -134,10 +134,11 @@ class DocumentsService:
         await self.files.admit(user.building_id, user.id, DOCUMENT, length)
         await self.session.commit()
         with self.files.reservations.hold(user.building_id, length):
-            with self.files.gate.receiving(user.id):
-                received = await receive_to_disk(
-                    request, self.files.disk, length, DOCUMENT_MAX_BYTES, PDF_SIGNATURE
-                )
+            async with self.files.counting_failures(user.id):
+                with self.files.gate.receiving(user.id):
+                    received = await receive_to_disk(
+                        request, self.files.disk, length, DOCUMENT_MAX_BYTES, PDF_SIGNATURE
+                    )
             document_id = uuid.uuid4()
             try:
                 stored = await self.files.store_received(
