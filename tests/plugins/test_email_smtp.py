@@ -147,6 +147,14 @@ def test_credentials_are_never_sent_in_clear_text() -> None:
         PluginRegistry(settings).load(["common.email_smtp"])
 
 
+def test_mail_without_tls_is_refused_in_production() -> None:
+    values = {"SMTP_HOST": "smtp.example.test", "SMTP_FROM": SENDER, "SMTP_TLS": "none"}
+
+    with pytest.raises(RuntimeError, match="local test server"):
+        PluginRegistry(Settings(**values, ENVIRONMENT="prod")).load(["common.email_smtp"])
+    PluginRegistry(Settings(**values, ENVIRONMENT="dev")).load(["common.email_smtp"])
+
+
 def test_an_unsubscribe_url_becomes_the_one_click_headers_of_rfc_8058() -> None:
     url = "https://kyu.example.test/api/v1/notifications/unsubscribe?token=abc"
     channel = channel_for("localhost", 25)

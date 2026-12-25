@@ -205,8 +205,9 @@ uses its own (docs/BACKLOG.md B-8).
   too (`SMTP_AUTH_FAILED`, a configuration error), and so does a server that lacks what the
   settings need, e.g. STARTTLS (`SMTP_NOT_SUPPORTED`). Bounces that arrive later need the
   provider's webhooks and are not handled here.
-- The plugin refuses to start without `SMTP_HOST` or a valid `SMTP_FROM`, and with credentials
-  over `SMTP_TLS=none` (they would travel in clear text).
+- The plugin refuses to start without `SMTP_HOST` or a valid `SMTP_FROM`, and with
+  `SMTP_TLS=none` when there are credentials or `ENVIRONMENT` is not `local`, `dev` or `test`
+  (credentials and sign-in links would travel in clear text).
 - Tests run an in-process SMTP server (`aiosmtpd`), no container. For looking at e-mails by hand,
   `docker compose --profile mail up` starts Mailpit (web UI on port 8025); it is never part of the
   image or the VPS deployment.

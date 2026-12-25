@@ -12,6 +12,7 @@ from email.utils import formatdate, make_msgid, parseaddr
 
 import aiosmtplib
 
+from src.core.config import NON_PRODUCTION_ENVIRONMENTS
 from src.core.probes import Probe, ProbeFailed
 from src.plugins.registry import DeliveryResult, OutgoingMessage, PluginRegistry
 
@@ -166,10 +167,13 @@ def register(registry: PluginRegistry) -> None:
         raise RuntimeError(f"plugin common.email_smtp needs {', '.join(missing)}")
     if "@" not in parseaddr(settings.SMTP_FROM)[1]:
         raise RuntimeError("SMTP_FROM is not an e-mail address")
-    if settings.SMTP_TLS == "none" and (
-        settings.SMTP_USERNAME or settings.SMTP_PASSWORD.get_secret_value()
-    ):
-        raise RuntimeError("SMTP credentials need SMTP_TLS=starttls or tls (never in clear text)")
+    if settings.SMTP_TLS == "none":
+        if settings.SMTP_USERNAME or settings.SMTP_PASSWORD.get_secret_value():
+            raise RuntimeError(
+                "SMTP credentials need SMTP_TLS=starttls or tls (never in clear text)"
+            )
+        if settings.ENVIRONMENT not in NON_PRODUCTION_ENVIRONMENTS:
+            raise RuntimeError("SMTP_TLS=none is for a local test server: mails hold sign-in links")
     channel = SmtpEmailChannel(
         host=settings.SMTP_HOST,
         port=settings.SMTP_PORT,
