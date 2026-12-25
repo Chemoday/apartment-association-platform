@@ -16,10 +16,15 @@ BOM = "﻿"
 def neutralize_formula(text: str) -> str:
     """Prefix a quote when a spreadsheet could read the cell as a formula.
 
-    NFKC folds look-alikes such as the full-width "＝" into "=", and leading whitespace or line
-    breaks are skipped, because spreadsheets skip them too before evaluating.
+    NFKC folds look-alikes such as the full-width "＝" into "=", and leading whitespace, line
+    breaks and characters without a glyph (a zero-width space, a BOM) are skipped, because
+    spreadsheets may skip them too before evaluating.
     """
-    probe = unicodedata.normalize("NFKC", text).lstrip(" \t\r\n")
+    probe = "".join(
+        ch
+        for ch in unicodedata.normalize("NFKC", text)
+        if unicodedata.category(ch) not in ("Cc", "Cf")
+    ).lstrip()
     if text.startswith(_LEADING_CONTROL) or probe.startswith(_FORMULA_TRIGGERS):
         return f"'{text}"
     return text

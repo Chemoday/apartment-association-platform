@@ -8,6 +8,7 @@ data live only until the decision; a decision record without personal data stays
 keyed hashes only. Nothing personal and no code ever reaches a log line or a span.
 """
 
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from importlib import resources
@@ -102,6 +103,15 @@ def notice_template(locale: Locale) -> str:
     """The platform's template privacy notice (Markdown) in et or en."""
     name = f"{locale.value if locale in NOTICE_LOCALES else Locale.EN.value}.md"
     return (resources.files("src.modules.auth") / "privacy_notice" / name).read_text("utf-8")
+
+
+# What starts formatting, a link or HTML inside a line of Markdown.
+_MARKDOWN_SPECIAL = re.compile(r"[\\`*_~\[\]<>&|#]")
+
+
+def _markdown_text(text: str) -> str:
+    """One line of plain text for a Markdown document: shown as it was typed."""
+    return _MARKDOWN_SPECIAL.sub(r"\\\g<0>", " ".join(text.split()))
 
 
 class JoinService:
@@ -253,7 +263,7 @@ class JoinService:
         if custom:
             return PrivacyNotice(custom_url=custom, locale=shown, text=None)
         name = await self.buildings.building_name(building_id) or ""
-        text = notice_template(shown).replace("{association_name}", name)
+        text = notice_template(shown).replace("{association_name}", _markdown_text(name))
         text = text.replace("{site_url}", self.settings.PUBLIC_BASE_URL.rstrip("/"))
         return PrivacyNotice(custom_url=None, locale=shown, text=text)
 

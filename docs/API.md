@@ -1983,6 +1983,7 @@ reuses `DEVICE_LIMIT_REACHED`); the unsubscribe (N8) reuses `INVALID_LINK` of se
   a limit is silent (marked below). The client IP address comes from `X-Forwarded-For`: Caddy sets
   it and uvicorn trusts it (`--proxy-headers`), and the backend port is never exposed directly.
 - **Status 400** is new in this API (`INVALID_LINK`).
+- **Never cached:** every successful answer with a body carries `Cache-Control: no-store`.
 
 ### E-mail addresses
 Every e-mail field of this section (and a bulk list's e-mail column) is checked for a basic shape
@@ -2791,7 +2792,8 @@ What the join page links to before it asks for personal data. Response
 - `custom_url`: the association's own notice, when the chairman set the building setting
   `auth.privacy_notice_url` (section 9); the page then links there and `text` is `null`.
 - Otherwise `text` is the platform's **template** notice (Markdown) in `locale` (`et` or `en`;
-  any other value gets `en`), with the association's name filled in. It is a template that the
+  any other value gets `en`), with the association's name filled in (its
+  Markdown characters escaped with a backslash). It is a template that the
   association reviews before it uses it, not legal advice. It names the object of the code as an
   apartment, a parking space or a garage (epic E14), for every kind alike.
 
@@ -3777,7 +3779,7 @@ How much of the association's quota its files use:
 | 411 | `LENGTH_REQUIRED` | No `Content-Length` |
 | 413 | `FILE_TOO_LARGE` | `Content-Length` above the route's cap, or a body longer than it says (`max_bytes` in the body) |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | Another `Content-Type`, or the bytes are not that type (for photos: not a JPEG) |
-| 422 | `INVALID_IMAGE` | A JPEG that cannot be decoded (cut off, broken), or one built like no camera writes it: more than 64 segments or 512 KB of metadata before the image, or more than 32 scans |
+| 422 | `INVALID_IMAGE` | A JPEG that cannot be decoded (cut off, broken), or one built like no camera writes it: more than 64 segments before the first scan or 256 in all, more than 512 KB of metadata, or more than 32 scans |
 | 422 | `IMAGE_TOO_LARGE` | Longer than 2560 px on an edge (`max_edge_px` in the body); scale it first |
 | 422 | `VALIDATION_ERROR` | A malformed `Idempotency-Key` |
 | 429 | `RATE_LIMITED` | The daily limit of the user (`DAILY_LIMIT`), too many failed uploads (`FAILED_ATTEMPTS`), or the server is busy (`BUSY`); `retry_after_seconds`, `Retry-After` |
@@ -4002,8 +4004,8 @@ text to translate. Every endpoint needs a signed-in user of the building.
 - **Shared cache:** a translation is stored per entity, target language and version of the text,
   and served to every reader of the entity; a cached answer costs no quota. An edit makes a new
   version.
-- The translation is made by a language model; links, e-mail addresses, phone numbers and IBANs
-  are kept as they are and never sent to the provider. The answer is plain text.
+- The translation is made by a language model; links, e-mail addresses, phone numbers, IBANs
+  and personal codes are kept as they are and never sent to the provider. The answer is plain text.
 
 ### `GET /api/v1/translations`
 ```json

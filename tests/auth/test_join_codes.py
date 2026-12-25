@@ -391,6 +391,18 @@ async def test_the_privacy_notice_is_the_template_until_the_chairman_sets_a_url(
     assert notice == {"custom_url": custom, "locale": "en", "text": None}
 
 
+async def test_the_building_name_is_plain_text_in_the_notice(
+    client: AsyncClient, world: World, db_session: AsyncSession
+) -> None:
+    world.building.name = "K\u00dc [Tamme] 5-7 <b>*x*</b>\n# y"
+    await db_session.commit()
+
+    answer = await client.get(f"{API}/join/privacy-notice", params={"locale": "en"})
+
+    first = answer.json()["text"].splitlines()[0]
+    assert first.endswith("K\u00dc \\[Tamme\\] 5-7 \\<b\\>\\*x\\*\\</b\\> \\# y")
+
+
 # --- Retention and demo mode ----------------------------------------------------------------------
 
 

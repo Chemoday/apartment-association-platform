@@ -187,6 +187,7 @@ async def test_a_password_set_after_a_recent_sign_in_signs_in(
     assert (await client.get(f"{API}/password", headers=headers)).json() == {"is_set": True}
     signed_in = await login(client, f"  {people.ivan.email.upper()} ", GOOD)  # type: ignore[union-attr]
     assert signed_in.status_code == 200, signed_in.text
+    assert signed_in.headers["cache-control"] == "no-store"
     assert REFRESH_COOKIE in signed_in.headers["set-cookie"]
     token = signed_in.json()["access_token"]
     sessions = await client.get(f"{API}/sessions", headers={"Authorization": f"Bearer {token}"})
