@@ -192,3 +192,34 @@ def test_a_token_in_a_query_string_is_redacted_from_the_request_span() -> None:
     assert any(REDACTED in str(value) for value in scrubbed.values())
     assert "utm=1" in repr(scrubbed), "other parameters stay readable"
     assert mask_pii_text("/feed?unread_only=false&limit=50") == "/feed?unread_only=false&limit=50"
+
+
+@pytest.mark.parametrize(
+    "phone",
+    ["+372 (555) 12345", "+(372) 5551234", "%2B37255512345", "%2B372%20555%2012345",
+     "%2b372+555+12345", "+372%20%28555%29%2012345", "+372.5555.1234",
+     "+372/5555/1234"],
+)  # fmt: skip
+def test_phones_with_brackets_or_percent_encoding_are_masked(phone: str) -> None:
+    assert mask_pii_text(f"/search?q={phone}&limit=5") == f"/search?q={REDACTED}&limit=5"
+
+
+@pytest.mark.parametrize("key", ["http.url", "http.target", "url.full", "url.query"])
+def test_a_decoded_value_in_a_url_attribute_is_redacted_to_its_end(key: str) -> None:
+    query = "audience=ALL&title=Leping A&B; Ivan Petrov #2 Tamm&limit=5"
+
+    scrubbed = _scrub_attributes({key: query if key == "url.query" else f"/documents?{query}"})
+
+    assert str(scrubbed[key]).endswith(f"audience=ALL&title={REDACTED}&limit=5")
+
+
+def test_an_encoded_parameter_name_is_recognised() -> None:
+    assert mask_pii_text("/documents?%74itle=Petrov") == f"/documents?%74itle={REDACTED}"
+
+
+@pytest.mark.parametrize("run", ["&a", "a=", "&", "?", "&title=", "+1", "%2B1", "%20"], ids=repr)
+def test_scrubbing_a_long_url_stays_linear(run: str) -> None:
+    text = (run * 16_000)[:16_000]
+    started = time.perf_counter()
+    _scrub_attributes({"http.url": text})
+    assert time.perf_counter() - started < 0.2

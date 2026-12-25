@@ -32,7 +32,8 @@ also logged as `domain_event_gave_up`).
 **No PII in telemetry.** The backend scrubs every span, JSON log line and exported log record
 (`src/core/telemetry.py`; exported log records keep only the scrubbed JSON body plus logger name
 and code location). Values of sensitive keys are redacted wherever the key appears, also as a
-query parameter inside a URL (`http.url`, `http.target`, `url.query`): names, contacts, tokens,
+query parameter inside a URL (`http.url`, `http.target`, `url.query`; up to the next `&name=`,
+because the instrumentation decodes the values): names, contacts, tokens,
 and free text people write, such as a document's `title`, which travels in the upload's query
 string. Metrics carry route templates, methods and status codes only. The request log line
 carries the route template; a path no route matched is the client's own text, so only its first

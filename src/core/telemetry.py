@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any, TextIO
+from urllib.parse import unquote_plus
 
 import structlog
 from fastapi import FastAPI
@@ -79,7 +80,9 @@ UNMATCHED_PATH_LOG_CHARS = 256
 # 16 000-character request path blocks the event loop for over a second (quadratic time).
 _EMAIL_AT_RE = re.compile(r"[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])" + _EMAIL_AT_RE.pattern)
-_PHONE_RE = re.compile(r"\+\d{1,3}[\s-]?\d[\d\s-]{5,}\d")
+# "+" and at least 7 digits with spaces, dashes, dots, slashes or parentheses; percent-encoded in
+# a URL too.
+_PHONE_RE = re.compile(r"(?:\+|%2[Bb])(?:[\s(]|%2[08])?\d(?:(?:[\s()./+-]|%2[089DdFf]){0,3}\d){6,}")
 # Estonian personal identification code: gender/century digit, YYMMDD, 4 more digits.
 _EE_ID_CODE_RE = re.compile(r"\b[1-6]\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{4}\b")
 # A Telegram bot token ("123456789:AA..."), e.g. inside a Bot API URL in an exception text.
@@ -90,6 +93,10 @@ _TELEGRAM_TOKEN_RE = re.compile(r"(?<!\d)\d{5,}:[A-Za-z0-9_-]{30,}")
 # checked in code: a pattern holding the markers rescanned the rest of a long name from each
 # marker in it (quadratic time).
 _QUERY_PARAMETER_RE = re.compile(r"((?:^|[?&;])([^=&;#\s?]*)=)([^&;#\s]*)")
+# Span attributes that hold a URL or its query. The ASGI instrumentation decodes some of them, so
+# a value may hold spaces, "&" and "#": there it ends only where the next "&name=" starts.
+_URL_ATTRIBUTES = frozenset({"http.url", "http.target", "url.full", "url.query"})
+_URL_PARAMETER_RE = re.compile(r"((?:^|[?&;])([^=&;#\s?]*)=)(.*?)(?=&[\w.%-]+=|\Z)", re.DOTALL)
 
 _tracer_provider: TracerProvider | None = None
 _meter_provider: MeterProvider | None = None
@@ -105,7 +112,8 @@ def is_sensitive_key(key: str) -> bool:
 
 
 def _redact_sensitive_value(match: re.Match[str]) -> str:
-    return match.group(1) + REDACTED if is_sensitive_key(match.group(2)) else match.group(0)
+    sensitive = is_sensitive_key(unquote_plus(match.group(2)))
+    return match.group(1) + REDACTED if sensitive else match.group(0)
 
 
 def mask_pii_text(text: str) -> str:
@@ -134,10 +142,14 @@ def scrub_pii(value: Any) -> Any:
 
 
 def _scrub_attributes(attributes: Mapping[str, Any] | None) -> dict[str, Any]:
-    return {
-        key: REDACTED if is_sensitive_key(key) else scrub_pii(value)
-        for key, value in (attributes or {}).items()
-    }
+    def scrubbed(key: str, value: Any) -> Any:
+        if is_sensitive_key(key):
+            return REDACTED
+        if key in _URL_ATTRIBUTES and isinstance(value, str):
+            value = _URL_PARAMETER_RE.sub(_redact_sensitive_value, value)
+        return scrub_pii(value)
+
+    return {key: scrubbed(key, value) for key, value in (attributes or {}).items()}
 
 
 def scrub_span(span: ReadableSpan) -> ReadableSpan:
