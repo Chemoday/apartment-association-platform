@@ -7,7 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.modules.maintenance.events import MaintenanceTaskDue
 from src.modules.maintenance.service import MaintenanceService
 from src.modules.notifications.policies import maintenance_due_key
-from src.modules.notifications.routing import Fanout, Fresh, SendContext, check, route
+from src.modules.notifications.routing import (
+    Fanout,
+    Fresh,
+    SendContext,
+    check,
+    route,
+    serves_on_board,
+)
 from src.modules.notifications.schemas import NotificationEventType, SubjectType
 from src.modules.property.schemas import BOARD_ROLES
 from src.modules.property.service import AudienceService
@@ -48,8 +55,7 @@ async def task_still_due(ctx: SendContext) -> str | Fresh:
     ref = await MaintenanceService(ctx.session).get_occurrence_ref(
         uuid.UUID(str(ctx.params.get("occurrence_id")))
     )
-    user = await ctx.user()
-    if ref is None or user is None or user.building_role not in BOARD_ROLES:
+    if ref is None or not serves_on_board(await ctx.user(), ref.building_id):
         return "SUBJECT_NOT_FOUND"
     if not ref.is_open:
         return "TASK_DONE"

@@ -20,6 +20,7 @@ from src.modules.maintenance.models import Task
 from src.modules.maintenance.publisher import Publisher
 from src.modules.property.models import User
 from src.modules.property.schemas import BuildingRole
+from tests.factories import create_building
 from tests.maintenance.conftest import MaintWorld, local_today
 from tests.maintenance.test_api import API, act, as_user, created
 
@@ -186,17 +187,20 @@ async def test_paused_and_done_tasks_publish_nothing(
     ]
 
 
+@pytest.mark.parametrize("moved", [False, True], ids=["left the board", "board elsewhere"])
 async def test_the_author_falls_back_to_the_chairman(
     api_client: AsyncClient,
     db_session: AsyncSession,
     publisher: Publisher,
     world: MaintWorld,
+    moved: bool,
 ) -> None:
     due = local_today() + timedelta(days=10)
     await created(api_client, world.board_15, **calendar_task(due))
-    await db_session.execute(
-        update(User).where(User.id == world.board_15.id).values(building_role=BuildingRole.USER)
-    )
+    values: dict[str, Any] = {"building_role": BuildingRole.USER}
+    if moved:
+        values = {"building_id": (await create_building(db_session, "Teine 5")).id}
+    await db_session.execute(update(User).where(User.id == world.board_15.id).values(**values))
 
     await publisher.tick(now=at(due - timedelta(days=14)))
 

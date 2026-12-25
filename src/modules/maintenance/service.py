@@ -741,7 +741,11 @@ class MaintenanceService:
         """Who the posts are published as: the creator while on the board, else the chairman,
         else a board member (the first by id); None when the building has nobody."""
         creator = await self.profile.get_current_user(task.created_by_user_id)
-        if creator is not None and creator.building_role in BOARD_ROLES:
+        if (
+            creator is not None
+            and creator.building_id == task.building_id
+            and creator.building_role in BOARD_ROLES
+        ):
             return creator
         for role in (BuildingRole.CHAIRMAN, BuildingRole.BOARD):
             for recipient in await self.audience.users_with_roles(task.building_id, [role]):
