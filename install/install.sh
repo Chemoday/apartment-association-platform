@@ -1216,7 +1216,7 @@ inspect_backup() {
         "$BACKUP_UNREADABLE") die_code "$EXIT_BACKUP_UNREADABLE" "restore: the backup cannot be read (the repository is not reachable, or the password is wrong)" ;;
         "$BACKUP_NO_RUN") die_code "$EXIT_BACKUP_NO_RUN" "restore: the backup holds no complete run${A_BACKUP_RUN:+ named $A_BACKUP_RUN}" ;;
         "$BACKUP_USAGE") die_code "$EXIT_RELEASE_TOO_OLD" "restore: $(describe_release "$REF" "$VERSION") cannot restore (it predates --restore); install a newer version (--version)" ;;
-        *) tail -n 5 "$WORK_DIR/inspect.log" >&2; die "restore: the backup could not be inspected" ;;
+        *) tail -n 5 "$WORK_DIR/inspect.log" >&2; die "restore: the backup could not be inspected (see above; --backup-run takes a run by name)" ;;
     esac
     read -r BACKUP_RUN BACKUP_HEAD BACKUP_COUNTRY < <(python3 -c '
 import json, sys

@@ -185,6 +185,9 @@ command is described. `AAP_BACKUP_ENV=<file>` reads the restic settings from tha
 first. The sizes (since v0.3.0) are what the run holds, not what it added to the repository:
 `db_bytes` the uncompressed database dump, `files_bytes` and `files_count` the stored files (a
 photo has two) and the small marker `files/INSTANCE`; `null` where the snapshot does not say it.
+A run dated more than an hour in the future, or without a readable date, is never
+`latest_complete`. While a complete one that is not a safety run is there, `restore`, `inspect` and
+`export` need the name of the run (else exit 1); `prune` refuses for any such run (exit 1).
 
 `inspect` prints one line
 `{"schema": "backup-inspect/1", "run", "migrations_head", "country"}`; `export --json` one line

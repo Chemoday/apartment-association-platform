@@ -200,9 +200,21 @@ load_snapshots() {
 }
 
 # Runs from the snapshots: python3 reads SNAPSHOTS_JSON from stdin. A kind with the prefix
-# pre-restore- belongs to a safety run of a restore.
+# pre-restore- belongs to a safety run of a restore. `misdated`: runs dated more than an hour ahead
+# (a wrong clock, or a run that is not ours) or without a readable date. They would pass for the
+# newest run, so nothing takes one unless it is named, and prune refuses while one is there.
 RUNS_PY='
 import json, sys
+from datetime import datetime, timedelta, timezone
+RUN_FORM = "run-%Y%m%dT%H%M%SZ"
+def started(run):
+    return datetime.strptime(run, RUN_FORM).replace(tzinfo=timezone.utc)
+now = datetime.now(timezone.utc)
+def is_misdated(run):
+    try:  # only the exact form: runs are put in order as text
+        return started(run) > now + timedelta(hours=1) or started(run).strftime(RUN_FORM) != run
+    except ValueError:
+        return True
 runs = {}
 for snap in json.load(sys.stdin) or []:
     tags = snap.get("tags") or []
@@ -216,6 +228,9 @@ for snap in json.load(sys.stdin) or []:
             entry["summary"][kind] = snap.get("summary") or {}
             entry["all"].append(snap["short_id"])
 complete = sorted(r for r, e in runs.items() if len(e["ids"]) == 3)
+misdated = [ascii(r) for r in sorted(runs) if is_misdated(r)]
+# What a command takes when no run is named: the last one of these.
+regular = [r for r in complete if not runs[r]["safety"] and not is_misdated(r)]
 '
 
 
@@ -276,19 +291,30 @@ local_dump() {
 }
 
 # The newest complete run that is not a safety run, or the named one (a safety run too):
-# "<db> <files> <config> <run>".
+# "<db> <files> <config> <run>". Misdated runs are left out; with "strict" it ends with 3 instead,
+# because on a server whose clock is slow they are the newest real ones.
 select_run() {  # after load_snapshots, in this shell (its failure is exit code 5)
-    local wanted=${1:-}
+    local wanted=${1:-} strict=${2:-}
     python3 -c "$RUNS_PY"'
 wanted = sys.argv[1]
-chosen = [r for r in complete if r == wanted] if wanted else [
-    r for r in complete if not runs[r]["safety"]]
+chosen = [r for r in complete if r == wanted] if wanted else regular
+doubtful = [ascii(r) for r in complete if not runs[r]["safety"] and is_misdated(r)]
+if doubtful and not wanted:
+    print("dated in the future or not at all:", *doubtful, file=sys.stderr)
+    print("the newest with a sound date:", regular[-1] if regular else "none", file=sys.stderr)
+    if sys.argv[2]:
+        sys.exit(3)
 if not chosen:
     sys.exit(1)
 run = chosen[-1]
 ids = runs[run]["ids"]
 print(ids["db"], ids["files"], ids["config"], run)
-' "$wanted" <<< "$SNAPSHOTS_JSON"
+' "$wanted" "$strict" <<< "$SNAPSHOTS_JSON"
+}
+
+no_run() {  # $1: the exit code of a strict select_run, $2: what to say when there is no run
+    [[ "$1" != 3 ]] || fail "the newest run is not certain (the runs above; is the clock right?): name the run to take"
+    fail_with "$EXIT_NO_RUN" "$2"
 }
 
 do_verify() {
@@ -394,8 +420,8 @@ do_restore() {
     require_database
     local ids
     load_snapshots
-    ids=$(select_run "$wanted") \
-        || fail_with "$EXIT_NO_RUN" "no complete backup run ${wanted:+named $wanted }to restore"
+    ids=$(select_run "$wanted" strict) \
+        || no_run $? "no complete backup run ${wanted:+named $wanted }to restore"
     read -r db_id files_id config_id run <<< "$ids"
     if target_has_data; then
         if [[ "$replace" != true ]]; then
@@ -480,8 +506,8 @@ do_inspect() {
     done
     load_snapshots
     local ids db_id config_id run head country
-    ids=$(select_run "$wanted") \
-        || fail_with "$EXIT_NO_RUN" "no complete backup run ${wanted:+named $wanted }in the repository"
+    ids=$(select_run "$wanted" strict) \
+        || no_run $? "no complete backup run ${wanted:+named $wanted }in the repository"
     read -r db_id _ config_id run <<< "$ids"
     head=$(migrations_head "$db_id")
     # The country of the installation (a plain setting, EXPORT_SETTINGS), when the run has it.
@@ -600,8 +626,8 @@ do_export() {
     [[ ! -e "$EXPORT_PASSWORD" ]] || fail_with "$EXIT_TARGET_EXISTS" "$EXPORT_PASSWORD exists"
     load_snapshots
     local ids db_id files_id config_id run
-    ids=$(select_run "$wanted") \
-        || fail_with "$EXIT_NO_RUN" "no complete backup run ${wanted:+named $wanted }to export"
+    ids=$(select_run "$wanted" strict) \
+        || no_run $? "no complete backup run ${wanted:+named $wanted }to export"
     read -r db_id files_id config_id run <<< "$ids"
 
     local db_bytes files_bytes parent free needed
@@ -685,7 +711,6 @@ def sizes(run):
     return {"db_bytes": db.get("total_bytes_processed"),
             "files_bytes": files.get("total_bytes_processed"),
             "files_count": files.get("total_files_processed")}
-regular = [r for r in complete if not runs[r]["safety"]]
 print(json.dumps({"schema": "backup-status/2", "runs": len(runs),
                   "latest_complete": regular[-1] if regular else None,
                   "complete": [{"run": r, "safety": runs[r]["safety"], **sizes(r)}
@@ -697,11 +722,12 @@ print(json.dumps({"schema": "backup-status/2", "runs": len(runs),
 # within 7 days of the newest complete one, and the newest run of each of the last 4 weeks and of
 # the last 12 months that have one. restic's own --keep-* would judge db, files and config each on
 # its own, and the three snapshots of a run taken across midnight would fall into two weeks.
+# A misdated run would make every other one look old, so then nothing is forgotten: this program
+# ends with 3 and names them, and prune with 1.
 RETENTION_PY='
-from datetime import datetime, timedelta, timezone
-def started(run):
-    return datetime.strptime(run, "run-%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-now = datetime.now(timezone.utc)
+if misdated:
+    print(*misdated)
+    sys.exit(3)
 keep = set()
 if complete:
     newest = started(complete[-1])
@@ -726,8 +752,13 @@ for run, entry in runs.items():
 do_prune() {
     lock_host
     load_snapshots
-    local forget
-    forget=$(python3 -c "$RUNS_PY$RETENTION_PY" <<< "$SNAPSHOTS_JSON") || fail "the runs could not be read"
+    local forget status=0
+    forget=$(python3 -c "$RUNS_PY$RETENTION_PY" <<< "$SNAPSHOTS_JSON") || status=$?
+    case $status in
+        0) ;;
+        3) fail "nothing was pruned: runs dated in the future or not at all: $forget (docs/DEPLOYMENT.md \"Backups\")" ;;
+        *) fail "the runs could not be read" ;;
+    esac
     if [[ -n "$forget" ]]; then
         log "forgetting the runs the retention of B-3 keeps no longer, and incomplete ones"
         # shellcheck disable=SC2086 # snapshot ids, one word each
