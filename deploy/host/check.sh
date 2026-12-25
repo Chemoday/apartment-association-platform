@@ -79,6 +79,12 @@ for env_name in dev prod; do
         grep -q "^$secret=." "$AAP_ROOT/$env_name/.env" 2> /dev/null \
             || diff_ "$env_name: $secret missing in .env"
     done
+    # It keeps .env and the secret files (mode 444 inside, for the container) from other users.
+    if [[ "$(stat -c '%U:%G %a' "$AAP_ROOT/$env_name" 2> /dev/null)" == "deploy:deploy 750" ]]; then
+        ok "$env_name: directory closed to others"
+    else
+        diff_ "$env_name: directory not deploy:deploy or not mode 750"
+    fi
     # Backups (docs/DEPLOYMENT.md "Backups"): on where backup.env exists, and then root-only.
     if [[ -f "$AAP_ROOT/$env_name/backup.env" ]]; then
         if [[ "$(stat -c '%u %a' "$AAP_ROOT/$env_name/backup.env")" == "0 600" ]] \

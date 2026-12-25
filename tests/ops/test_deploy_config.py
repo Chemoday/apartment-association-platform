@@ -1009,6 +1009,17 @@ def test_third_party_images_are_pinned_by_digest_in_one_place() -> None:
     assert re.findall(r"^ *image: *(.+)$", edge_file, re.M) == [CADDY_IMAGE]
 
 
+def test_the_host_check_covers_the_directory_that_keeps_the_secrets() -> None:
+    """bootstrap.sh creates it with the owner and mode that check.sh expects."""
+    bootstrap = (DEPLOY / "bootstrap.sh").read_text()
+    assert 'install -d -o deploy -g deploy -m 750 "$AAP_ROOT/dev" "$AAP_ROOT/prod"' in bootstrap
+    check = (DEPLOY / "host" / "check.sh").read_text()
+    assert (
+        """stat -c '%U:%G %a' "$AAP_ROOT/$env_name" 2> /dev/null)" == "deploy:deploy 750" ]]"""
+        in check
+    )
+
+
 SECRET_NAMES = {
     "POSTGRES_PASSWORD",
     "JWT_SECRET_KEY",
