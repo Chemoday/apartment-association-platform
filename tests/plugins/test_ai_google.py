@@ -257,6 +257,29 @@ async def test_vertex_signs_a_token_request_and_reuses_the_token() -> None:
     assert calls[0].headers["authorization"] == "Bearer tok"
 
 
+async def test_vertex_asks_for_a_new_token_after_one_is_refused() -> None:
+    tokens: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == TOKEN_URL:
+            tokens.append(f"tok{len(tokens) + 1}")
+            return streamed(200, json_body={"access_token": tokens[-1], "expires_in": 3599})
+        if request.headers["authorization"] == "Bearer tok1":
+            return streamed(401, json_body={"error": {"code": 401}})
+        return streamed(200, json_body=answer({"f1": "x"}))
+
+    account = ServiceAccount.from_base64(credentials_b64())
+    vertex = VertexAi("aap-translate", "europe-west4", account, httpx.MockTransport(handler))
+    translation = GoogleTranslation(vertex, "gemini-2.5-flash-lite", 5)
+
+    with pytest.raises(AiProviderError) as refused:
+        await translation.translate({"body": "a"}, "en")
+    await translation.translate({"body": "a"}, "en")
+
+    assert refused.value.code == "BAD_STATUS"
+    assert tokens == ["tok1", "tok2"]
+
+
 @pytest.mark.parametrize(
     ("location", "host"),
     [
