@@ -401,8 +401,9 @@ or whoever hosts it) brings the provider account and pays for it.
   restart, then delete the old key at the provider.
 - **Privacy:** the association is the controller and the provider a processor; the chairman's
   settings screen says that texts are sent to the provider. Only the translatable fields are
-  sent, with e-mail addresses, phone numbers, IBANs and links masked; never names, apartments or
-  user ids. Neither texts nor answers are logged.
+  sent, with e-mail addresses, phone numbers, IBANs, personal codes and links masked; never the
+  author, the apartment or a user id. A name or an address written in the text itself is sent, and
+  so is a contact in an unusual spelling. Neither texts nor answers are logged.
 
 ## Backups (epic E13 R6)
 

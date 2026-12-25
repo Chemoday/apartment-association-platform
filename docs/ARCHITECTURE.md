@@ -557,9 +557,10 @@ section 12. Settings: docs/DEPLOYMENT.md "Uploaded files".
   `400 UPLOAD_INTERRUPTED`, not a server error). The request's transaction is committed before
   the body is read, so a slow upload never holds a database connection.
 - **Photos** (`images.py`): only JPEG of at most 2560 px on either edge is accepted. Before Pillow
-  sees the bytes, `check_structure` walks the markers and refuses more than 64 segments or 512 KB
-  of metadata before the image and more than 32 scans (a progressive JPEG with thousands of
-  repeated scans would decode for minutes). Only the JPEG decoder is opened, the size comes from
+  sees the bytes, `check_structure` walks the markers to the end of the image and refuses more
+  than 64 segments before the first scan or 256 in all, more than 512 KB of metadata and more than
+  32 scans (a progressive JPEG with thousands of repeated scans would decode for minutes). A colour
+  profile above 64 KB is not opened: the colours stay as they are. Only the JPEG decoder is opened, the size comes from
   the header before decoding, a colour profile is converted to sRGB, the orientation is
   applied, all metadata is dropped and the photo is written as WebP (1920 px display, 320 px
   preview). The work runs in a worker thread behind a semaphore of one with a short queue (429
@@ -805,7 +806,8 @@ Tables: docs/SCHEMA.md section 15. Settings: docs/DEPLOYMENT.md, "AI providers".
 - **Observability:** the log line `ai_call` (capability, result code, units, tokens, duration;
   never text) and the counters `ai.calls{capability, result}` and `ai.units{capability}`.
 - **Shared text helpers** in `src/core/text_masking.py`: `mask(fields)` replaces e-mail addresses,
-  phone numbers, IBANs and links by placeholders `⟦n⟧` and returns the map to restore them;
+  phone numbers, IBANs, personal codes and links (bare domains too) by placeholders `⟦n⟧` and
+  returns the map to restore them; `has_contact(text)` finds the same in an answer;
   `numbers(text)` is the multiset of digit groups for the check of an answer. Any text capability
   uses them.
 
