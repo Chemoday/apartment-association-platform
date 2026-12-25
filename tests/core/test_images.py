@@ -11,11 +11,13 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageCms
 
+from src.core import images
 from src.core.exceptions import DomainError
 from src.core.images import (
     DISPLAY_EDGE_PX,
     MAX_EDGE_PX,
     THUMB_EDGE_PX,
+    check_structure,
     reencode_photo,
 )
 
@@ -224,3 +226,46 @@ def test_endless_fill_bytes_before_a_marker_are_refused() -> None:
     data = jpeg((64, 48))
 
     assert _error(data[:2] + b"\xff" * 100_000 + data[2:]).error_code == "INVALID_IMAGE"
+
+
+def test_segments_between_the_scans_are_counted_too() -> None:
+    data = jpeg((640, 480), progressive=True)
+    last_scan = data.rindex(b"\xff\xda")
+    many = data[:last_scan] + _segment(0xEF, b"") * 1_000 + data[last_scan:]
+    large = data[:last_scan] + _segment(0xFE, b"x" * 60_000) * 10 + data[last_scan:]
+
+    assert _error(many).error_code == "INVALID_IMAGE"
+    assert _error(large).error_code == "INVALID_IMAGE"
+    assert reencode_photo(data).width == 640
+
+
+def test_markers_without_a_length_count_as_segments() -> None:
+    data = jpeg((64, 48))
+
+    assert _error(data[:2] + b"\xff\x01" * 1_000 + data[2:]).error_code == "INVALID_IMAGE"
+
+
+def test_a_second_picture_after_the_end_is_no_part_of_the_photo() -> None:
+    """Phones append one (a preview or a gain map); it is never decoded."""
+    data = jpeg((640, 480))
+
+    assert reencode_photo(data + data * 40).width == 640
+
+
+def test_the_walk_over_a_large_scan_stays_quick() -> None:
+    data = jpeg((64, 48))
+    for filler in (b"\xff\x00", b"\xff\xd0", b"\xff"):
+        started = time.perf_counter()
+        check_structure(data[:-2] + filler * (4_000_000 // len(filler)) + b"\xff\xd9")
+        assert time.perf_counter() - started < 0.5
+
+
+def test_an_oversized_colour_profile_is_never_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_: object) -> None:
+        raise AssertionError("the profile was opened")
+
+    monkeypatch.setattr(images.ImageCms, "ImageCmsProfile", refuse)
+    buffer = io.BytesIO()
+    Image.new("RGB", (200, 100), "orange").save(buffer, format="JPEG", icc_profile=b"x" * 70_000)
+
+    assert reencode_photo(buffer.getvalue()).width == 200

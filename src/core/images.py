@@ -5,16 +5,17 @@ photo before sending it, so the server opens no other decoder and never decodes 
 The size is read from the header before any pixel is decoded. The result is WebP in two sizes,
 with the orientation applied and every piece of metadata (location, camera, comments) dropped.
 
-Before Pillow sees the bytes, `check_structure` walks the JPEG markers: a file with too many
-segments, too much metadata or too many scans is refused, because each of them costs time or
-memory before the first pixel (a progressive JPEG with thousands of repeated scans decodes for
-minutes).
+Before Pillow sees the bytes, `check_structure` walks the JPEG markers to the end of the image: a
+file with too many segments, too much metadata or too many scans is refused, because each of them
+costs time or memory before the first pixel (a progressive JPEG with thousands of repeated scans
+decodes for minutes).
 
 These functions are CPU work: call them through `UploadGate.reencode` (src/modules/files/), which
 runs them in a worker thread behind a semaphore.
 """
 
 import io
+import re
 from dataclasses import dataclass
 
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
@@ -32,12 +33,17 @@ Image.MAX_IMAGE_PIXELS = MAX_EDGE_PX * MAX_EDGE_PX
 # The structure of a JPEG a camera or a canvas writes: a handful of segments before the first scan
 # (EXIF, ICC, tables), one scan for a baseline JPEG and about ten for a progressive one.
 MAX_HEADER_SEGMENTS = 64
+MAX_SEGMENTS = 256  # with those between the scans: a progressive JPEG has new tables for each
 MAX_METADATA_BYTES = 512 * 1024
 MAX_SCANS = 32
+MAX_ICC_BYTES = 64 * 1024  # the profiles of cameras and phones take 0.5 to 4 KB
 MAX_FILL_BYTES = 16  # 0xFF padding before a marker; encoders write none or one
 _SRGB = ImageCms.createProfile("sRGB")
 _STANDALONE_MARKERS = frozenset({0x01, *range(0xD0, 0xD9)})  # TEM, RST0-7, SOI
 _SOS, _EOI = 0xDA, 0xD9
+# The end of the compressed data of a scan: inside it a 0xFF byte is followed by 0x00 (byte
+# stuffing), by another 0xFF or by a restart marker.
+_NEXT_MARKER = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]")
 
 
 @dataclass(frozen=True)
@@ -72,12 +78,11 @@ def _too_large() -> DomainError:
 
 
 def check_structure(data: bytes) -> None:
-    """Walk the markers up to the first scan, then count the scans; refuse what no camera writes.
-
-    Inside the compressed data every 0xFF byte is followed by 0x00 (byte stuffing) or is a real
-    marker, so counting FF DA after the first scan counts the scans."""
+    """Walk the markers up to the end of the image; refuse what no camera writes. What follows the
+    end (phones append a second picture) is never decoded. A file cut off inside a scan passes
+    here and is refused by the decoder."""
     position, size = 2, len(data)
-    segments = metadata = 0
+    segments = metadata = scans = 0
     while True:
         if position >= size or data[position] != 0xFF:
             raise _invalid_image()
@@ -90,13 +95,17 @@ def check_structure(data: bytes) -> None:
             raise _invalid_image()
         marker = data[position]
         position += 1
+        if marker == _EOI and scans:
+            return
+        segments += 1
+        if segments > (MAX_SEGMENTS if scans else MAX_HEADER_SEGMENTS):
+            raise _invalid_image()
         if marker in _STANDALONE_MARKERS:
             continue
         if marker == _EOI or position + 2 > size:
             raise _invalid_image()
         length = int.from_bytes(data[position : position + 2], "big")
-        segments += 1
-        if length < 2 or segments > MAX_HEADER_SEGMENTS:
+        if length < 2:
             raise _invalid_image()
         if 0xE0 <= marker <= 0xEF or marker == 0xFE:  # APPn and comments
             metadata += length
@@ -104,14 +113,18 @@ def check_structure(data: bytes) -> None:
                 raise _invalid_image()
         position += length
         if marker == _SOS:
-            break
-    if 1 + data.count(b"\xff\xda", position) > MAX_SCANS:
-        raise _invalid_image()
+            scans += 1
+            if scans > MAX_SCANS:
+                raise _invalid_image()
+            following = _NEXT_MARKER.search(data, position)
+            if following is None:
+                return
+            position = following.start()
 
 
 def _to_srgb(image: Image.Image, icc: bytes | None) -> Image.Image:
     """Colours of a wide-gamut photo converted to sRGB before its profile is dropped."""
-    if not icc:
+    if not icc or len(icc) > MAX_ICC_BYTES:
         return image
     try:
         profile = ImageCms.ImageCmsProfile(io.BytesIO(icc))
