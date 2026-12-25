@@ -85,9 +85,16 @@ from src.modules.auth.schemas import (
 from src.modules.auth.service import AuthService, clear_refresh_cookie, set_refresh_cookie
 from src.modules.property.schemas import CorrectionStatus, CurrentUserDTO, EndRequestStatus
 
+
+def _never_stored(response: Response) -> None:
+    """For every answer of this router: nearly all carry a token or personal data."""
+    response.headers["Cache-Control"] = "no-store"
+
+
 router = APIRouter(
     prefix="/api/v1/auth",
     tags=["auth"],
+    dependencies=[Depends(_never_stored)],
     responses=error_responses({500: ["INTERNAL_SERVER_ERROR"]}),
 )
 CSRF_ERRORS = {403: ["CSRF_CHECK_FAILED"], 422: ["VALIDATION_ERROR"]}
@@ -1016,12 +1023,10 @@ def get_join_service(
 )
 async def issue_join_codes(
     body: JoinCodesIssue,
-    response: Response,
     join: JoinService = Depends(get_join_service),  # first: 404 in demo mode before 401
     user: CurrentUserDTO = Depends(get_bearer_user),
 ) -> JoinCodesIssued:
     """The chairman: one new code per apartment, shown only in this answer."""
-    response.headers["Cache-Control"] = "no-store"
     return await join.issue(user, body.apartment_ids)
 
 
@@ -1113,12 +1118,10 @@ async def join_submit(
     responses=error_responses({**SIGNED_IN, 403: ["FORBIDDEN"], **DEMO_NOT_FOUND}),
 )
 async def list_join_requests(
-    response: Response,
     join: JoinService = Depends(get_join_service),  # first: 404 in demo mode before 401
     user: CurrentUserDTO = Depends(get_bearer_user),
 ) -> list[JoinRequestView]:
     """The chairman: the waiting requests with what each person typed, until the decision."""
-    response.headers["Cache-Control"] = "no-store"  # personal data
     return await join.requests(user)
 
 
