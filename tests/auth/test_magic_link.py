@@ -313,7 +313,10 @@ async def test_demo_mode_sends_no_login_mail_unless_allowed(
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"AUTH_MAIL_IN_DEMO": True, "ENVIRONMENT": "prod"}, "AUTH_MAIL_IN_DEMO"),
+        (
+            {"AUTH_MAIL_IN_DEMO": True, "ENVIRONMENT": "prod", "SMTP_TLS": "starttls"},
+            "AUTH_MAIL_IN_DEMO",
+        ),
         ({"PUBLIC_BASE_URL": "", "NOTIFICATIONS_ENABLED": False}, "PUBLIC_BASE_URL"),
     ],
 )

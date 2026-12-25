@@ -374,6 +374,21 @@ async def test_a_failing_handler_leaves_the_event_for_a_retry(
     assert row.next_attempt_at > row.occurred_at
 
 
+async def test_a_late_failure_never_reopens_a_published_event(
+    events_app: FastAPI, api_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """The relay may publish an event while the request still reports its own failure."""
+    response = await api_client.post("/test/events", params={"fail": False})
+    row = await _record(db_session, uuid.UUID(response.json()["event_id"]))
+    assert row is not None and row.published_at is not None
+    event = SomethingStored(event_id=row.id, name="x")
+
+    await DomainEventStore(db_session).record_results([], [event])
+
+    await db_session.refresh(row)
+    assert (row.publish_attempts, row.last_error) == (0, None)
+
+
 async def test_a_failing_mark_never_fails_the_committed_request(
     events_app: FastAPI,
     api_client: AsyncClient,

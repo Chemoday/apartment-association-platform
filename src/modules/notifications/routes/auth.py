@@ -5,7 +5,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.auth.events import BoardRoleChanged, JoinRequestSubmitted
 from src.modules.notifications.policies import board_role_key, join_request_key
-from src.modules.notifications.routing import Fanout, Fresh, SendContext, check, route
+from src.modules.notifications.routing import (
+    Fanout,
+    Fresh,
+    SendContext,
+    check,
+    route,
+    serves_on_board,
+)
 from src.modules.notifications.schemas import NotificationEventType, SubjectType
 from src.modules.property.schemas import BOARD_ROLES, BuildingRole
 from src.modules.property.service import AudienceService
@@ -74,6 +81,7 @@ async def still_on_the_board(ctx: SendContext) -> str | Fresh:
     user = await ctx.user()
     if user is None:
         return "SUBJECT_NOT_FOUND"
-    if user.building_role not in BOARD_ROLES and str(user.id) != ctx.params.get("user_id"):
+    concerned = str(user.id) == ctx.params.get("user_id")
+    if not concerned and not serves_on_board(user, ctx.subject_id):
         return "SUBJECT_NOT_FOUND"
     return Fresh()

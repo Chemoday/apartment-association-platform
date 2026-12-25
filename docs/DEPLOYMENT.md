@@ -775,7 +775,8 @@ migrations and `Z` for fixes only.
 `FILES_IN_DEMO=false`, `ENABLED_PLUGINS` (`common.csv_export`, plus
 `countries.ee.building_registry` for a building in Estonia, plus `common.email_smtp` with SMTP),
 `PUBLIC_BASE_URL=https://<SITE_HOST>`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_FROM`,
-`SMTP_TLS` (`starttls`, or `tls` on 465), `COUNTRY`.
+`SMTP_TLS` (`starttls`, or `tls` on 465), `COUNTRY`. `SMTP_TLS=none` is refused at the start in
+production, also without a login: a mail relay on the association's own network needs TLS too.
 
 ### Shared with the project's deployment
 - **`deploy/deploy.sh`:** the settings of an environment come from `$ENV_DIR/settings.env` when

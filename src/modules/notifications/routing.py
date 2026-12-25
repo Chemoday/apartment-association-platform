@@ -115,9 +115,13 @@ def check(*event_types: NotificationEventType) -> Callable[[Check], Check]:
     return register
 
 
+def serves_on_board(user: CurrentUserDTO | None, building_id: uuid.UUID) -> bool:
+    return (
+        user is not None and user.building_id == building_id and user.building_role in BOARD_ROLES
+    )
+
+
 async def on_board(ctx: SendContext) -> str | Fresh:
-    """A notification for the board only: someone who left the board meanwhile is skipped."""
-    user = await ctx.user()
-    if user is None or user.building_role not in BOARD_ROLES:
-        return "SUBJECT_NOT_FOUND"
-    return Fresh()
+    """A notification for the board only, with the building as its subject: someone who left the
+    board meanwhile is skipped."""
+    return Fresh() if serves_on_board(await ctx.user(), ctx.subject_id) else "SUBJECT_NOT_FOUND"

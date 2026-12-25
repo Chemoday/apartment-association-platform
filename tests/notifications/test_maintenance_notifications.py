@@ -20,6 +20,7 @@ from src.modules.maintenance.publisher import Publisher
 from src.modules.notifications.dispatcher import Dispatcher
 from src.modules.property.models import ApartmentMembership, User
 from src.modules.property.schemas import Locale
+from tests.factories import create_building
 from tests.notifications.conftest import NotifWorld
 from tests.notifications.test_dispatcher import (  # noqa: F401 - fixtures of the e-mail world
     app,
@@ -261,6 +262,7 @@ async def test_a_notice_at_night_waits_for_the_morning(
     assert smtp_server.messages == []
 
 
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["left the board", "board elsewhere"])
 async def test_a_reminder_to_someone_who_left_the_board_or_of_a_moved_date_is_skipped(
     api_client: AsyncClient,
     world: NotifWorld,
@@ -270,6 +272,7 @@ async def test_a_reminder_to_someone_who_left_the_board_or_of_a_moved_date_is_sk
     db_session: AsyncSession,
     smtp_server: SmtpServer,
     email_settings: Settings,  # noqa: F811
+    elsewhere: bool,
 ) -> None:
     for user in (world.board_15, world.chairman):
         await email_on(api_client, user, email_settings, "MAINTENANCE_DUE")
@@ -283,9 +286,10 @@ async def test_a_reminder_to_someone_who_left_the_board_or_of_a_moved_date_is_sk
         headers=headers,
     )
     assert moved.status_code == 200, moved.text
-    await db_session.execute(
-        update(User).where(User.id == world.board_15.id).values(building_role="USER")
-    )
+    values: dict = {"building_role": "USER"}
+    if elsewhere:
+        values = {"building_id": (await create_building(db_session, "Teine 5")).id}
+    await db_session.execute(update(User).where(User.id == world.board_15.id).values(**values))
 
     await dispatcher.tick(now=daytime_now())
 

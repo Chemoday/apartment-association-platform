@@ -43,6 +43,10 @@ class Transport(Protocol):
         ...
 
 
+class _NotAuthorized(AiProviderError):
+    """The provider refused the credential (401)."""
+
+
 async def _post(
     url: str,
     hosts: frozenset[str],
@@ -58,6 +62,8 @@ async def _post(
         raise AiProviderError(
             "UNREACHABLE" if failure.reason == "UNREACHABLE" else "BAD_STATUS"
         ) from None
+    if status == 401:
+        raise _NotAuthorized("BAD_STATUS")
     if status != 200 or not isinstance(answer, dict):
         raise AiProviderError("BAD_STATUS")
     return answer
@@ -194,14 +200,19 @@ class VertexAi:
         self, model: str, body: Mapping[str, Any], deadline_seconds: float
     ) -> dict[str, Any]:
         token = await self._access_token(deadline_seconds)
-        return await _post(
-            f"{self._models}/{model}:generateContent",
-            frozenset({self._host}),
-            deadline_seconds,
-            self._http,
-            json_body=body,
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        try:
+            return await _post(
+                f"{self._models}/{model}:generateContent",
+                frozenset({self._host}),
+                deadline_seconds,
+                self._http,
+                json_body=body,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except _NotAuthorized:
+            if self._token == token:  # revoked before its time: the next call asks for a new one
+                self._token_until = 0.0
+            raise
 
     async def _access_token(self, deadline_seconds: float) -> str:
         async with self._lock:

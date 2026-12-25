@@ -1,4 +1,6 @@
+import atexit
 import os
+import shutil
 import tempfile
 
 # Demo impersonation is off by default; the suite authenticates with X-Demo-User-Id. This must be
@@ -20,6 +22,7 @@ os.environ.setdefault("AUTH_INVITATION_MAILS_PER_HOUR", "100000")
 # Parallel workers inherit the controller's environment, so each takes a directory of its own.
 if os.environ.get("PYTEST_XDIST_WORKER") or "FILES_DIR" not in os.environ:
     os.environ["FILES_DIR"] = tempfile.mkdtemp(prefix="aap-test-files-")
+    atexit.register(shutil.rmtree, os.environ["FILES_DIR"], ignore_errors=True)
 os.environ.setdefault("FILES_JANITOR_ENABLED", "false")
 os.environ.setdefault("CHAT_PURGE_ENABLED", "false")  # tests call the chat purge tick directly
 os.environ.setdefault("TRANSLATION_JANITOR_ENABLED", "false")  # tests call its tick directly
