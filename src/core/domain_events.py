@@ -151,7 +151,10 @@ class DomainEventStore:
             if failed:
                 await self._session.execute(
                     update(DomainEventRecord)
-                    .where(DomainEventRecord.id.in_([e.event_id for e in failed]))
+                    .where(
+                        DomainEventRecord.id.in_([e.event_id for e in failed]),
+                        DomainEventRecord.published_at.is_(None),  # the relay was quicker
+                    )
                     .values(
                         publish_attempts=DomainEventRecord.publish_attempts + 1,
                         next_attempt_at=now + retry_delay(1),
