@@ -666,10 +666,10 @@ An association's installation follows a **version**, never `main`. A version is 
 `vX.Y.Z` on a commit of `main`; while the platform is below 1.0, `Y` grows for new features or
 migrations and `Z` for fixes only.
 
-- **Before a release,** the pinned third-party images (the database and the edge proxy,
-  "Resource limits and disk hygiene") are compared with their tags' current digests; a newer one
-  is moved in a pull request and runs on dev first, so security fixes of those images reach the
-  installations with the next version.
+- **Before a release,** the pinned third-party images (the database, the edge proxy and the base
+  images of the `Dockerfile`; "Resource limits and disk hygiene") are compared with their tags'
+  current digests; a newer one is moved in a pull request and runs on dev first, so security fixes
+  of those images reach the installations with the next version.
 - **Releasing** is the owner's decision (the agent tags only on request), for a commit of `main`
   that already ran on dev: `git tag -a v0.2.0 <sha> -m "v0.2.0"` and `git push origin v0.2.0`. The
   workflow `.github/workflows/release.yml` then:
